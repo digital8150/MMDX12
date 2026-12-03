@@ -42,7 +42,7 @@ The MMDX effect ecosystem. Index: [CLAUDE.md](../../CLAUDE.md).
   SUGGESTS such a pack: one toast per (pack id, character id) when a character with no saved shader choice matches the
   first suggesting installed pack (remembered as `characterShaderSuggested` ini lines), a "추천" tag in the pack pickers,
   and the choice is never set by the app. Users fill their library their own way: nothing may depend on its layout or names.
-  API v2 (`kPackApiVersion` 2; apiVersion 1 packs still load): a pack may declare `"textures"` in pack.json (at most 16:
+  API v2 (apiVersion 1 packs still load): a pack may declare `"textures"` in pack.json (at most 16:
   `{ "file": "textures/x.png", "address": "wrap"|"clamp", "srgb": true }`, png/jpg/jpeg, paths inside the pack), uploaded
   once per pack (DEFAULT heap, `ScenePass::EnsurePackTextures`) and shared by every model using it; sampled with
   `PackSampleTex` / `PackSampleTexLevel` / `PackTexSize` / `PackTexCount` (pack_api.hlsli, a fixed 16-SRV table at

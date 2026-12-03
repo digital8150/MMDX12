@@ -49,8 +49,9 @@
     light / self-shadow / focus tracks are the main camera's). Evaluators: one `CameraMotion` per camera rebuilt in
     `RefreshCameraEvals` from `cameraVersion`. Undo: camera keys through `TrackState::cameraUid` (the same track
     snapshots), add / remove / rename / eye through `CamerasCommand` (whole list). Extra cameras are invisible to the
-    render (their `visible` is an overlay flag). VMD export writes the selected camera's keys. Saved as version 5
-    ("cameras"; one VMD per extra camera, "<stem> - camera <name>.vmd"). Script: `studiocamadd / studiocamselect /
+    render (their `visible` is an overlay flag). VMD export writes the selected camera's keys. Saved in the project as
+    "cameras" since format version 5 (current: `kProjectFormatVersion`, 6), one VMD per extra camera
+    ("<stem> - camera <name>.vmd"). Script: `studiocamadd / studiocamselect /
     studiocamimport / studiocamview`; `studiostate` logs `STUDIOCAM` (uid, name, keys, visible, stageUid).
   - DoF focus (`studio/StudioFocus.*`, `app/UiStudioFocus.cpp`): the camera target's `RowKind::Focus` row = `MotionData::focus`
     (`FocusKf`, stepped segments: Auto / Target model uid + bone / Manual distance linear to a following Manual key; per-key

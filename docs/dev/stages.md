@@ -27,7 +27,7 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   `--stage-variant <id>` overrides one run (`studioaddlib stage <substr>` works for them, `studiostate` logs
   `stageVariant=`). In the studio an MMDX stage is ONE entity (`studio::StudioStage`: the parts still load as models,
   `StudioModel::stageUid`) whose variant, param base values, keyed params (`RowKind::StageParam`, category "스테이지") and
-  imported cue tracks are saved in the project ("stages", format version 4) and never in the installed stage; its rig
+  imported cue tracks are saved in the project ("stages", since format version 4) and never in the installed stage; its rig
   lights are scene lights tagged with the stage and are replayed every frame (editor and offline), the fields a binding
   drives are read-only in the light inspector. Script: `studiostageparam` / `studiostagekey` / `studiostagecues`,
   `studiostate` logs one `STUDIOSTAGE` line per stage.
