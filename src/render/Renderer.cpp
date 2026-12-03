@@ -1987,7 +1987,10 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
     pc.lightClusterSlot = cbSlot;
     // DLSS Ray Reconstruction needs the noisy ray-traced signals and their guides; it replaces the PT
     // temporal / a-trous denoiser, the RT AO / reflection filtering and the upscaler for the frame.
-    pc.dlssRr = frameSettings.dlssRayReconstruction &&
+    // A PT debug view (RenderSettings::ptDebug) shows the built-in denoiser's buffers, which RR replaces: the view
+    // wins and the frame takes the built-in denoiser, as it does where RR is unavailable.
+    const bool ptDebugView = path == RenderPath::PathTraced && frameSettings.ptDebug != PtDebug::None;
+    pc.dlssRr = frameSettings.dlssRayReconstruction && !ptDebugView &&
                 (path == RenderPath::PathTraced || path == RenderPath::RayTraced) && up &&
                 up->Kind() == UpscalerKind::DLSS && up->RayReconstructionAvailable() && !offscreen;
     stats_.dlssRayReconstruction = pc.dlssRr;

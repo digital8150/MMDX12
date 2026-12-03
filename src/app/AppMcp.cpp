@@ -1411,9 +1411,13 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             const int fps = args["fps"].get<int>();
             if (fps != 24 && fps != 30 && fps != 60) { promise->Reject("fps must be 24, 30 or 60"); return; }
         }
+        if (video && (args.contains("debug") || args.contains("light_debug"))) {
+            promise->Reject("debug / light_debug apply to render_still only");
+            return;
+        }
         int offlineDebug = options_.offlineDebug;
         bool haveOfflineDebug = false;
-        if (!video && args.contains("debug")) {
+        if (args.contains("debug")) {
             if (!args["debug"].is_string()) {
                 promise->Reject("debug must be a string (none|raw|samples|error|albedo|normal)");
                 return;
@@ -1427,7 +1431,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         }
         int lightDebugOff = options_.lightDebugOff;
         bool haveLightDebug = false;
-        if (!video && args.contains("light_debug")) {
+        if (args.contains("light_debug")) {
             if (!args["light_debug"].is_string()) {
                 promise->Reject("light_debug must be a string (all or comma list of sun,punctual,emissive,sky)");
                 return;

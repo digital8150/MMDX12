@@ -2102,6 +2102,8 @@ void App::PollLoad() {
     rs.lutIntensity = 0.0f;
     rs.packEffects.clear();   // fixed workload: no effect packs
     rs.mmeEffects.clear();    // fixed workload: no MME post effects
+    rs.ptDebug = PtDebug::None;   // fixed workload: no debug view, every light class on
+    rs.lightDebugOff = 0;
     renderer_.SetSettings(rs);
 
     benchStartTime_ = timeSeconds_;

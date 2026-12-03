@@ -1161,9 +1161,12 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     }
     // M8b: the video layers, frame-exact for this time, after the post stack. The background fills where the
     // G-buffer is sky first, then the overlay composites over the image. RunOffline is a no-op (returns false) when
-    // the frame has no layer of its kind.
-    if (gbuf) videoBg.RunOffline(pc, ldr, gbuf);
-    videoOverlay.RunOffline(pc, ldr, ldrB);
+    // the frame has no layer of its kind. A data view (samples / error / albedo / normal) is read by its colours, so
+    // nothing composites over it.
+    if (!dataView) {
+        if (gbuf) videoBg.RunOffline(pc, ldr, gbuf);
+        videoOverlay.RunOffline(pc, ldr, ldrB);
+    }
 }
 
 OfflineRenderer::OfflineRenderer() = default;

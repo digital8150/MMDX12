@@ -18,8 +18,9 @@ bound through the bindless buffer table (`SceneConstants::lightCdfParams` = heap
 (`LightCdfPick`) samples it. The CDF is blind to where the shading point is, so it is only the fallback: up to 64
 lights both renderers score every light at the point (unshadowed contribution) and draw one in proportion. Offline GI
 uses its all-lights estimator there (`kGiAllLights` = 64 in `PunctualLighting`: the diffuse NEE to one scored light,
-the specular lobe of every light) and takes 4 CDF samples per shading point above that; the glints and the skin
-translucency still take CDF picks. PT (`PunctualPickScore`, `kPtScoredLights` = 64 in pathtrace.hlsl) draws one
+the specular lobe of every light) and takes 4 CDF samples per shading point above that; the glints (`GlassGlint`,
+`FresnelGlint`) follow the same threshold (every light up to 64, 4 CDF picks above) and the skin translucency always
+takes one CDF pick. PT (`PunctualPickScore`, `kPtScoredLights` = 64 in pathtrace.hlsl) draws one
 scored light per vertex with a 10 % defensive share from the CDF (`LightCdfPdfOf`), and falls back to the plain CDF
 pick above 64 lights. Measured on arena_round (50 spots, 2026-12-03, 1080p, one shot): with the CDF pick PT lost more
 than half of the characters' light to the firefly clamp (dress mean 104 against raster 224; the scored pick gives 228)

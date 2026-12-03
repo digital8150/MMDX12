@@ -1765,6 +1765,8 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
     float3 radiance = 0, T = 1;
     bool diffuseChain = false;   // a diffuse bounce happened: plain Lambert NEE from here on
     bool specChain = true;       // only glass crossings so far: the next opaque hit is the "primary" one
+    bool cameraChain = true;     // debug (LightOff): no BSDF bounce or medium bend yet, so what the path finds is
+                                 // camera-seen (glass, mirrors and mesh transmission keep it, as in pathtrace.hlsl)
     int ch = -1;                 // hero colour channel once the path refracted (dispersion)
     bool viaMesh = false;        // S2b: the path went through a mesh dielectric (sample mips, like PT after bounce 0)
     float tMinNext = 0.0;
@@ -1800,6 +1802,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                     break;
                 }
                 prevBsdfValid = false;   // S8a: no emissive NEE at medium events: what the bent ray hits keeps weight 1
+                cameraChain = false;     // debug (LightOff): the bent ray lights, it is not the camera's view
                 if (specChain && !primLocked) {   // the first interaction of a camera ray is in the medium: the guides
                     primHit = true;
                     primLocked = true;
@@ -1814,7 +1817,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         if (ended) break;
         if (!hit) {
             // debug: with the sky class off only the camera (the glass / mirror chain, no medium bend) still sees it
-            if (LightOff(kLightOffSky) && !(specChain && !primLocked)) break;
+            if (LightOff(kLightOffSky) && !cameraChain) break;
             // transparent export: a primary camera ray (still before its first opaque hit, glass included) that
             // leaves the scene outputs the background override; indirect / bounce misses keep the real sky.
             // S9b-2: the sky is light-sampled at the vertices below, so a sky radiance a BSDF-sampled ray finds takes
@@ -1908,7 +1911,6 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         if (isPtPackHit) { isPbrHit = false; s.pbr = false; }
 #endif
         const bool toonSurf = s.character || packShaded;   // the surface takes the character / pack indirect handling
-        const bool cameraSeen = specChain && !primLocked;  // debug (lightDebugOff): this hit is what the camera sees
         if (specChain) {
             if (!primLocked) {   // S9c: a medium event before the surface kept the guides (item 7)
                 primHit = true;
@@ -1986,7 +1988,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
             const float pdfLight = EmissiveHitPdf(s.geomId, s.prim, s.pos, prevBsdfPos);
             if (pdfLight > 0.0) tableEmission *= MisWeightBsdf(prevPdfBsdf, pdfLight);
         }
-        if (LightOff(kLightOffEmissive) && !cameraSeen) tableEmission = 0.0;   // debug: emissive class off
+        if (LightOff(kLightOffEmissive) && !cameraChain) tableEmission = 0.0;   // debug: emissive class off
         s.emission = s.emission - s.tableEmission + tableEmission;
         const float3 hitEmission = s.emission;
         // S8a: the irradiance cache decides how this vertex's emissive NEE is weighted (EmissiveLighting modes)
@@ -2062,6 +2064,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                 prevPdfBsdf = PathSpecPdf(isPbrHit, s.pb, s.rough, pSpec, s.n, V, sd);
                 prevBsdfPos = s.pos;
                 prevBsdfValid = prevPdfBsdf > 0.0;
+                cameraChain = false;   // debug (LightOff): a BSDF bounce
                 o = OffsetRayOrigin(s.pos, s.faceN);
                 d = sd;
                 tMinNext = 0.0;
@@ -2106,6 +2109,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         prevPdfBsdf = PathBsdfPdf(isPbrHit, s.pb, s.rough, pSpec, s.n, V, nd);
         prevBsdfPos = s.pos;
         prevBsdfValid = !(toonSurf && flatIndirect && !diffuseChain) && prevPdfBsdf > 0.0;
+        cameraChain = false;   // debug (LightOff): a BSDF bounce
         o = OffsetRayOrigin(s.pos, s.faceN);
         d = nd;
         if (depth >= 3u) {
