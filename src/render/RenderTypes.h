@@ -124,6 +124,16 @@ enum class ViewShading : uint8_t { Lit = 0, Unlit, Wireframe };
 enum class MaterialSource : uint8_t { Default = 0, Ray = 1 };
 // PBR debug channel (CLI --pbr-debug): a material with a PBR record outputs one channel in the lit raster PS.
 enum class PbrDebug : uint8_t { None = 0, Albedo, Normal, Roughness, Metalness, Ao, Emissive, Model };
+// Path tracer debug view (CLI --pt-debug, never persisted): what PathTracePass writes into the colour target.
+//   Raw      this frame's noisy radiance (light x albedo), no temporal / a-trous filtering
+//   History  the temporal history length as a heat map (blue = restarted, red = RenderSettings::ptHistoryMax)
+//   Nan      the denoised image dimmed to grey, magenta where a channel is NaN / inf / negative
+enum class PtDebug : uint8_t { None = 0, Raw, History, Nan };
+// Light classes a debug run switches off in the path tracer and the offline GI renderer (CLI --light-debug, never
+// persisted). A bitmask, 0 = everything on. Off means the class no longer lights surfaces or the medium (its
+// next-event estimation and what a bounce ray finds of it); what the camera sees directly (an LED wall, the sky
+// behind the stage) stays, so the frame is still readable.
+inline constexpr uint32_t kLightOffSun = 1u, kLightOffPunctual = 2u, kLightOffEmissive = 4u, kLightOffSky = 8u;
 
 struct RenderSettings {
     uint32_t msaaSamples = 4;      // 1/2/4/8, clamped to what the device supports (1 with an upscaler or PathTraced)
@@ -145,6 +155,8 @@ struct RenderSettings {
     float ptHistoryCarry = 24.0f;    // history length kept across a video frame boundary (no clamp when >= max)
     bool ptAccumAlbedo = false;      // offline video: accumulate the primary albedo too (alpha-tested hair, silhouette AA)
     PbrDebug pbrDebug = PbrDebug::None;                       // P2: debug channel (CLI --pbr-debug)
+    PtDebug ptDebug = PtDebug::None;                          // path tracer debug view (CLI --pt-debug)
+    uint32_t lightDebugOff = 0;                               // kLightOff* classes switched off in PT (CLI --light-debug)
 
     // --- lighting / effects (every one can be switched off for an honest benchmark)
     bool shadows = true;

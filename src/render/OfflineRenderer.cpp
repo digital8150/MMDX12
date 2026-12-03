@@ -304,9 +304,12 @@ void OfflineRenderer::Impl::DispatchPost(PassContext& pc, const ComputePipeline&
     D3D12_GPU_DESCRIPTOR_HANDLE srv =
         pc.transient.SrvTable(*ctx, {&accum, &albedo, &moments, &gbuf, &edgeAccum, in5, in6, vol ? &volA : nullptr});
     D3D12_GPU_DESCRIPTOR_HANDLE uav = pc.transient.UavTable(*ctx, {target});
-    float c12[12] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
-                     job.exportAlpha ? 1.0f : 0.0f, 0.0f};   // c12[10] -> gP2.z: transparent-export coverage
-    pipe.Dispatch(pc, srv, uav, c12, 12, groupsX, groupsY);
+    // c16[10] -> gP2.z: transparent-export coverage; c16[11] -> gP2.w: the debug view (CSFinalize, OfflineDebug);
+    // gP3 = (minSamples, maxSamples, error threshold, 0) for its heat maps
+    float c16[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
+                     job.exportAlpha ? 1.0f : 0.0f, (float)job.debugView,
+                     (float)job.minSamples, (float)job.maxSamples, job.errorThreshold, 0.0f};
+    pipe.Dispatch(pc, srv, uav, c16, 16, groupsX, groupsY);
     UavBarrier(cmd);
 }
 
@@ -841,7 +844,10 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
         cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
         tileList.Transition(cmd, kSrvAll);
         slots[slot].tiled = true;
-        const uint32_t bound = std::min(lastTiles, tilesX * tilesY);
+        // lastTiles is a few frames old and the list can grow a little (a pixel kept sampling by its neighbours can
+        // leave its own statistics and wake pixels around it), hence the slack; a tile past the bound waits a frame.
+        const uint32_t allTiles = tilesX * tilesY;
+        const uint32_t bound = lastTiles >= allTiles ? allTiles : std::min(lastTiles + lastTiles / 8u + tilesX, allTiles);
         tileGroupsY = (bound + tilesX - 1) / tilesX;
         table = GiTable(cmd, t);   // GiTable left the image targets in UAV; the copy did not touch them
         icSrv = t.SrvTable(*ctx, {nullptr, nullptr, nullptr, nullptr, nullptr, &tileList,
@@ -885,7 +891,8 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
         const float c[16] = {NextSeed(), studioFloor, (float)s, (float)job.minSamples,
                              (float)width, (float)height, 0.0f, job.errorThreshold,
                              shutter, focus, lensRadius, icValid ? 1.0f : 0.0f,
-                             (float)job.maxBounces, (float)prepassFine, tiled ? 1.0f : 0.0f, 0.0f};
+                             (float)job.maxBounces, (float)prepassFine, tiled ? 1.0f : 0.0f,
+                             (float)job.lightDebugOff};   // gP3.w: kLightOff* classes switched off
         if (tiled) {
             if (tileGroupsY > 0) render->Dispatch(pc, icSrv, table, c, 16, tilesX, tileGroupsY);
         } else {
@@ -974,7 +981,7 @@ void OfflineRenderer::Impl::Prepass(PassContext& pc, OfflineProgress& pg) {
         *ctx, {E[0], E[1], E[2], E[3], E[4], E[5], k > 0 ? &preG[k - 1] : nullptr});
     const float c[16] = {NextSeed(), studioFloor, (float)k, (float)stride,
                          (float)width, (float)height, (float)(stride * 2), (float)job.prepassRays,
-                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, (float)job.lightDebugOff};   // gP3.w
     prepassLevel.Dispatch(pc, srv, uav, c, 16, preE[k].width, preE[k].height);   // a group per sample
     UavBarrier(cmd);
 
@@ -990,7 +997,7 @@ void OfflineRenderer::Impl::Prepass(PassContext& pc, OfflineProgress& pg) {
     const float dot = std::max(1.0f, (float)height / 1080.0f * 1.3f);
     const float c2[16] = {NextSeed(), studioFloor, (float)k, (float)stride,
                           (float)width, (float)height, 0.0f, 0.0f,
-                          1.0f, 0.0f, 0.0f, 0.0f, dot, 0.0f, 0.0f, 0.0f};
+                          1.0f, 0.0f, 0.0f, 0.0f, dot, 0.0f, 0.0f, (float)job.lightDebugOff};   // gP3.w
     if (display) {
         prepassDisplay.Dispatch(pc, srv2, uav2, c2, 16, Groups(width), Groups(height));
         UavBarrier(cmd);
@@ -1084,12 +1091,19 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     const uint32_t qw = bloomA.width, qh = bloomA.height;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
 
-    const float d0[8] = {1.0f, 0.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+    // Debug views (job.debugView): Raw hands the un-denoised radiance to the unchanged chain below (the first CSDenoise
+    // dispatch only copies its input, gP0.z), so it differs from the final image by the denoiser alone; the data views
+    // (heat maps, guides) are written by CSFinalize and skip the effect stacks.
+    const bool rawView = job.debugView == OfflineDebug::Raw;
+    const bool dataView = job.debugView > OfflineDebug::Raw;
+    const float d0[8] = {1.0f, 0.0f, rawView ? 1.0f : 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
     DispatchPost(pc, denoise, &denoiseA, nullptr, nullptr, d0, Groups(w), Groups(h));
-    const float d1[8] = {2.0f, 1.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
-    DispatchPost(pc, denoise, &denoiseB, &denoiseA, nullptr, d1, Groups(w), Groups(h));
-    const float d2[8] = {4.0f, 2.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
-    DispatchPost(pc, denoise, &denoiseA, &denoiseB, nullptr, d2, Groups(w), Groups(h));
+    if (!rawView) {
+        const float d1[8] = {2.0f, 1.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+        DispatchPost(pc, denoise, &denoiseB, &denoiseA, nullptr, d1, Groups(w), Groups(h));
+        const float d2[8] = {4.0f, 2.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+        DispatchPost(pc, denoise, &denoiseA, &denoiseB, nullptr, d2, Groups(w), Groups(h));
+    }
 
     // S9c: in full mode the GI paths computed the medium (no single-scatter composite: no double counting).
     const bool singlePass = job.volumetric && MediumFor(view, job).mode == 0;
@@ -1098,8 +1112,8 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     // Shader packs (job.effects; none = nothing below changes). The pre-bloom share runs on the lit HDR image, in the
     // real-time frame's order: albedo, volumetric light and outlines composed in (CSLitCompose). Bloom then reads the
     // effect's output and CSFinalize skips that composition (lit = 1). The post share runs on the finished sRGB image.
-    const bool preFx = effectPre.Ready(*ctx, job.effects);
-    const bool postFx = effectPost.Ready(*ctx, job.effects);
+    const bool preFx = !dataView && effectPre.Ready(*ctx, job.effects);
+    const bool postFx = !dataView && effectPost.Ready(*ctx, job.effects);
     const bool lit = preFx;
     if (preFx || postFx) EffectInputs(pc);
     if (preFx) {
@@ -1130,7 +1144,7 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     if (postFx) effectPost.RunOffline(pc, job.effects, ldr, ldrB, fxDepth, fxVel, fxNormal, &job, &gbufId);
     // M5b: the MME post effects run on the same sRGB image, after the pack post effects (ping-pong through ldrB).
     // M5c: the effect objects' post/scene parts join the chain (their panel is `(self)`).
-    if (mme) {
+    if (mme && !dataView) {
         std::vector<MmeEffectEntry> chain = job.mmeEffects;
         for (const MmeEffectObject& o : view.mmeEffectObjects) {
             if (!o.enabled || o.fx.empty()) continue;

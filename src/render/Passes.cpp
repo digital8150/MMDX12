@@ -2818,7 +2818,7 @@ void PathTracePass::Execute(PassContext& pc) {
                           (float)std::clamp(pc.settings.ptBounces, 1u, 6u),
                           (pc.view.studioFloor && !pc.settings.exportAlpha) ? 1.0f : 0.0f,   // transparent export: no default floor
                           pc.settings.transparentBackground ? 1.0f : 0.0f,
-                          (float)(pc.frame % 65536), 0, 0, 0,
+                          (float)(pc.frame % 65536), (float)pc.settings.lightDebugOff, 0, 0,   // gP1.y: kLightOff*
                           rr ? 1.0f : 0.0f, 0, hasId ? 1.0f : 0.0f, 0};
     // The guide UAVs are unbound (null) when RR is off; the shader never writes them then.
     pipe->Dispatch(pc, {},
@@ -2925,11 +2925,22 @@ void PathTracePass::Execute(PassContext& pc) {
     }
 
     // 4. modulate the filtered light by the albedo into the G-buffer colour.
-    filterA_.Transition(cmd, kSrvAll);
+    // Debug views (RenderSettings::ptDebug): Raw modulates this frame's noisy light by this frame's albedo (no
+    // temporal / a-trous result), History reads the history length from the accumulated light's alpha, Nan flags
+    // the denoised colour (CSModulate, gP0.y).
+    const PtDebug dbg = pc.settings.ptDebug;
+    Texture* lightSrc = &filterA_;
+    if (dbg == PtDebug::Raw) {
+        lightSrc = &light_;
+        albedoSrc = &albedo_;
+    } else if (dbg == PtDebug::History) {
+        lightSrc = &history_[cur];
+    }
+    lightSrc->Transition(cmd, kSrvAll);
     albedoSrc->Transition(cmd, kSrvAll);
     t.color.Transition(cmd, kUav);
-    const float c3[4] = {pc.settings.transparentBackground ? 1.0f : 0.0f, 0, 0, 0};
-    modulate_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {&filterA_, albedoSrc, &t.depth}),
+    const float c3[4] = {pc.settings.transparentBackground ? 1.0f : 0.0f, (float)dbg, pc.settings.ptHistoryMax, 0};
+    modulate_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {lightSrc, albedoSrc, &t.depth}),
                        pc.transient.UavTable(pc.ctx, {&t.color}), c3, 4, gx, gy);
 
     // 4b. outlines: ScenePass's edge layer (DrawPtEdges) over the denoised colour, its velocity where it covers

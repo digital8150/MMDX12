@@ -151,6 +151,9 @@ namespace mmdx {
 //                                never reads Ray .md/.fx data
 //   --pbr-debug <ch>             with --material-source ray: output one PBR channel (none|albedo|normal|roughness|
 //                                metalness|ao|emissive|model) in the lit raster view
+//   --pt-debug <v>               path tracer debug view (none|raw|history|nan)
+//   --offline-debug <v>          offline GI debug view (none|raw|samples|error|albedo|normal)
+//   --light-debug <list>         light classes kept on in PT / offline GI (all or comma list of sun,punctual,emissive,sky)
 //   --classic                    vanilla-MMD look for this run: SSAO, SSR, bloom, volumetric, DoF, LUT, effects and
 //                                soft shadows off (the plain toon key light stays); never saved to mmdx12.ini
 //   --ui-scale <f>              UI scale for this run instead of the monitor's DPI scale (1.5 = 144 dpi; captures)
@@ -202,6 +205,9 @@ struct AppOptions {
     int rayGlobal = -1;        // --ray-global <0|1>: global Ray-MMD material-source switch (-1 = settings.rayMmdEnabled)
     int mmeWorkflow = -1;      // --mme-workflow <auto|manual>: workflow for this run (-1 = settings.mmeWorkflow)
     int pbrDebug = 0;          // --pbr-debug <none|albedo|...>: PBR debug channel for this run (0 none .. 7 model)
+    int ptDebug = 0;           // --pt-debug <none|raw|history|nan>: path tracer debug view for this run (0 none .. 3 nan)
+    int offlineDebug = 0;      // --offline-debug <none|raw|samples|error|albedo|normal>: offline GI debug view (0 none .. 5 normal)
+    int lightDebugOff = 0;     // --light-debug <all|sun,punctual,emissive,sky>: kLightOff* bitmask (0 = everything on)
     std::string packIndex;     // --pack-index <url|path>: the online shader pack gallery index (testing)
     std::vector<EffectStackEntry> effectStack;  // --effect <id>[,<id>...] / none: the effect stack, this run
     bool effectSet = false;
@@ -268,6 +274,13 @@ struct AppOptions {
     int mcp = -1;                     // --mcp (1), --no-mcp (0), auto (-1)
 };
 AppOptions ParseCommandLine(int argc, wchar_t** argv);  // unknown args are logged and ignored
+
+// Shared parsers/formatters for the render noise debug switches (CLI and MCP). Defined in App.cpp.
+bool ParsePtDebug(const std::string& s, int& out);
+const char* PtDebugName(int v);
+bool ParseOfflineDebug(const std::string& s, int& out);
+bool ParseLightDebug(const std::string& s, int& outOffMask);
+std::string LightDebugName(int offMask);
 
 // M5c: pairs an MME effect object path (an accessory `.x` or its `.fx`) with its same-stem partner in the same
 // folder (case-insensitive; `.x` -> `.fx`, `.fx` -> `.x` when present). Either output may be empty when the partner
