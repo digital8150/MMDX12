@@ -1,4 +1,4 @@
-# A nightly build for every master commit that passed CI. See CLAUDE.md "Release channels".
+# A nightly build for every master commit that passed CI. See docs/dev/release.md.
 #   gate     decides (no secrets): only a master push by the owner, newer than the published build, and not for docs alone.
 #   build    packages it (no secrets, no caches, pinned downloads): zip + delta manifest + new objects + feed.
 #   review   a build holding another author's pull request waits here for the owner's approval.

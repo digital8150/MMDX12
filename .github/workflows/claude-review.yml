@@ -1,7 +1,7 @@
 # Independent pull request review by Claude Opus through the Messages API (.github/claude-review/review.py).
 #
-# pull_request_target: the workflow, the review script and the guidelines it reads (CLAUDE.md / AGENTS.md) always
-# come from the base branch, so a pull request cannot change how it is reviewed. The pull request's files are
+# pull_request_target: the workflow, the review script and the guidelines it reads (CLAUDE.md / AGENTS.md / docs/dev)
+# always come from the base branch, so a pull request cannot change how it is reviewed. The pull request's files are
 # checked out separately as data and only read as text: nothing from the pull request is ever executed here.
 #
 # Runs once when a pull request opens / reopens / leaves draft. A maintainer adds the "claude-review" label for
@@ -45,7 +45,9 @@ jobs:
           ref: ${{ github.sha }}
           path: base
           persist-credentials: false
-          sparse-checkout: .github/claude-review
+          sparse-checkout: |
+            .github/claude-review
+            docs/dev
 
       - name: Resolve the pull request
         id: pr
