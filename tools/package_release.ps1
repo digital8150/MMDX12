@@ -148,6 +148,6 @@ if (Test-Path $liteZip) { Remove-Item -Force $liteZip }
 Compress-Archive -Path $liteStage -DestinationPath $liteZip -CompressionLevel Optimal
 Remove-Item -Recurse -Force $liteStage
 Write-Host "packaged $liteZip ($([math]::Round((Get-Item $liteZip).Length / 1MB, 1)) MB)"
-# The rest of a stable release: CLAUDE.md "Release channels". A version that has no signed feed cannot update.
+# The rest of a stable release: docs/dev/release.md. A version that has no signed feed cannot update.
 Write-Host "delta update: python tools\make_update.py `"$stage`" --version $Version --out dist\update --base-url <updates url>"
 Write-Host 'then upload the store and the GitHub release; the website repo signs the feed (its sign-feed workflow) and deploys it'

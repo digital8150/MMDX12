@@ -1,0 +1,16 @@
+# Render path flags, upscalers and DLSS
+
+`--render`, DLSS SR / RR / Frame Generation. Index: [CLAUDE.md](../../CLAUDE.md).
+
+- Render path / upscaler from the CLI: `--render raster|rt|pt`, `--rtao-rays <n>` (1..64), `--studio-renderer raster|rt|pt|gi` (studio viewport: lit single view), `--upscaler none|dlss|fsr|xess`, `--upscale-quality native|quality|balanced|performance|ultra`,
+  `--dlss-model auto|cnn|transformer|transformer2`, `--dlss-rr 0|1` (DLSS Ray Reconstruction on the RayTraced / PathTraced
+  paths with DLSS; it replaces the RT AO / reflection filtering and the PT denoiser, and runs instead of TAA),
+  `--frame-gen off|2|3|4` (DLSS Frame Generation; 3x / 4x need RTX 50).
+  DLSS is raw NGX 310.9.16 (no Streamline): SR + RR in `render/UpscalerDlss.cpp` (model = render preset hint: CNN E,
+  transformer K, transformer 2nd gen M / L for Ultra Performance), FG in `render/DlssFrameGen.*`, one shared NGX init
+  (`render/NgxShared.*`). RR guides: PT writes them from the tracer; RT draws them in `ScenePass::DrawGuides`
+  (`PSGuides`) only while RR runs. The two albedo guides alpha-blend by coverage (translucent face overlays written opaque
+  became the face albedo: dark "panda eyes"); the normal guide stays opaque (w = RR's packed roughness).
+  FG: hudless = the scene before ImGui, back buffer after; `Dx12Context::EndFrameFrameGen` presents generated frame(s)
+  then the held real frame. Play scenes only: off in the lobby, studio, offline renders, benchmarks, headless and
+  `--capture` runs. DLSS 5 (neural rendering) has no public SDK yet (2026-10).

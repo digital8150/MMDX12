@@ -97,7 +97,7 @@ meaning. Replace loops over screen pixels with pass sampling where possible.
 1. `tools/pack_check <folder> --compile` (the binary is `build/bin/pack_check.exe`). It compiles `PackEffect`, every
    `passes` entry, `PackEffectState` and `pt_surface.hlsl` when present. Fix every compile error; a missing helper is
    a version problem, not a reason to invent one.
-2. Headless capture with the app, following `CLAUDE.md` "Running MMDX12.exe from the CLI": always
+2. Headless capture with the app, following `docs/dev/cli.md` "Running MMDX12.exe from the CLI": always
    `--character <s> --song <s> --autoplay`, always wrap in `timeout`, then read `bin/mmdx12.log` and grep `[E]` / `[W]`.
    Pin the frame for comparisons: `--seek <sec> --paused --no-physics --frames 60`, plus `--effect none` /
    `--shader-pack none` and an explicit `--capture out.png`.

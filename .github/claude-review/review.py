@@ -1,7 +1,7 @@
 """Independent pull request review through the Claude Messages API.
 
 Runs from the BASE branch checkout (pull_request_target): this script, its prompt and the repository guidelines
-(CLAUDE.md / AGENTS.md) always come from the base branch, so a pull request cannot change how it is reviewed.
+(CLAUDE.md / AGENTS.md / docs/dev) always come from the base branch, so a pull request cannot change how it is reviewed.
 The pull request's own files sit in a separate checkout that is only ever read as text (never executed); every
 path the model asks for is confined to that checkout.
 
@@ -484,7 +484,10 @@ REVIEW_SCHEMA = {
 
 def repo_guidelines(base_dir: str) -> str:
     parts = []
-    for name in ("CLAUDE.md", "AGENTS.md"):
+    # CLAUDE.md is an index: the detailed rules live in docs/dev/ and the reviewer gets all of them.
+    dev = os.path.join(base_dir, "docs", "dev")
+    topics = sorted(f"docs/dev/{f}" for f in os.listdir(dev) if f.endswith(".md")) if os.path.isdir(dev) else []
+    for name in ("CLAUDE.md", "AGENTS.md", *topics):
         p = os.path.join(base_dir, name)
         if os.path.isfile(p) and not os.path.islink(p):
             with open(p, encoding="utf-8", errors="replace") as f:

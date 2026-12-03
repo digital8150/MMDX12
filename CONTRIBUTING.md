@@ -18,7 +18,7 @@ The result is `build\bin\MMDX12.exe`. To enable the upscalers, fetch their libra
 powershell -ExecutionPolicy Bypass -File tools/fetch_sdks.ps1
 ```
 
-[`CLAUDE.md`](CLAUDE.md) is the detailed project guide: architecture, conventions, command-line options and test tools.
+[`CLAUDE.md`](CLAUDE.md) holds the project conventions and indexes the detailed guides in [`docs/dev/`](docs/dev): architecture, command-line options and test tools.
 
 ## Pull requests
 
