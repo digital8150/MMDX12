@@ -7,7 +7,9 @@
 //   t7 volumetric light at half resolution (CSFinalize, gP2.x > 0.5)
 //   u0 output
 // Root constants:
-//   CSDenoise    gP0 = (step, iteration), gP1.xy = image size
+//   every kernel gP2 = (volumetric ready, lit, transparent export, debug view), gP3 = (minSamples, maxSamples,
+//                error threshold, 0) -- set by OfflineRenderer::Impl::DispatchPost
+//   CSDenoise    gP0 = (step, iteration, passthrough), gP1.xy = image size
 //   CSBloomDown  gP0.x = threshold, gP1.xy = image size (dispatch covers the quarter-res target)
 //   CSBloomBlur  gP0.xy = direction (1,0) / (0,1), gP1.xy = quarter-res size
 //   CSFinalize   gP0 = (useDenoised, useBloom, bloomIntensity, exposure), gP1 = (w, h, vignette, outline layers)
@@ -67,7 +69,8 @@ void CSDenoise(uint3 id : SV_DispatchThreadID) {
     bool first = gP0.y < 0.5;
     float4 g0 = gGbufT.Load(int3(p, 0));
     float4 c0 = DenoiseInput(p, first);
-    if (g0.w > 1e5) {
+    // gP0.z = 1: debug view Raw (OfflineDebug): hand the un-denoised input to the rest of the chain unchanged
+    if (g0.w > 1e5 || gP0.z > 0.5) {
         gOut[p] = c0;
         return;
     }
@@ -180,6 +183,27 @@ float4 VolUpsample(int2 p, int2 size) {
     return sum / wsum;
 }
 
+// Debug heat map: 0 blue, 0.25 cyan, 0.5 green, 0.75 yellow, 1 red (display colours, no grade).
+float3 Heat(float t) {
+    t = saturate(t) * 4.0;
+    return saturate(float3(t - 2.0, min(t, 4.0 - t), 2.0 - t));
+}
+
+// The data views of OfflineDebug (gP2.w: 2 samples, 3 error, 4 albedo, 5 normal), written instead of the graded image.
+float3 DebugView(int view, int2 p) {
+    const float n = gAccumT.Load(int3(p, 0)).a;
+    if (view == 2) return Heat((n - gP3.x) / max(gP3.y - gP3.x, 1.0));
+    if (view == 3) {
+        // the stop rule's own number (CSRender): standard error of the perceptual luminance over the threshold;
+        // green = at the threshold, red = 4x above it
+        const float e = MeanError(p) / (gP3.z > 0.0 ? gP3.z : 0.004);
+        return Heat(e <= 1.0 ? 0.5 * e : 0.5 + (e - 1.0) / 6.0);
+    }
+    if (view == 4) return LinearToSrgb(saturate(MeanAlbedo(p)));
+    const float4 g = gGbufT.Load(int3(p, 0));
+    return g.w > 1e5 ? float3(0.0, 0.0, 0.0) : saturate(g.xyz * 0.5 + 0.5);
+}
+
 // HDR -> display: denoised (or raw) radiance, bloom, outlines (MMD ink, composited before the
 // tonemap like the raster edges), a soft filmic grade, sRGB with dithering. Opaque output.
 [numthreads(8, 8, 1)]
@@ -187,6 +211,10 @@ void CSFinalize(uint3 id : SV_DispatchThreadID) {
     int2 size = int2(gP1.xy);
     int2 p = int2(id.xy);
     if (p.x >= size.x || p.y >= size.y) return;
+    if (gP2.w > 1.5) {   // OfflineDebug data view (Raw = 1 takes the normal path: CSDenoise passed its input through)
+        gOut[p] = float4(DebugView((int)gP2.w, p), 1.0);
+        return;
+    }
     // lit = 1: gInT is the lit HDR image (CSLitCompose: albedo, volumetric light and outlines are already in it)
     const bool lit = gP2.y > 0.5;
     float3 c;

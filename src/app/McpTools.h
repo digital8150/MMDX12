@@ -533,6 +533,10 @@ R"json({
     "description": "Comma-separated effect pack IDs in stack order, or 'none'. Effects already in the stack keep their parameters; new ones start at the pack defaults",
     "type": "string"
    },
+   "light_debug": {
+    "description": "Light classes kept on in the path tracer and offline GI: 'all' or a comma-separated list of sun, punctual, emissive, sky (session only, not saved)",
+    "type": "string"
+   },
    "lighting_preset": {
     "description": "Lighting preset (0..3)",
     "maximum": 3,
@@ -545,6 +549,16 @@ R"json({
    },
    "material_source": {
     "description": "PBR material source for the selected character: 'default' or 'ray' (Ray-MMD). Changing it reloads the scene at the current time",
+    "type": "string"
+   },
+   "pt_debug": {
+    "description": "Path tracer debug view: none, raw, history, or nan (session only, not saved)",
+    "enum": [
+     "none",
+     "raw",
+     "history",
+     "nan"
+    ],
     "type": "string"
    },
    "quality": {
@@ -827,9 +841,25 @@ R"json({
  "description": "Start offline still image rendering with the GI renderer. Returns once the render has started (the app keeps running); poll render_status. Without 'output' the file goes to the app's usual render folder.",
  "inputSchema": {
   "properties": {
+   "debug": {
+    "description": "Offline GI debug view for this render: none, raw, samples, error, albedo, or normal",
+    "enum": [
+     "none",
+     "raw",
+     "samples",
+     "error",
+     "albedo",
+     "normal"
+    ],
+    "type": "string"
+   },
    "height": {
     "description": "Image height override",
     "type": "integer"
+   },
+   "light_debug": {
+    "description": "Light classes kept on for this render: 'all' or a comma-separated list of sun, punctual, emissive, sky",
+    "type": "string"
    },
    "output": {
     "description": "Output PNG path",

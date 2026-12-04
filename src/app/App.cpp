@@ -83,6 +83,74 @@ void ResolveMmeObjectPair(const std::filesystem::path& path, std::filesystem::pa
 // Command line
 // ---------------------------------------------------------------------------
 
+namespace {
+constexpr const char* kPtDebugNames[] = {"none", "raw", "history", "nan"};
+constexpr const char* kOfflineDebugNames[] = {"none", "raw", "samples", "error", "albedo", "normal"};
+struct LightDebugEntry { const char* name; uint32_t bit; };
+constexpr LightDebugEntry kLightDebugEntries[] = {
+    {"sun", kLightOffSun},
+    {"punctual", kLightOffPunctual},
+    {"emissive", kLightOffEmissive},
+    {"sky", kLightOffSky},
+};
+constexpr uint32_t kLightDebugAllBits = kLightOffSun | kLightOffPunctual | kLightOffEmissive | kLightOffSky;
+}  // namespace
+
+bool ParsePtDebug(const std::string& s, int& out) {
+    const std::string v = ToLowerAscii(s);
+    for (int i = 0; i < (int)std::size(kPtDebugNames); ++i) {
+        if (v == kPtDebugNames[i]) { out = i; return true; }
+    }
+    return false;
+}
+
+const char* PtDebugName(int v) {
+    return kPtDebugNames[std::clamp(v, 0, (int)std::size(kPtDebugNames) - 1)];
+}
+
+bool ParseOfflineDebug(const std::string& s, int& out) {
+    const std::string v = ToLowerAscii(s);
+    for (int i = 0; i < (int)std::size(kOfflineDebugNames); ++i) {
+        if (v == kOfflineDebugNames[i]) { out = i; return true; }
+    }
+    return false;
+}
+
+bool ParseLightDebug(const std::string& s, int& outOffMask) {
+    const std::string v = ToLowerAscii(s);
+    if (v.empty()) return false;
+    if (v == "all") { outOffMask = 0; return true; }
+    uint32_t onMask = 0;
+    size_t pos = 0;
+    while (true) {
+        const size_t comma = v.find(',', pos);
+        const std::string tok = v.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        uint32_t bit = 0;
+        for (const LightDebugEntry& e : kLightDebugEntries) {
+            if (tok == e.name) { bit = e.bit; break; }
+        }
+        if (bit == 0) return false;
+        onMask |= bit;
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    outOffMask = (int)(kLightDebugAllBits & ~onMask);
+    return true;
+}
+
+std::string LightDebugName(int offMask) {
+    const uint32_t off = (uint32_t)offMask & kLightDebugAllBits;
+    if (off == 0) return "all";
+    std::string out;
+    for (const LightDebugEntry& e : kLightDebugEntries) {
+        if ((off & e.bit) == 0) {
+            if (!out.empty()) out.push_back(',');
+            out += e.name;
+        }
+    }
+    return out;
+}
+
 AppOptions ParseCommandLine(int argc, wchar_t** argv) {
     AppOptions opt;
     for (int i = 1; i < argc; ++i) {
@@ -267,6 +335,18 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             else if (v == "emissive") opt.pbrDebug = 6;
             else if (v == "model") opt.pbrDebug = 7;
             else LOG_WARN("unknown --pbr-debug value: %s (want none|albedo|normal|roughness|metalness|ao|emissive|model)", v.c_str());
+        } else if (arg == L"--pt-debug") {
+            const std::string v = WideToUtf8(next());
+            if (!ParsePtDebug(v, opt.ptDebug))
+                LOG_WARN("unknown --pt-debug value: %s (want none|raw|history|nan)", v.c_str());
+        } else if (arg == L"--offline-debug") {
+            const std::string v = WideToUtf8(next());
+            if (!ParseOfflineDebug(v, opt.offlineDebug))
+                LOG_WARN("unknown --offline-debug value: %s (want none|raw|samples|error|albedo|normal)", v.c_str());
+        } else if (arg == L"--light-debug") {
+            const std::string v = WideToUtf8(next());
+            if (!ParseLightDebug(v, opt.lightDebugOff))
+                LOG_WARN("unknown --light-debug value: %s (want all or comma list of sun,punctual,emissive,sky)", v.c_str());
         } else if (arg == L"--effect") {
             // --effect <id>[,<id>...] / --effect none: the effect stack for this run (overrides the settings)
             const std::string v = WideToUtf8(next());
@@ -1731,6 +1811,9 @@ void App::ApplyRenderSettings() {
     rs.exposure = settings_.exposure;
     rs.renderPath = (RenderPath)settings_.renderPath;
     rs.pbrDebug = (PbrDebug)std::clamp(options_.pbrDebug, 0, 7);
+    rs.ptDebug = (PtDebug)std::clamp(options_.ptDebug, 0, 3);
+    rs.lightDebugOff = (uint32_t)options_.lightDebugOff &
+                       (kLightOffSun | kLightOffPunctual | kLightOffEmissive | kLightOffSky);
     if (shadingOverride_ >= 0) rs.shading = (ViewShading)std::clamp(shadingOverride_, 0, 2);
     rs.upscaler = (UpscalerKind)settings_.upscaler;
     rs.upscalerQuality = (UpscalerQuality)settings_.upscalerQuality;
@@ -2019,6 +2102,8 @@ void App::PollLoad() {
     rs.lutIntensity = 0.0f;
     rs.packEffects.clear();   // fixed workload: no effect packs
     rs.mmeEffects.clear();    // fixed workload: no MME post effects
+    rs.ptDebug = PtDebug::None;   // fixed workload: no debug view, every light class on
+    rs.lightDebugOff = 0;
     renderer_.SetSettings(rs);
 
     benchStartTime_ = timeSeconds_;

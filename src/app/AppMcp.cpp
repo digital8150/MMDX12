@@ -169,6 +169,8 @@ void App::PumpMcp(bool minimized) {
         options_.offlineBitrate = o.offlineBitrate;
         options_.offlineQuality = o.offlineQuality;
         options_.offlineRenderer = o.offlineRenderer;
+        options_.offlineDebug = o.offlineDebug;
+        options_.lightDebugOff = o.lightDebugOff;
         mcpOptionsRestore_.reset();
     }
 
@@ -679,6 +681,8 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     if (tool == "get_render_settings") {
         nlohmann::json r;
         r["render_path"] = (settings_.renderPath == 1 ? "rt" : settings_.renderPath == 2 ? "pt" : "raster");
+        r["pt_debug"] = PtDebugName(options_.ptDebug);
+        r["light_debug"] = LightDebugName(options_.lightDebugOff);
         r["upscaler"] = (settings_.upscaler == 1 ? "dlss" : settings_.upscaler == 2 ? "fsr" : settings_.upscaler == 3 ? "xess" : "none");
         r["upscale_quality"] = (settings_.upscalerQuality == 0 ? "native" : settings_.upscalerQuality == 1 ? "quality" : settings_.upscalerQuality == 2 ? "balanced" : settings_.upscalerQuality == 3 ? "performance" : "ultra");
         r["lighting_preset"] = (int)PlayLighting();   // S1b: the scene's choice ("스테이지 조명" included)
@@ -756,6 +760,30 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             !pick("upscaler", {"none", "dlss", "fsr", "xess"}, upscaler) ||
             !pick("upscale_quality", {"native", "quality", "balanced", "performance", "ultra"}, upscaleQuality))
             return;
+        int ptDebug = options_.ptDebug;
+        if (args.contains("pt_debug")) {
+            if (!args["pt_debug"].is_string()) {
+                promise->Reject("pt_debug must be a string (none|raw|history|nan)");
+                return;
+            }
+            const std::string v = args["pt_debug"].get<std::string>();
+            if (!ParsePtDebug(v, ptDebug)) {
+                promise->Reject("Invalid pt_debug: " + v + " (want none|raw|history|nan)");
+                return;
+            }
+        }
+        int lightDebugOff = options_.lightDebugOff;
+        if (args.contains("light_debug")) {
+            if (!args["light_debug"].is_string()) {
+                promise->Reject("light_debug must be a string (all or comma list of sun,punctual,emissive,sky)");
+                return;
+            }
+            const std::string v = args["light_debug"].get<std::string>();
+            if (!ParseLightDebug(v, lightDebugOff)) {
+                promise->Reject("Invalid light_debug: " + v + " (want all or comma list of sun,punctual,emissive,sky)");
+                return;
+            }
+        }
         const auto intIn = [&](const char* key, int lo, int hi) -> bool {
             if (!args.contains(key)) return true;
             const int v = args[key].get<int>();
@@ -1048,6 +1076,10 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             settings_.Save(settingsPath_);
             ReloadPlaySceneForMaterial();
         }
+        options_.ptDebug = ptDebug;
+        options_.lightDebugOff = lightDebugOff;
+        // a change made while an MCP render runs outlives it: the render's restore must not put the old value back
+        if (mcpOptionsRestore_ && args.contains("light_debug")) mcpOptionsRestore_->lightDebugOff = lightDebugOff;
         ApplyRenderSettings();
         settings_.Save(settingsPath_);
         ExecuteMcp("get_render_settings", {}, promise);  // answers with the settings now in effect
@@ -1381,6 +1413,38 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             const int fps = args["fps"].get<int>();
             if (fps != 24 && fps != 30 && fps != 60) { promise->Reject("fps must be 24, 30 or 60"); return; }
         }
+        if (video && (args.contains("debug") || args.contains("light_debug"))) {
+            promise->Reject("debug / light_debug apply to render_still only");
+            return;
+        }
+        int offlineDebug = options_.offlineDebug;
+        bool haveOfflineDebug = false;
+        if (args.contains("debug")) {
+            if (!args["debug"].is_string()) {
+                promise->Reject("debug must be a string (none|raw|samples|error|albedo|normal)");
+                return;
+            }
+            const std::string v = args["debug"].get<std::string>();
+            if (!ParseOfflineDebug(v, offlineDebug)) {
+                promise->Reject("Invalid debug: " + v + " (want none|raw|samples|error|albedo|normal)");
+                return;
+            }
+            haveOfflineDebug = true;
+        }
+        int lightDebugOff = options_.lightDebugOff;
+        bool haveLightDebug = false;
+        if (args.contains("light_debug")) {
+            if (!args["light_debug"].is_string()) {
+                promise->Reject("light_debug must be a string (all or comma list of sun,punctual,emissive,sky)");
+                return;
+            }
+            const std::string v = args["light_debug"].get<std::string>();
+            if (!ParseLightDebug(v, lightDebugOff)) {
+                promise->Reject("Invalid light_debug: " + v + " (want all or comma list of sun,punctual,emissive,sky)");
+                return;
+            }
+            haveLightDebug = true;
+        }
         if (video) {
             const double duration = studio ? studio_->EndFrame() / (double)kMmdFps : scene_->endFrame / scene_->motionFps;
             // start / end: a number (seconds) or a timecode string (HH:MM:SS / MM:SS / SS).
@@ -1416,6 +1480,8 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         // The run's offline overrides are borrowed for this job and restored when it ends (PumpMcp). The output
         // path does not go through options_.offlineStill/Video: those mark a CLI job, which quits the app.
         if (!mcpOptionsRestore_) mcpOptionsRestore_ = std::make_unique<AppOptions>(options_);
+        if (haveOfflineDebug) options_.offlineDebug = offlineDebug;
+        if (haveLightDebug) options_.lightDebugOff = lightDebugOff;
         if (args.contains("spp")) options_.offlineSpp = args["spp"].get<int>();
         if (args.contains("width") && args.contains("height")) {
             options_.offlineSize[0] = args["width"].get<int>();

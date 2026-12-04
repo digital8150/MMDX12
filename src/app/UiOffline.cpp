@@ -78,6 +78,9 @@ OfflineJobDesc MakeJobDesc(const AppOptions& o, const AppSettings& st, const Vid
     j.effectDt = video ? (1.0f / (float)v.fps) : (1.0f / 60.0f);
     j.effectReset = !video;
     j.exportAlpha = video ? v.alpha : (o.offlineAlpha == 1);   // transparent PNG sequence / still
+    j.debugView = (OfflineDebug)std::clamp(o.offlineDebug, 0, 5);
+    j.lightDebugOff = (uint32_t)o.lightDebugOff &
+                      (kLightOffSun | kLightOffPunctual | kLightOffEmissive | kLightOffSky);
     return j;
 }
 
@@ -783,6 +786,8 @@ void App::RecordStudioGiViewport(ID3D12GraphicsCommandList* cmd, FrameView& view
     key = FnvInt(key, job.volumetric ? 1 : 0);
     key = FnvFloat(key, job.volumetricDensity);
     key = FnvInt(key, job.volumetricFull ? 1 : 0);
+    key = FnvInt(key, (int64_t)job.debugView);
+    key = FnvInt(key, (int64_t)job.lightDebugOff);
     key = FnvFloat(key, view.focusDistance);
     key = FnvFloat(key, view.apertureScale);
     key = FnvEffects(key, job.effects);
@@ -1419,6 +1424,9 @@ RenderSettings App::VideoRealtimeSettings(const VideoRenderConfig& cfg) const {
     rs.ptAccumAlbedo = cfg.Renderer() == VideoRenderer::PathTraced;
     // PBR (work unit P2/P5): per-model records drive the look; the debug view is a raster lit-only aid.
     rs.pbrDebug = (PbrDebug)std::clamp(options_.pbrDebug, 0, 7);
+    rs.ptDebug = (PtDebug)std::clamp(options_.ptDebug, 0, 3);
+    rs.lightDebugOff = (uint32_t)options_.lightDebugOff &
+                       (kLightOffSun | kLightOffPunctual | kLightOffEmissive | kLightOffSky);
     rs.bloom = cfg.bloom;
     rs.bloomConvolution = cfg.bloomConvolution;
     rs.bloomIntensity = settings_.bloomIntensity;

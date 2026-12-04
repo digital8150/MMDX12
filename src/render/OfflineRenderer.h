@@ -57,6 +57,15 @@ inline constexpr uint32_t kOfflinePrepassLevels = 6;
 
 enum class OfflinePhase : uint8_t { Idle = 0, Prepass, Render, Done };
 
+// Debug view of the finished image (CLI --offline-debug, never persisted). CSFinalize writes it in place of the graded
+// image; every view except Raw skips the bloom, the outlines, the vignette and the effect stack.
+//   Raw      the accumulated radiance without CSDenoise, through the normal bloom / grade (compare with the final image)
+//   Samples  samples each pixel took as a heat map (blue = minSamples, red = maxSamples)
+//   Error    the pixel's standard error over the job's threshold (blue = 0, green = at the threshold, red = 4x)
+//   Albedo   the mean primary albedo the denoiser demodulates with
+//   Normal   the guide normal of sample 0 (world space, * 0.5 + 0.5); black = no guide (sky)
+enum class OfflineDebug : uint8_t { None = 0, Raw, Samples, Error, Albedo, Normal };
+
 struct OfflineJobDesc {
     uint32_t width = kOfflineStillWidth, height = kOfflineStillHeight;
     uint32_t minSamples = kOfflineStillMinSamples, maxSamples = kOfflineStillMaxSamples;
@@ -98,6 +107,8 @@ struct OfflineJobDesc {
     // (no bloom, straight alpha 0) and CSFinalize writes the pixel's coverage into the alpha channel, giving a
     // straight RGBA8 image for ReadOfflineImage(out, true). Off = today's opaque image.
     bool exportAlpha = false;
+    OfflineDebug debugView = OfflineDebug::None;   // CLI --offline-debug
+    uint32_t lightDebugOff = 0;                    // kLightOff* classes switched off (CLI --light-debug); 0 = all on
 };
 
 struct OfflineProgress {

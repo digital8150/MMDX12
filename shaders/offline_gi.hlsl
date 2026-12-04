@@ -45,6 +45,7 @@
 #include "medium_common.hlsli"   // S9c: the in-path medium (fog_shapes.hlsli + the GpuMedium buffer t5 space1)
 #define PBR_SAMPLE_LEVEL0     // compute: no screen-space gradients
 #include "pt_pbr.hlsli"
+#define EMISSIVE_CANDIDATES 8   // table samples per emissive light pick (resampled)
 #include "emissive_nee.hlsli"   // S8a: emissive-triangle NEE + MIS (needs the PBR record decode)
 #include "sky_env.hlsli"        // S9b-2: the sky as an importance-sampled light
 // S9b-3: the Sky light's image (SkyColor's gSkyParams.x > 1.5 branch); the RT bindless texture table
@@ -52,6 +53,11 @@
 #define SKY_MAP_SAMPLER gRtWrap
 #include "sky_map.hlsli"
 cbuffer PassCB : register(b1) { float4 gP0; float4 gP1; float4 gP2; float4 gP3; };
+// Debug (OfflineJobDesc::lightDebugOff, RenderTypes.h kLightOff*): gP3.w = light classes switched off for every kernel
+// that lights (CSRender, CSPrepassLevel, CSPrepassDisplay). 0 = all on, the normal image. An off class neither lights
+// surfaces / the medium (its NEE is skipped) nor counts when a non-primary ray finds it; the camera still sees it.
+static const uint kLightOffSun = 1u, kLightOffPunctual = 2u, kLightOffEmissive = 4u, kLightOffSky = 8u;
+bool LightOff(uint bit) { return ((uint)gP3.w & bit) != 0u; }
 SamplerState gPoint : register(s0);
 SamplerState gLinear : register(s1);
 SamplerState gLinearWrap : register(s2);
@@ -395,24 +401,26 @@ float MediumShadowT(float3 o, float3 d, float tMax, inout uint rng) {
 float3 MediumNee(float3 p, float3 d, inout uint rng) {
     float3 L = 0;
     // sun: the same soft cone the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch)
-    const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
-    float3 visSun = 1.0;
-    if (gSunShadowParams.x >= 0.5) {
-        float3 mesh = TraceShadowRayTinted(p, sd, 1e5, 0xFFu);
-        float v = Luminance(mesh);
-        visSun = (v > 0.0 ? ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb) * mesh
-                          : ShadowTransmission(0.0, gSunShadowParams.z, gSunShadowColor.rgb));
+    if (!LightOff(kLightOffSun)) {
+        const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
+        float3 visSun = 1.0;
+        if (gSunShadowParams.x >= 0.5) {
+            float3 mesh = TraceShadowRayTinted(p, sd, 1e5, 0xFFu);
+            float v = Luminance(mesh);
+            visSun = (v > 0.0 ? ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb) * mesh
+                              : ShadowTransmission(0.0, gSunShadowParams.z, gSunShadowColor.rgb));
+        }
+        visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the event and the sun
+        const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
+        L += sunCol * (gMedium[0].sunVolumetric * HgEval(dot(d, sd), gMedium[0].sunG)) * visSun;
     }
-    visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the event and the sun
-    const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
-    L += sunCol * (gMedium[0].sunVolumetric * HgEval(dot(d, sd), gMedium[0].sunG)) * visSun;
     // S9c-2: the punctual / spot lights are equiangular light samples per segment (MediumPunctualSegment), not events:
     // their in-scattering is not a density along the path, so the deltas-tracking estimator does not own it. Only the
     // S9c validation build (which compares against the single pass's march) keeps the event's punctual NEE.
 #ifdef MMDX_MEDIUM_SINGLE_EVENT
 
     // punctual: one light by its unshadowed contribution (weights = the single pass's in-scattering integrand)
-    const uint nl = (uint)gNumLights;
+    const uint nl = LightOff(kLightOffPunctual) ? 0u : (uint)gNumLights;   // debug: punctual class off
     float total = 0.0;
     [loop] for (uint i = 0; i < nl; ++i) {
         PtLight l = gPtLights[i];
@@ -575,7 +583,7 @@ float3 MediumPunctualSegment(float3 o, float3 d, float tEnd, inout uint rng) {
     return 0;   // validation: the event's punctual NEE below is the whole punctual contribution (matches the single pass)
 #endif
     const uint nl = (uint)gNumLights;
-    if (nl == 0u) return 0;
+    if (nl == 0u || LightOff(kLightOffPunctual)) return 0;   // debug: punctual class off
     if (nl <= kMediumAllLights) {
         float3 L = 0;
         [loop] for (uint i = 0; i < nl; ++i) {
@@ -642,7 +650,7 @@ int MediumStep(inout float3 o, inout float3 d, float tEnd, inout float3 T, inout
     // continues unchanged, so this estimates exactly the single-scatter integral the fast pass marches -- only the
     // sampling differs. Never set by the app.
     if (events >= 1u) return 0;
-    if (primary) {
+    if (primary && !LightOff(kLightOffSky)) {   // debug: the sky's fill is the sky class
         const float3 amb = (gSkyZenith + gSkyHorizon + gGroundColor) * (1.0 / 3.0) * gSunIntensity * 0.25;
         radiance += T * amb * (1.0 - MediumTransmittance(o, d, tEnd, rng));
     }
@@ -690,11 +698,14 @@ float3 PunctualUnshadowed(Surf s, uint li, bool toon, out float3 ld, out float d
     return PI * lc * atten * diff;
 }
 
-// S7a: how the punctual lights are sampled at one shading point. Up to kGiAllLights lights keep the exact estimator
-// of earlier builds (every light evaluated, the diffuse NEE one importance-picked light), so small scenes keep their
-// image; with more lights K = kGiCdfSamples samples come from the frame's power CDF (value / pdf), which is
-// O(log lights) per sample instead of two passes over all of them.
-static const uint kGiAllLights = 4u;
+// S7a: how the punctual lights are sampled at one shading point. Up to kGiAllLights lights take the scored estimator
+// (every light's unshadowed contribution at the point is evaluated, the diffuse NEE goes to one light drawn in
+// proportion, the specular lobe of every light is added); with more lights K = kGiCdfSamples samples come from the
+// frame's power CDF (value / pdf), which is O(log lights) per sample instead of two passes over all of them.
+// The CDF is blind to where the point is: on a rig of ~50 narrow spots most of its picks miss the point, a pixel is
+// lit by rare, huge samples and the adaptive stop then freezes the pixels that saw none (measured on arena_round:
+// 2048 samples did not converge the characters). So the scored estimator covers every rig up to 64 lights (it was 4).
+static const uint kGiAllLights = 64u;
 static const uint kGiCdfSamples = 4u;
 
 // One punctual light's direct contribution at s: its unshadowed irradiance (PI * colour * atten * diff) and its
@@ -770,12 +781,12 @@ void PunctualOne(Surf s, PtLight l, uint lightIndex, float3 V, bool toon, float 
 //         they hit first: the diffuse lobe has no BSDF side (weight 1), the traced specular lobe MIS against PathSpecPdf.
 // mode 2: the path ends here (max depth): no BSDF side at all, weight 1.
 float3 EmissiveLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mode, inout uint rng) {
-    if (!EmissiveOn()) return 0.0;
+    if (!EmissiveOn() || LightOff(kLightOffEmissive)) return 0.0;
     // A face (MAT_FLAT) gathers its fill around the view direction instead of the cosine hemisphere, so in mode 0 the
     // MIS of this vertex has no matching pdf: it keeps the emission it finds by tracing, as before.
     if (mode == 0 && s.character && s.flat) return 0.0;
     EmissiveSample es;
-    if (!EmissiveSamplePoint(Rand(rng), float2(Rand(rng), Rand(rng)), s.pos, es)) return 0.0;
+    if (!EmissiveSampleResampled(rng, s.pos, s.n, s.faceN, es)) return 0.0;
     const float3 wi = (es.pos - s.pos) / es.dist;
     const float cosS = dot(s.n, wi);
     if (cosS <= 0.0 || dot(s.faceN, wi) <= 0.0 || dot(es.nLight, -wi) <= 0.0) return 0.0;   // one-sided emitter
@@ -808,7 +819,7 @@ float3 EmissiveLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mod
     if (mode == 2) f = fd + fs;
     else if (mode == 1) f = fd + MisWeightLight(es.pdf, PathSpecPdf(s.pbr, s.pb, s.rough, pSpec, s.n, V, wi)) * fs;
     else f = MisWeightLight(es.pdf, PathBsdfPdf(s.pbr, s.pb, s.rough, pSpec, s.n, V, wi)) * (fd + fs);
-    return f * Le * vis / es.pdf;
+    return f * Le * vis * es.weight;
 }
 
 // S9b-2: the Physical Sky as a light at a shading point: a copy of EmissiveLighting with one importance-sampled sky
@@ -816,7 +827,7 @@ float3 EmissiveLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mod
 // infinity and every direction the surface's normal side reaches is a candidate). Everything else is the same: the
 // same modes, the same BSDF the path's own continuation applies, the same MIS formulas.
 float3 SkyLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mode, inout uint rng) {
-    if (!SkyEnvOn()) return 0.0;
+    if (!SkyEnvOn() || LightOff(kLightOffSky)) return 0.0;
     if (mode == 0 && s.character && s.flat) return 0.0;
     float3 wi;
     float pdfSky;
@@ -855,7 +866,7 @@ void PunctualLighting(Surf s, float3 V, bool toon, float pSpec, inout uint rng, 
     diffE = 0;
     specR = 0;
     uint nl = (uint)gNumLights;
-    if (nl == 0u) return;
+    if (nl == 0u || LightOff(kLightOffPunctual)) return;   // debug: punctual class off
 
     float3 R = reflect(-V, s.n);
     float cosHalfAngle = cos(s.rough * 0.5);
@@ -866,28 +877,53 @@ void PunctualLighting(Surf s, float3 V, bool toon, float pSpec, inout uint rng, 
         // the exact estimator: one light picked by its unshadowed contribution carries the diffuse NEE (weighted by
         // total / picked), every other light still contributes its specular lobe
         float total = 0.0;
+        uint nArea = 0u;
         for (uint i = 0; i < nl; ++i) {
             float3 ld;
             float dist;
             total += Luminance(PunctualUnshadowed(s, i, toon, ld, dist));
+            if (gPtLights[i].isArea > 0.5) ++nArea;
         }
+        // An area light is scored at its centre, which misses a rectangle only partly above the point's horizon (score
+        // 0 while its upper part still lights the point). A share of the picks therefore goes uniformly to the area
+        // lights, so every light that can contribute keeps a positive pick probability. No area lights: no share, the
+        // pick (and its random number) is the plain scored one.
+        const float areaShare = (nArea == 0u) ? 0.0 : ((total > 0.0) ? 0.1 : 1.0);
         int pickedJ = -1;
-        if (total > 0.0) {
-            float u = Rand(rng) * total;
-            for (uint j = 0; j < nl; ++j) {
+        if (total > 0.0 || nArea > 0u) {
+            float u = Rand(rng);
+            int pick = -1;
+            if (u < areaShare) {
+                uint target = min((uint)(u / areaShare * (float)nArea), nArea - 1u);
+                for (uint j = 0; j < nl; ++j) {
+                    if (gPtLights[j].isArea <= 0.5) continue;
+                    if (target == 0u) { pick = (int)j; break; }
+                    --target;
+                }
+            } else {
+                u = (u - areaShare) / (1.0 - areaShare) * total;
+                for (uint j = 0; j < nl; ++j) {
+                    float3 ld;
+                    float dist;
+                    float w = Luminance(PunctualUnshadowed(s, j, toon, ld, dist));
+                    if (w <= 0.0) continue;
+                    u -= w;
+                    if (u <= 0.0 || j == nl - 1u) { pick = (int)j; break; }
+                }
+            }
+            if (pick >= 0) {
+                const uint j = (uint)pick;
                 float3 ld;
                 float dist;
-                float3 e = PunctualUnshadowed(s, j, toon, ld, dist);
-                float w = Luminance(e);
-                if (w <= 0.0) continue;
-                u -= w;
-                if (u <= 0.0 || j == nl - 1u) {
+                const float w = Luminance(PunctualUnshadowed(s, j, toon, ld, dist));
+                float pPick = (total > 0.0) ? (1.0 - areaShare) * (w / total) : 0.0;
+                if (gPtLights[j].isArea > 0.5) pPick += areaShare / (float)nArea;
+                if (pPick > 0.0) {
                     float3 de, sp;
                     PunctualOne(s, gPtLights[j], j, V, toon, pSpec, R, cosHalfAngle, omega, true, rng, de, sp);
-                    diffE = de * (total / w);
+                    diffE = de / pPick;
                     specR += sp;
                     pickedJ = (int)j;
-                    break;
                 }
             }
         }
@@ -942,7 +978,7 @@ float3 DirectIrradiance(Surf s, inout uint rng) {
     float3 E = 0;
     float3 L = -gLightDir;
     float ndl = dot(s.n, L);
-    if (ndl > 0.0 && dot(s.faceN, L) > 0.0) E += SunIrradiance() * ndl * SunVisibility(s, rng);
+    if (!LightOff(kLightOffSun) && ndl > 0.0 && dot(s.faceN, L) > 0.0) E += SunIrradiance() * ndl * SunVisibility(s, rng);
     if (gNumLights >= 1.0) E += PunctualIrradiance(s, false, rng);
     return E;
 }
@@ -1030,11 +1066,11 @@ float3 SkinTransmittance(Surf s, float3 dir, float lightDist, inout uint rng) {
 float3 SkinTranslucency(Surf s, float skin, inout uint rng) {
     float3 c = 0;
     float3 L = -gLightDir;
-    if (dot(s.faceN, L) < 0.2) {
+    if (!LightOff(kLightOffSun) && dot(s.faceN, L) < 0.2) {
         float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, kSunCosMax);
         c += SunIrradiance() * SkinTransmittance(s, sd, 1e5, rng);
     }
-    if (gNumLights >= 1.0) {
+    if (gNumLights >= 1.0 && !LightOff(kLightOffPunctual)) {
         uint nl = (uint)gNumLights;
         // S7a: one light, the frame's CDF when it has one (weight 1 / pdf), else uniform (weight nl)
         float pickPdf = 1.0 / (float)nl;
@@ -1162,7 +1198,7 @@ float3 GlassGlint(Surf s, float3 V, inout uint rng) {
     float3 L = -gLightDir;
     float3 h = normalize(L + V);
     float ndl = dot(s.n, L);
-    if (ndl > 0.0) {
+    if (ndl > 0.0 && !LightOff(kLightOffSun)) {
         float spec = norm * pow(saturate(dot(s.n, h)), e) * FresnelDielectric(saturate(dot(h, V)), gGlassParams.z);
         if (spec > 1e-3) {
             float3 po = OffsetRayOrigin(s.pos, s.faceN);
@@ -1173,6 +1209,7 @@ float3 GlassGlint(Surf s, float3 V, inout uint rng) {
             c += spec * SunIrradiance() * ndl * vis;
         }
     }
+    if (LightOff(kLightOffPunctual)) return c;   // debug: punctual class off
     uint nl = (uint)gNumLights;
     // S7a: above kGiAllLights lights, kGiCdfSamples CDF picks instead of every light (weight 1 / (K * pdf))
     const uint glintSamples = nl > kGiAllLights ? kGiCdfSamples : nl;
@@ -1211,7 +1248,7 @@ float3 FresnelGlint(Surf s, float3 V, inout uint rng) {
     float3 L = -gLightDir;
     float3 h = normalize(L + V);
     float ndl = dot(s.n, L);
-    if (ndl > 0.0) {
+    if (ndl > 0.0 && !LightOff(kLightOffSun)) {
         float spec = norm * pow(saturate(dot(s.n, h)), e) * FresnelDielectric(saturate(dot(h, V)), ior);
         if (spec > 1e-3) {
             float3 po = OffsetRayOrigin(s.pos, s.faceN);
@@ -1220,6 +1257,7 @@ float3 FresnelGlint(Surf s, float3 V, inout uint rng) {
             c += spec * SunIrradiance() * ndl * vis;
         }
     }
+    if (LightOff(kLightOffPunctual)) return c;   // debug: punctual class off
     uint nl = (uint)gNumLights;
     // S7a: above kGiAllLights lights, kGiCdfSamples CDF picks instead of every light (weight 1 / (K * pdf))
     const uint glintSamples = nl > kGiAllLights ? kGiCdfSamples : nl;
@@ -1257,19 +1295,20 @@ float3 CameraDirect(Surf s, float3 V, float pSpec, inout uint rng) {
         // PBR record: MMD sun structure with GGX, like the raster / PT. No texture-hue skin heuristic here
         // (SkinWeight thresholds the mip-filtered base texture: blocky translucency patches on mapped skin); the
         // record's SKIN model carries its own SSS term.
-        c += PbrSunDirect(s, V, SunVisibility(s, rng));   // (the record's emissive is in s.emission)
+        if (!LightOff(kLightOffSun))
+            c += PbrSunDirect(s, V, SunVisibility(s, rng));   // (the record's emissive is in s.emission)
     } else if (s.character) {
         float skin = SkinWeight(s);
         if (skin > 0.01) {
-            c += ToonSun(s, V, SkinSunVisibility(s, skin, rng), skin);
-            c += SkinTranslucency(s, skin, rng);
-        } else {
+            if (!LightOff(kLightOffSun)) c += ToonSun(s, V, SkinSunVisibility(s, skin, rng), skin);
+            c += SkinTranslucency(s, skin, rng);   // (gates its sun / punctual parts itself)
+        } else if (!LightOff(kLightOffSun)) {
             c += ToonSun(s, V, SunVisibility(s, rng), 0.0);
         }
     } else {
         float3 L = -gLightDir;
         float ndl = dot(s.n, L);
-        if (ndl > 0.0 && dot(s.faceN, L) > 0.0)
+        if (!LightOff(kLightOffSun) && ndl > 0.0 && dot(s.faceN, L) > 0.0)
             c += (1.0 - pSpec) * (s.pbr ? s.pb.diffuse : s.albedo) / PI * SunIrradiance() * ndl * SunVisibility(s, rng);
     }
     if (gNumLights >= 1.0) {
@@ -1350,7 +1389,9 @@ float3 GatherPath(float3 o, float3 d, float tMin, inout uint rng) {
             // an escaped gather ray is weighted exactly as a table emitter hit below: left out on the first segment (the
             // camera vertex light-samples the sky itself, diffuse weight 1) and BSDF-weighted afterwards. Without a sky
             // environment the line is the original one.
-            if (SkyEnvOn())
+            // (debug: with the sky class off a gather ray, never a camera ray, finds nothing)
+            if (LightOff(kLightOffSky)) {
+            } else if (SkyEnvOn())
                 L += T * (firstSeg ? 0.0 : (prevValid ? Background(d) * MisWeightBsdf(prevPdf, SkyEnvPdf(d))
                                                       : Background(d)));
             else
@@ -1378,12 +1419,13 @@ float3 GatherPath(float3 o, float3 d, float tMin, inout uint rng) {
             if (pdfLight > 0.0)
                 yEmission -= y.tableEmission * (firstSeg ? 1.0 : 1.0 - MisWeightBsdf(prevPdf, pdfLight));
         }
+        if (LightOff(kLightOffEmissive)) yEmission = y.emission - y.tableEmission;   // debug: no gather hit is primary
         firstSeg = false;
         L += T * (yEmission + (y.pbr ? y.pb.diffuse : y.albedo) / PI * DirectIrradiance(y, rng));
         // S8a: the emissive triangles' direct light (screens / AutoLuminous / PBR emitters), cosine BSDF MIS
-        if (EmissiveOn()) {
+        if (EmissiveOn() && !LightOff(kLightOffEmissive)) {
             EmissiveSample es;
-            if (EmissiveSamplePoint(Rand(rng), float2(Rand(rng), Rand(rng)), y.pos, es)) {
+            if (EmissiveSampleResampled(rng, y.pos, y.n, y.faceN, es)) {
                 const float3 wi = (es.pos - y.pos) / es.dist;
                 const float cosS = dot(y.n, wi);
                 if (cosS > 0.0 && dot(y.faceN, wi) > 0.0 && dot(es.nLight, -wi) > 0.0) {
@@ -1394,14 +1436,14 @@ float3 GatherPath(float3 o, float3 d, float tMin, inout uint rng) {
                                           MediumShadowT(po, wi, max(es.dist - 0.05, 0.0), rng);
                         // the last gather vertex has no continuation: the light sample carries everything
                         const float w = depth + 1u >= kGatherDepth ? 1.0 : MisWeightLight(es.pdf, cosS / PI);
-                        L += T * w * (y.pbr ? y.pb.diffuse : y.albedo) / PI * cosS * Le * vis / es.pdf;
+                        L += T * w * (y.pbr ? y.pb.diffuse : y.albedo) / PI * cosS * Le * vis * es.weight;
                     }
                 }
             }
         }
         // S9b-2: the sky's direct light at the gather vertex too (the same cosine BSDF MIS; the last vertex has no
         // continuation and keeps weight 1)
-        if (SkyEnvOn()) {
+        if (SkyEnvOn() && !LightOff(kLightOffSky)) {
             float3 wi;
             float pdfSky;
             if (SkyEnvSample(float2(Rand(rng), Rand(rng)), wi, pdfSky)) {
@@ -1652,11 +1694,36 @@ void CSClearCounter(uint3 id : SV_DispatchThreadID) {
 RWTexture2D<uint> gTileListW : register(u7);
 Texture2D<uint> gTileList : register(t5);
 
-bool PixelConverged(uint2 pix) {
-    float4 acc = gAccum[pix];
+// The stop rule. A pixel's own statistics (at least minSamples, standard error of the perceptual luminance under the
+// threshold) are not enough on their own: where the light arrives through rare large samples, a pixel that happened
+// to draw none of them in its first minSamples has a small sample variance and a mean that is too low, and stopping
+// it there leaves a dark speckle next to neighbours that kept sampling. So a pixel whose own statistics pass keeps
+// sampling while a pixel within kStopRadius is still short of them: the neighbours' variance is the evidence its own
+// samples missed.
+static const int kStopRadius = 2;      // <= 4 (CSActiveTiles covers the ring with the tile's border threads)
+static const uint kStopProbes = 4u;    // neighbours CSRender looks at per dispatch
+
+bool StatsConverged(float4 acc, float2 mom) {
     if (acc.a < gP0.w) return false;
-    float2 m = gMoments[pix] / acc.a;
+    float2 m = mom / acc.a;
     return sqrt(max(m.y - m.x * m.x, 0.0) / acc.a) < gP1.w;
+}
+bool OwnConverged(int2 q) {   // off-image counts as converged
+    if (any(q < 0) || q.x >= (int)gP1.x || q.y >= (int)gP1.y) return true;
+    return StatsConverged(gAccum[q], gMoments[q]);
+}
+// CSRender's per-dispatch test: kStopProbes random neighbours of the (2 kStopRadius + 1)^2 window instead of all of
+// them, so a pixel inside a noisy patch samples on nearly every dispatch and one at the patch's rim in proportion to
+// the share of its window that is still noisy. A read can see a neighbour's state from before or after this
+// dispatch's write: either is a valid answer here.
+bool NeighbourSampling(uint2 pix) {
+    uint rng = RngSeed(pix, (uint)gP0.x, 11u);
+    const float span = (float)(2 * kStopRadius + 1);
+    for (uint k = 0u; k < kStopProbes; ++k) {
+        int2 o = min(int2(float2(Rand(rng), Rand(rng)) * span), 2 * kStopRadius) - kStopRadius;
+        if (!OwnConverged(int2(pix) + o)) return true;
+    }
+    return false;
 }
 
 [numthreads(1, 1, 1)]
@@ -1672,8 +1739,18 @@ groupshared uint gsTileActive;
 void CSActiveTiles(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0u) gsTileActive = 0u;
     GroupMemoryBarrierWithGroupSync();
-    uint2 pix = gid.xy * 8u + gtid.xy;
-    if (pix.x < (uint)gP1.x && pix.y < (uint)gP1.y && !PixelConverged(pix)) InterlockedOr(gsTileActive, 1u);
+    // A tile is listed when any pixel in it, or within kStopRadius of it (those keep the tile's own pixels sampling),
+    // is short of its own statistics. The border threads take the ring: thread column 0..R-1 also tests the R columns
+    // left of the tile, column 8-R..7 the R columns right of it, and the same for rows.
+    const int2 base = int2(gid.xy * 8u);
+    const int2 g = int2(gtid.xy);
+    const int2 ring = int2(g.x < kStopRadius ? g.x - kStopRadius : (g.x >= 8 - kStopRadius ? g.x + kStopRadius : g.x),
+                           g.y < kStopRadius ? g.y - kStopRadius : (g.y >= 8 - kStopRadius ? g.y + kStopRadius : g.y));
+    bool sampling = !OwnConverged(base + g);
+    if (!sampling && ring.x != g.x) sampling = !OwnConverged(base + int2(ring.x, g.y));
+    if (!sampling && ring.y != g.y) sampling = !OwnConverged(base + int2(g.x, ring.y));
+    if (!sampling && ring.x != g.x && ring.y != g.y) sampling = !OwnConverged(base + ring);
+    if (sampling) InterlockedOr(gsTileActive, 1u);
     GroupMemoryBarrierWithGroupSync();
     if (gi == 0u && gsTileActive != 0u) {
         uint tw, th;
@@ -1699,11 +1776,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
     if (pix.x >= (uint)gP1.x || pix.y >= (uint)gP1.y) return;
     uint sampleIndex = (uint)gP0.z;
     float4 acc = gAccum[pix];
-    if (sampleIndex > 0u && acc.a >= gP0.w) {
-        float2 m = gMoments[pix] / acc.a;
-        float err = sqrt(max(m.y - m.x * m.x, 0.0) / acc.a);
-        if (err < gP1.w) return;
-    }
+    if (sampleIndex > 0u && StatsConverged(acc, gMoments[pix]) && !NeighbourSampling(pix)) return;
     uint active = WaveActiveCountBits(true);
     if (WaveIsFirstLane()) InterlockedAdd(gCounter[uint2(0, 0)], active);
 
@@ -1717,6 +1790,8 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
     float3 radiance = 0, T = 1;
     bool diffuseChain = false;   // a diffuse bounce happened: plain Lambert NEE from here on
     bool specChain = true;       // only glass crossings so far: the next opaque hit is the "primary" one
+    bool cameraChain = true;     // debug (LightOff): no BSDF bounce or medium bend yet, so what the path finds is
+                                 // camera-seen (glass, mirrors and mesh transmission keep it, as in pathtrace.hlsl)
     int ch = -1;                 // hero colour channel once the path refracted (dispersion)
     bool viaMesh = false;        // S2b: the path went through a mesh dielectric (sample mips, like PT after bounce 0)
     float tMinNext = 0.0;
@@ -1752,6 +1827,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                     break;
                 }
                 prevBsdfValid = false;   // S8a: no emissive NEE at medium events: what the bent ray hits keeps weight 1
+                cameraChain = false;     // debug (LightOff): the bent ray lights, it is not the camera's view
                 if (specChain && !primLocked) {   // the first interaction of a camera ray is in the medium: the guides
                     primHit = true;
                     primLocked = true;
@@ -1765,6 +1841,8 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         }
         if (ended) break;
         if (!hit) {
+            // debug: with the sky class off only the camera (the glass / mirror chain, no medium bend) still sees it
+            if (LightOff(kLightOffSky) && !cameraChain) break;
             // transparent export: a primary camera ray (still before its first opaque hit, glass included) that
             // leaves the scene outputs the background override; indirect / bounce misses keep the real sky.
             // S9b-2: the sky is light-sampled at the vertices below, so a sky radiance a BSDF-sampled ray finds takes
@@ -1935,6 +2013,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
             const float pdfLight = EmissiveHitPdf(s.geomId, s.prim, s.pos, prevBsdfPos);
             if (pdfLight > 0.0) tableEmission *= MisWeightBsdf(prevPdfBsdf, pdfLight);
         }
+        if (LightOff(kLightOffEmissive) && !cameraChain) tableEmission = 0.0;   // debug: emissive class off
         s.emission = s.emission - s.tableEmission + tableEmission;
         const float3 hitEmission = s.emission;
         // S8a: the irradiance cache decides how this vertex's emissive NEE is weighted (EmissiveLighting modes)
@@ -1944,11 +2023,14 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         if (!diffuseChain) {
 #ifdef MMDX_PT_PACK
             if (isPtPackHit) {
+                float3 sunDirect = 0.0;
+                if (!LightOff(kLightOffSun)) {   // debug: sun class off (the pack still got its sun visibility)
 #ifdef PT_PACK_HAS_LIGHTING
-                float3 sunDirect = PtPackComposeSunDirect(ptPackOut, ptPackLgt, s.n, ptSunVis, s.flat);
+                    sunDirect = PtPackComposeSunDirect(ptPackOut, ptPackLgt, s.n, ptSunVis, s.flat);
 #else
-                float3 sunDirect = PtPackComposeSunDirect(ptPackOut, s.n, ptSunVis, s.flat);
+                    sunDirect = PtPackComposeSunDirect(ptPackOut, s.n, ptSunVis, s.flat);
 #endif
+                }
                 if (gNumLights >= 1.0)
                     sunDirect += (1.0 - pSpec) * s.albedo / PI * PunctualIrradiance(s, toonSurf, rng);
                 radiance += T * (hitEmission + sunDirect);
@@ -1967,7 +2049,8 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
             float3 sunE = 0;
             float3 L = -gLightDir;
             float ndl = dot(s.n, L);
-            if (ndl > 0.0 && dot(s.faceN, L) > 0.0) sunE = SunIrradiance() * ndl * SunVisibility(s, rng);
+            if (!LightOff(kLightOffSun) && ndl > 0.0 && dot(s.faceN, L) > 0.0)
+                sunE = SunIrradiance() * ndl * SunVisibility(s, rng);
             float3 diffE = 0, specR = 0;
             if (gNumLights >= 1.0)
                 PunctualLighting(s, V, false, pSpec, rng, diffE, specR);
@@ -2006,6 +2089,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                 prevPdfBsdf = PathSpecPdf(isPbrHit, s.pb, s.rough, pSpec, s.n, V, sd);
                 prevBsdfPos = s.pos;
                 prevBsdfValid = prevPdfBsdf > 0.0;
+                cameraChain = false;   // debug (LightOff): a BSDF bounce
                 o = OffsetRayOrigin(s.pos, s.faceN);
                 d = sd;
                 tMinNext = 0.0;
@@ -2050,6 +2134,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         prevPdfBsdf = PathBsdfPdf(isPbrHit, s.pb, s.rough, pSpec, s.n, V, nd);
         prevBsdfPos = s.pos;
         prevBsdfValid = !(toonSurf && flatIndirect && !diffuseChain) && prevPdfBsdf > 0.0;
+        cameraChain = false;   // debug (LightOff): a BSDF bounce
         o = OffsetRayOrigin(s.pos, s.faceN);
         d = nd;
         if (depth >= 3u) {

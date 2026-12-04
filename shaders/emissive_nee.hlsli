@@ -15,6 +15,11 @@
 #define MMDX_EMISSIVE_NEE_HLSLI
 #include "common.hlsli"
 
+// Table samples per light pick (EmissiveSampleResampled); the including shader sets it before the include.
+#ifndef EMISSIVE_CANDIDATES
+#define EMISSIVE_CANDIDATES 1
+#endif
+
 struct EmissiveTri {
     uint geometry;
     uint prim;   // the triangle's index inside that geometry
@@ -115,8 +120,8 @@ float MisWeightBsdf(float pdfBsdf, float pdfLight) {
     return a + b > 0.0 ? a / (a + b) : 1.0;
 }
 
-// The light-sampling pdf (solid angle) of a BSDF-sampled hit of geometry `geometryId` / triangle `prim`, from that
-// triangle's own CDF entry, at the hit point `hitPos`. 0 when the geometry does not emit (then there is no MIS: the hit
+// The light-sampling density (solid angle, as EmissiveSampleResampled reports it: EMISSIVE_CANDIDATES x the table pdf)
+// of a BSDF-sampled hit of geometry `geometryId` / triangle `prim`, from that triangle's own CDF entry, at `hitPos`. 0 when the geometry does not emit (then there is no MIS: the hit
 // keeps weight 1). The caller skips back-face hits: the NEE never samples a back face.
 float EmissiveHitPdf(uint geometryId, uint prim, float3 hitPos, float3 fromPos) {
     const uint base = EmissiveBase(geometryId);
@@ -131,7 +136,7 @@ float EmissiveHitPdf(uint geometryId, uint prim, float3 hitPos, float3 fromPos) 
     float3 p0, p1, p2;
     float2 uv0, uv1, uv2;
     EmissiveTrianglePosUv(t, p0, p1, p2, uv0, uv1, uv2);
-    return EmissiveSolidAnglePdf(pdfTri, p0, p1, p2, hitPos, fromPos);
+    return (float)EMISSIVE_CANDIDATES * EmissiveSolidAnglePdf(pdfTri, p0, p1, p2, hitPos, fromPos);
 }
 
 // Visibility of a sampled emitter point the way a path ray would find it: TraceClosest over every geometry (shadow
@@ -151,7 +156,8 @@ struct EmissiveSample {
     float3 nLight;   // the triangle's geometric normal (winding as the hit path reads it)
     float2 uv;
     float dist;
-    float pdf;       // solid angle
+    float pdf;       // solid angle: the density the MIS weights compare (see EmissiveSampleResampled)
+    float weight;    // what the light estimate multiplies by (1 / pdf for a plain table sample)
 };
 
 // One uniform-area sample of the pick table (sqrt barycentrics). False when the frame has no emitters or the sample is
@@ -178,7 +184,47 @@ bool EmissiveSamplePoint(float u, float2 u2, float3 fromPos, out EmissiveSample 
     s.nLight = c / len;
     s.dist = length(s.pos - fromPos);
     s.pdf = EmissiveSolidAnglePdf(pdfTri, p0, p1, p2, s.pos, fromPos);
+    s.weight = s.pdf > 0.0 ? 1.0 / s.pdf : 0.0;
     return s.pdf > 0.0 && s.dist > 1e-4;
+}
+
+// The pick the path tracers use: EMISSIVE_CANDIDATES table samples, one of them kept in proportion to its geometric
+// term at the shading point (cosine at the surface x cosine at the emitter / distance^2: resampled importance
+// sampling). The table knows only area x emission, so on a stage with thousands of emitter triangles (an audience of
+// glow sticks) nearly every single pick is far away or faces away, and the few that matter arrive as rare large
+// samples: speckle that the sample count does not clear. `n` / `faceN` are the surface's shading and geometric
+// normals; the three one-sided tests the callers apply are the target's zeros, so a false return is "no light from
+// these candidates".
+//   weight  1 / table pdf x (mean target of the candidates / the kept one's target): unbiased for any integrand that
+//           is zero where the target is.
+//   pdf     EMISSIVE_CANDIDATES x the table pdf: the density both halves of the MIS compare (EmissiveHitPdf returns
+//           the same for a BSDF-found emitter, so the two weights sum to one at every point). The resampled pick has
+//           no closed-form density; counting it as that many table samples moves the weight to the light side where
+//           the BSDF side would only find a small emitter by luck.
+bool EmissiveSampleResampled(inout uint rng, float3 fromPos, float3 n, float3 faceN, out EmissiveSample s) {
+    s = (EmissiveSample)0;
+    float sum = 0.0, kept = 0.0;
+    [loop] for (uint i = 0u; i < (uint)EMISSIVE_CANDIDATES; ++i) {
+        const float u = Rand(rng);
+        const float2 u2 = float2(Rand(rng), Rand(rng));
+        const float uKeep = Rand(rng);
+        EmissiveSample c;
+        if (!EmissiveSamplePoint(u, u2, fromPos, c)) continue;
+        const float3 wi = (c.pos - fromPos) / c.dist;
+        const float cosS = dot(n, wi);
+        const float cosL = dot(c.nLight, -wi);
+        if (cosS <= 0.0 || cosL <= 0.0 || dot(faceN, wi) <= 0.0) continue;
+        const float target = cosS * cosL / (c.dist * c.dist);
+        sum += target;
+        if (uKeep * sum < target) {
+            s = c;
+            kept = target;
+        }
+    }
+    if (kept <= 0.0) return false;
+    s.weight *= sum / ((float)EMISSIVE_CANDIDATES * kept);
+    s.pdf *= (float)EMISSIVE_CANDIDATES;
+    return true;
 }
 
 // The emission at the sampled point: the material's base texture at `uv` (the caller's path lod), through EmissionAt.

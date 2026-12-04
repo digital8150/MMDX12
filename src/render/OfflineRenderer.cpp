@@ -200,7 +200,8 @@ struct OfflineRenderer::Impl {
     ComPtr<ID3D12Resource> timestampReadback;     // kFramesInFlight * 16 bytes
     uint64_t timestampFrequency = 0;
     // level: the prepass level the slot dispatched (-1: render iterations)
-    struct Slot { uint32_t serial = 0; bool counted = false; uint32_t countedSample = 0; bool timed = false; uint32_t items = 0; int level = -1; bool tiled = false; };
+    struct Slot { uint32_t serial = 0; bool counted = false; uint32_t countedSample = 0; bool timed = false; uint32_t items = 0; int level = -1; bool tiled = false;
+                   uint32_t tilesDispatched = 0; };   // tiled: the tiles the render dispatches covered
     Slot slots[Dx12Context::kFramesInFlight];
     // per-image timing (the OFFLINE TIMING log line): wall clock per phase, GPU time from the slot timestamps
     // (the render's last kFramesInFlight frames are not read back yet when the line is written)
@@ -304,9 +305,12 @@ void OfflineRenderer::Impl::DispatchPost(PassContext& pc, const ComputePipeline&
     D3D12_GPU_DESCRIPTOR_HANDLE srv =
         pc.transient.SrvTable(*ctx, {&accum, &albedo, &moments, &gbuf, &edgeAccum, in5, in6, vol ? &volA : nullptr});
     D3D12_GPU_DESCRIPTOR_HANDLE uav = pc.transient.UavTable(*ctx, {target});
-    float c12[12] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
-                     job.exportAlpha ? 1.0f : 0.0f, 0.0f};   // c12[10] -> gP2.z: transparent-export coverage
-    pipe.Dispatch(pc, srv, uav, c12, 12, groupsX, groupsY);
+    // c16[10] -> gP2.z: transparent-export coverage; c16[11] -> gP2.w: the debug view (CSFinalize, OfflineDebug);
+    // gP3 = (minSamples, maxSamples, error threshold, 0) for its heat maps
+    float c16[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
+                     job.exportAlpha ? 1.0f : 0.0f, (float)job.debugView,
+                     (float)job.minSamples, (float)job.maxSamples, job.errorThreshold, 0.0f};
+    pipe.Dispatch(pc, srv, uav, c16, 16, groupsX, groupsY);
     UavBarrier(cmd);
 }
 
@@ -761,11 +765,13 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
                 timestampReadback->Unmap(0, &none);
             }
         }
+        bool tilesCut = false;   // the list outgrew the dispatch: the counter missed the tiles past it
         if (slots[slot].tiled) {
             D3D12_RANGE range{slot * 512, slot * 512 + sizeof(uint32_t)};
             void* mapped = nullptr;
             if (SUCCEEDED(tileReadback->Map(0, &range, &mapped))) {
                 lastTiles = *(const uint32_t*)((const uint8_t*)mapped + slot * 512);
+                tilesCut = lastTiles > slots[slot].tilesDispatched;
                 D3D12_RANGE none{0, 0};
                 tileReadback->Unmap(0, &none);
             }
@@ -775,7 +781,9 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
             void* mapped = nullptr;
             if (SUCCEEDED(counterReadback->Map(0, &range, &mapped))) {
                 const uint32_t active = *(const uint32_t*)((const uint8_t*)mapped + slot * 512);
-                lastActive = active;
+                // a cut frame's 0 is not convergence (the tiles past the bound never ran): the next frame, sized
+                // from this list's count, covers them
+                lastActive = tilesCut ? std::max(active, 1u) : active;
                 pg.activeFraction = width && height ? (float)active / (float)(width * height) : 0.0f;
                 D3D12_RANGE none{0, 0};
                 counterReadback->Unmap(0, &none);
@@ -841,8 +849,13 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
         cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
         tileList.Transition(cmd, kSrvAll);
         slots[slot].tiled = true;
-        const uint32_t bound = std::min(lastTiles, tilesX * tilesY);
+        // lastTiles is a few frames old and the list can grow a little (a pixel kept sampling by its neighbours can
+        // leave its own statistics and wake pixels around it), hence the slack; a tile past the bound waits a frame
+        // (and that frame's count cannot finish the render).
+        const uint32_t allTiles = tilesX * tilesY;
+        const uint32_t bound = lastTiles >= allTiles ? allTiles : std::min(lastTiles + lastTiles / 8u + tilesX, allTiles);
         tileGroupsY = (bound + tilesX - 1) / tilesX;
+        slots[slot].tilesDispatched = tileGroupsY * tilesX;
         table = GiTable(cmd, t);   // GiTable left the image targets in UAV; the copy did not touch them
         icSrv = t.SrvTable(*ctx, {nullptr, nullptr, nullptr, nullptr, nullptr, &tileList,
                                   icValid ? &preG[kOfflinePrepassLevels - 1] : nullptr, icValid ? &icFinal : nullptr});
@@ -885,7 +898,8 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
         const float c[16] = {NextSeed(), studioFloor, (float)s, (float)job.minSamples,
                              (float)width, (float)height, 0.0f, job.errorThreshold,
                              shutter, focus, lensRadius, icValid ? 1.0f : 0.0f,
-                             (float)job.maxBounces, (float)prepassFine, tiled ? 1.0f : 0.0f, 0.0f};
+                             (float)job.maxBounces, (float)prepassFine, tiled ? 1.0f : 0.0f,
+                             (float)job.lightDebugOff};   // gP3.w: kLightOff* classes switched off
         if (tiled) {
             if (tileGroupsY > 0) render->Dispatch(pc, icSrv, table, c, 16, tilesX, tileGroupsY);
         } else {
@@ -974,7 +988,7 @@ void OfflineRenderer::Impl::Prepass(PassContext& pc, OfflineProgress& pg) {
         *ctx, {E[0], E[1], E[2], E[3], E[4], E[5], k > 0 ? &preG[k - 1] : nullptr});
     const float c[16] = {NextSeed(), studioFloor, (float)k, (float)stride,
                          (float)width, (float)height, (float)(stride * 2), (float)job.prepassRays,
-                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, (float)job.lightDebugOff};   // gP3.w
     prepassLevel.Dispatch(pc, srv, uav, c, 16, preE[k].width, preE[k].height);   // a group per sample
     UavBarrier(cmd);
 
@@ -990,7 +1004,7 @@ void OfflineRenderer::Impl::Prepass(PassContext& pc, OfflineProgress& pg) {
     const float dot = std::max(1.0f, (float)height / 1080.0f * 1.3f);
     const float c2[16] = {NextSeed(), studioFloor, (float)k, (float)stride,
                           (float)width, (float)height, 0.0f, 0.0f,
-                          1.0f, 0.0f, 0.0f, 0.0f, dot, 0.0f, 0.0f, 0.0f};
+                          1.0f, 0.0f, 0.0f, 0.0f, dot, 0.0f, 0.0f, (float)job.lightDebugOff};   // gP3.w
     if (display) {
         prepassDisplay.Dispatch(pc, srv2, uav2, c2, 16, Groups(width), Groups(height));
         UavBarrier(cmd);
@@ -1045,10 +1059,16 @@ void OfflineRenderer::Impl::Volumetric(PassContext& pc) {
     // S9 / S9c: the fog's anisotropy (a stage's, else the job's; -1 = the built-in constants), the local volumes.
     const GpuMedium med = MediumFor(view, job);
     const float fogCount = (float)med.numFog;
+    // --light-debug: a class switched off leaves no haze either (sun shafts, spot / point beams, the sky's ambient)
+    const uint32_t off = job.lightDebugOff;
+    const float sunShare = (off & kLightOffSun) ? 0.0f : view.light.sunVolumetric;
+    const float spotBoost = (off & kLightOffPunctual) ? 0.0f : 3.0f;
+    const float pointBoost = (off & kLightOffPunctual) ? 0.0f : 0.45f;
+    const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f;
     const float c0[16] = {med.sigma0, med.falloff, med.radius, med.sunG,
-                          (float)width, (float)height, 3.0f, med.g,
-                          (float)(serial & 0xFFFFu), 0.25f, 0.45f, med.tint.z,
-                          fogCount, view.light.sunVolumetric, med.tint.x, med.tint.y};
+                          (float)width, (float)height, spotBoost, med.g,
+                          (float)(serial & 0xFFFFu), ambient, pointBoost, med.tint.z,
+                          fogCount, sunShare, med.tint.x, med.tint.y};
     volMarch.Dispatch(pc, pc.transient.SrvTable(*ctx, {&gbuf}), pc.transient.UavTable(*ctx, {&volA}), c0, 16,
                       Groups(volA.width), Groups(volA.height));
     UavBarrier(cmd);
@@ -1084,12 +1104,19 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     const uint32_t qw = bloomA.width, qh = bloomA.height;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
 
-    const float d0[8] = {1.0f, 0.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+    // Debug views (job.debugView): Raw hands the un-denoised radiance to the unchanged chain below (the first CSDenoise
+    // dispatch only copies its input, gP0.z), so it differs from the final image by the denoiser alone; the data views
+    // (heat maps, guides) are written by CSFinalize and skip the effect stacks.
+    const bool rawView = job.debugView == OfflineDebug::Raw;
+    const bool dataView = job.debugView > OfflineDebug::Raw;
+    const float d0[8] = {1.0f, 0.0f, rawView ? 1.0f : 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
     DispatchPost(pc, denoise, &denoiseA, nullptr, nullptr, d0, Groups(w), Groups(h));
-    const float d1[8] = {2.0f, 1.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
-    DispatchPost(pc, denoise, &denoiseB, &denoiseA, nullptr, d1, Groups(w), Groups(h));
-    const float d2[8] = {4.0f, 2.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
-    DispatchPost(pc, denoise, &denoiseA, &denoiseB, nullptr, d2, Groups(w), Groups(h));
+    if (!rawView) {
+        const float d1[8] = {2.0f, 1.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+        DispatchPost(pc, denoise, &denoiseB, &denoiseA, nullptr, d1, Groups(w), Groups(h));
+        const float d2[8] = {4.0f, 2.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+        DispatchPost(pc, denoise, &denoiseA, &denoiseB, nullptr, d2, Groups(w), Groups(h));
+    }
 
     // S9c: in full mode the GI paths computed the medium (no single-scatter composite: no double counting).
     const bool singlePass = job.volumetric && MediumFor(view, job).mode == 0;
@@ -1098,8 +1125,8 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     // Shader packs (job.effects; none = nothing below changes). The pre-bloom share runs on the lit HDR image, in the
     // real-time frame's order: albedo, volumetric light and outlines composed in (CSLitCompose). Bloom then reads the
     // effect's output and CSFinalize skips that composition (lit = 1). The post share runs on the finished sRGB image.
-    const bool preFx = effectPre.Ready(*ctx, job.effects);
-    const bool postFx = effectPost.Ready(*ctx, job.effects);
+    const bool preFx = !dataView && effectPre.Ready(*ctx, job.effects);
+    const bool postFx = !dataView && effectPost.Ready(*ctx, job.effects);
     const bool lit = preFx;
     if (preFx || postFx) EffectInputs(pc);
     if (preFx) {
@@ -1130,7 +1157,7 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     if (postFx) effectPost.RunOffline(pc, job.effects, ldr, ldrB, fxDepth, fxVel, fxNormal, &job, &gbufId);
     // M5b: the MME post effects run on the same sRGB image, after the pack post effects (ping-pong through ldrB).
     // M5c: the effect objects' post/scene parts join the chain (their panel is `(self)`).
-    if (mme) {
+    if (mme && !dataView) {
         std::vector<MmeEffectEntry> chain = job.mmeEffects;
         for (const MmeEffectObject& o : view.mmeEffectObjects) {
             if (!o.enabled || o.fx.empty()) continue;
@@ -1147,9 +1174,12 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
     }
     // M8b: the video layers, frame-exact for this time, after the post stack. The background fills where the
     // G-buffer is sky first, then the overlay composites over the image. RunOffline is a no-op (returns false) when
-    // the frame has no layer of its kind.
-    if (gbuf) videoBg.RunOffline(pc, ldr, gbuf);
-    videoOverlay.RunOffline(pc, ldr, ldrB);
+    // the frame has no layer of its kind. A data view (samples / error / albedo / normal) is read by its colours, so
+    // nothing composites over it.
+    if (!dataView) {
+        if (gbuf) videoBg.RunOffline(pc, ldr, gbuf);
+        videoOverlay.RunOffline(pc, ldr, ldrB);
+    }
 }
 
 OfflineRenderer::OfflineRenderer() = default;

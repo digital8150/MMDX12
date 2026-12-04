@@ -193,5 +193,18 @@ void CSModulate(uint3 id : SV_DispatchThreadID) {
     int2 p = (int2)id.xy;
 
     float4 a = gAlbedo[p];
-    gColorOut[p] = float4(gFiltered[p].rgb * a.rgb, gP0.x > 0.5 ? a.a : 1.0);
+    float4 f = gFiltered[p];
+    float3 c = f.rgb * a.rgb;
+    // Debug views (PtDebug, gP0.y). 1 raw: the host bound this frame's noisy light and albedo, nothing to do here.
+    const int dbg = (int)gP0.y;
+    if (dbg == 2) {
+        // history length (the accumulated light's alpha; gP0.z = the cap): blue = restarted, red = at the cap
+        const float t = saturate((f.a - 1.0) / max(gP0.z - 1.0, 1.0)) * 4.0;
+        c = saturate(float3(t - 2.0, min(t, 4.0 - t), 2.0 - t));
+    } else if (dbg == 3) {
+        // NaN / inf / negative channels in the denoised colour: magenta, bright enough to survive the grade
+        const bool bad = any(isnan(c)) || any(isinf(c)) || any(c < 0.0);
+        c = bad ? float3(4.0, 0.0, 4.0) : (Luminance(c) * 0.25).xxx;
+    }
+    gColorOut[p] = float4(c, gP0.x > 0.5 ? a.a : 1.0);
 }

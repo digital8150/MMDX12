@@ -38,7 +38,13 @@ Passes, GpuModel, ray tracing, resolution, device loss, offline GI renderer. Ind
   Measured (2026-10-23, 1080p): the cache is NOT the bottleneck (brute force `--offline-prepass 0` = +43 % time, same
   image). `CSPrepassLevel` runs one 32-lane group per cache sample (the gather paths split over the lanes); video frames
   skip the cache-lit dot display (`job.still` only). The sampling tail dispatches only the 8x8 tiles still sampling
-  (`CSActiveTiles` -> tile list u7 / t5, count in its last row) once <= half the pixels are active. Each image logs one
+  (`CSActiveTiles` -> tile list u7 / t5, count in its last row) once <= half the pixels are active. Stop rule
+  (`StatsConverged` / `NeighbourSampling`): a pixel stops on its own statistics (minSamples, standard error under the
+  threshold) only while the pixels within `kStopRadius` = 2 pass theirs too (CSRender probes 4 random ones per
+  dispatch, the tile list tests the whole ring), so the active set can grow a little (the tile dispatch bound has
+  slack). A safeguard against a pixel that drew none of a region's rare samples: on arena_round it measured within
+  noise (3.80 % -> 3.68 %, same render time); the speckle there was the light pick (docs/dev/lighting.md). When
+  judging noise, difference two renders: a high-pass of one image mostly measures texture and edges. Each image logs one
   `OFFLINE TIMING` line (wall / GPU per phase, time at 256..max spp). Studio viewport "GI 미리보기" (`--studio-renderer gi`,
   transport bar dropdown, `App::RecordStudioGiViewport`) runs the same renderer at the viewport size: restart key =
   camera, time, history / project version, light, job settings, pose hash; half resolution on changes, full after 0.3 s.

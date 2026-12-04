@@ -15,8 +15,19 @@ against `GpuModel::LiveBoundingSphere`, from the bones of the last `UpdateSkinni
 image is the same) and `ShadowPass::DrawSlice` skips the models outside the light's volume (spots and points). The PT / offline GI light pick uses a power CDF
 (`Renderer::FillLightCdf`: intensity x luminance(colour) x range^2, x the spot cone proxy) uploaded as raw floats and
 bound through the bindless buffer table (`SceneConstants::lightCdfParams` = heap index + count); `shaders/light_pick.hlsli`
-(`LightCdfPick`) samples it. Offline GI keeps its exact all-lights estimator up to 4 lights and takes 4 CDF samples
-per shading point above that (`PunctualLighting`, the glints, skin translucency). The volumetric march considers at
+(`LightCdfPick`) samples it. The CDF is blind to where the shading point is, so it is only the fallback: up to 64
+lights both renderers score every light at the point (unshadowed contribution) and draw one in proportion. Offline GI
+uses its all-lights estimator there (`kGiAllLights` = 64 in `PunctualLighting`: the diffuse NEE to one scored light,
+with a 10 % share drawn uniformly over the area lights, which are scored at their centre only, so one partly above
+the point's horizon keeps a positive probability;
+the specular lobe of every light) and takes 4 CDF samples per shading point above that; the glints (`GlassGlint`,
+`FresnelGlint`) follow the same threshold (every light up to 64, 4 CDF picks above) and the skin translucency always
+takes one CDF pick. PT (`PunctualPickScore`, `kPtScoredLights` = 64 in pathtrace.hlsl) draws one
+scored light per vertex with a 10 % defensive share from the CDF (`LightCdfPdfOf`), and falls back to the plain CDF
+pick above 64 lights. Measured on arena_round (50 spots, 2026-12-03, 1080p, one shot): with the CDF pick PT lost more
+than half of the characters' light to the firefly clamp (dress mean 104 against raster 224; the scored pick gives 228)
+and the pixel-scale noise there was 42 % of the mean (now 2.3 %), for +4.5 ms GPU per frame; offline GI left 5.6 % of
+the pixels unconverged at 2048 spp (now 0.7 %). Noise debug views: docs/dev/cli.md. The volumetric march considers at
 most `kVolMaxLights` = 64 lights. Clustered culling (Forward+, S7c): above `kClusterMinLights` = 16 lights the raster /
 RT scene pixel shaders no longer loop over every light: `PassLightCull` (`PassLightCull.cpp`, `shaders/light_cull.hlsl`)
 runs right before `ScenePass`, one thread group per froxel of a fixed 16 x 9 x 24 grid over the main camera (screen
@@ -49,6 +60,16 @@ Camera hits, delta events, medium scattering events and back faces keep weight 1
 sample whole. In offline GI the camera vertex that reads the irradiance cache light-samples the emitters with the
 diffuse lobe unweighted (`EmissiveLighting` mode 1) and the gather paths leave out the table emitter they hit first.
 Measured on arena_live (2026-10-26): NEE on vs off agree within 0.2 % at 2048-4096 spp in every crop.
+The pick is resampled (`EmissiveSampleResampled`, `EMISSIVE_CANDIDATES` set by the including shader): that many table
+samples, one kept in proportion to its geometric term at the shading point (cos x cos / d^2). The table alone knows
+area x emission, so with thousands of emitter triangles (arena_round: 8,620, an audience of glow sticks) almost every
+pick was far away or back-facing and the light arrived as rare large samples the firefly clamp cut: offline GI lost
+46 % of the emissive light in a shaded region and left blue speckle there. `EmissiveSample::weight` is what the
+estimate multiplies by; `pdf` (and `EmissiveHitPdf`) is candidates x the table pdf, the density both MIS halves
+compare. Offline GI uses 8 candidates, PT 1 (= the plain pick: 4 measured no gain at one path per pixel, +3 ms).
+Measured on arena_round (2026-12-04, 1080p, emissive only, no clamp, no adaptive stop): 1 vs 8 candidates agree within
+1.4 % in every crop; shipping settings reach 98-99 % of that (was 54 % in the shade), true noise there 5.4 % -> 3.0 %,
+the still 59 s -> 69 s.
 Volumetric haze (S9, `shaders/volumetric_common.hlsli` shared by `volumetric.hlsl` and `offline_volumetric.hlsl`):
 every light scales its own in-scattering by `LightValues::volumetric` (`GpuLight::_pad` / `VolLight::volumetric`) and
 uses `SceneLight::volumetricG` as its Henyey-Greenstein `g` (`_pad2` / `VolLight::aniso`; absent = the fog's own).

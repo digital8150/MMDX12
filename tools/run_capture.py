@@ -42,7 +42,7 @@ VALUE_FLAGS = {
     "--dlss-rr", "--frame-gen", "--dof", "--volumetric", "--volumetric-density", "--volumetric-mode", "--volumetric-ms", "--bloom-conv",
     "--bloom-kernel", "--bloom-blend", "--bloom-depth-mask", "--bloom-intensity", "--bloom-threshold",
     "--bloom-radius", "--auto-luminous", "--lut", "--motion-lighting", "--pack-index", "--shader-pack",
-    "--material-source", "--pbr-debug", "--effect", "--world", "--look", "--mme", "--mme-model",
+    "--material-source", "--pbr-debug", "--pt-debug", "--offline-debug", "--light-debug", "--effect", "--world", "--look", "--mme", "--mme-model",
     "--mme-object", "--mme-panel", "--mme-auto", "--mme-global", "--ray-global", "--mme-workflow",
     "--stage-mme", "--offline-still", "--offline-video", "--offline-spp", "--studio-renderer",
     "--offline-prepass", "--offline-fps", "--offline-bitrate", "--offline-quality", "--offline-renderer",

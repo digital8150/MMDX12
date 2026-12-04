@@ -31,4 +31,13 @@ uint LightCdfPick(float u, uint lightCount, out float pdf) {
     return lo;
 }
 
+// The probability LightCdfPick gives light `i` (0 when the CDF is unusable): the CDF's share of a mixed pick.
+float LightCdfPdfOf(uint i, uint lightCount) {
+    const int idx = (int)gLightCdf.x;
+    if (idx < 0 || i >= lightCount) return 0.0;
+    ByteAddressBuffer cdf = gBindlessBuf[NonUniformResourceIndex(SafeSrv(idx))];
+    const float below = i == 0u ? 0.0 : LightCdfAt(cdf, i - 1u);
+    return max(LightCdfAt(cdf, i) - below, 0.0);
+}
+
 #endif

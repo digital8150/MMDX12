@@ -6,6 +6,10 @@
 #include "gobo.hlsli"        // S7b: spot gobos (the light list below)
 #define PBR_SAMPLE_LEVEL0     // compute: no screen-space gradients
 #include "pt_pbr.hlsli"
+// Table samples per emissive light pick (EmissiveSampleResampled). 1 = the plain table pick: at one path per pixel the
+// bounce directions carry the emissive noise, and 4 candidates measured no gain (arena_round shade 6.2 % -> 5.9 %)
+// for about 3 ms of a 31 ms frame. Offline GI resamples 8.
+#define EMISSIVE_CANDIDATES 1
 #include "emissive_nee.hlsli"   // S8a: emissive-triangle NEE + MIS (needs the PBR record decode)
 #include "sky_env.hlsli"        // S9b-2: the sky as an importance-sampled light
 // S9b-3: the Sky light's image (SkyColor's gSkyParams.x > 1.5 branch); the RT bindless texture table
@@ -13,6 +17,11 @@
 #define SKY_MAP_SAMPLER gRtWrap
 #include "sky_map.hlsli"
 cbuffer PassCB : register(b1) { float4 gP0; float4 gP1; float4 gP2; float4 gP3; };
+// Debug (RenderSettings::lightDebugOff, RenderTypes.h kLightOff*): gP1.y = light classes switched off. 0 = all on, the
+// normal image. An off class neither lights surfaces (its NEE is skipped) nor counts when a bounce ray finds it; what
+// the camera sees directly (also through mirrors / transmissive surfaces) stays.
+static const uint kLightOffSun = 1u, kLightOffPunctual = 2u, kLightOffEmissive = 4u, kLightOffSky = 8u;
+bool LightOff(uint bit) { return ((uint)gP1.y & bit) != 0u; }
 SamplerState gPoint : register(s0);
 SamplerState gLinear : register(s1);
 SamplerState gLinearWrap : register(s2);
@@ -58,6 +67,30 @@ struct PtLight {
     float areaWidth; float areaHeight; float isArea; float pad2;
 };
 StructuredBuffer<PtLight> gPtLights : register(t2, space1);
+
+// Position-aware punctual pick. The frame's power CDF (light_pick.hlsli) is blind to where the shading point is: on a
+// rig of ~50 narrow spots most picks land on a light whose cone misses the point, so a pixel is lit by a rare, huge
+// sample (measured on arena_round: the punctual class alone carried the image's speckle). Up to kPtScoredLights lights
+// every light is scored by its unshadowed contribution at the point and one is drawn in proportion; a defensive share
+// of the pick still comes from the CDF, so every light the CDF can reach keeps a non-zero probability wherever the
+// score is only an approximation (area lights are scored at their centre, the specular lobe by a floor).
+static const uint kPtScoredLights = 64u;
+static const float kPtPickDefensive = 0.1;
+
+// The pick's score of light `l` at a shading point: colour x falloff x cone / area facing x the diffuse term the NEE
+// below evaluates (toon terminator for characters), floored so a specular-only contribution keeps its support.
+float PunctualPickScore(PtLight l, float3 pos, float3 n, bool toon, float flat) {
+    const float3 d = l.pos - pos;
+    const float dist = length(d);
+    const float3 ld = d / max(dist, 1e-4);
+    float atten = PunctualFalloff(dist, l.invRange, l.falloff);
+    if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+    else if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
+    if (atten <= 0.0) return 0.0;
+    const float ndl = dot(n, ld);
+    const float diff = toon ? lerp(smoothstep(-0.05, 0.25, ndl), saturate(ndl * 0.3 + 0.7), flat) : ndl;
+    return Luminance(l.color) * atten * (max(diff, 0.0) + 0.05);
+}
 
 static const float kSunCosMax = 0.99996;          // ~0.5 degree sun radius
 static const float kSkyScale = 1.0;               // sky radiance multiplier for indirect rays
@@ -194,6 +227,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
         float prevPdfBsdf = 0.0;
         float3 prevBsdfPos = 0;
         bool prevBsdfValid = false;
+        bool cameraChain = true;   // debug (LightOff): no BSDF continuation yet, what the path finds is camera-seen
 #ifdef MMDX_PT_PACK
         bool diffuseChain = false;
 #endif
@@ -218,6 +252,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             RtHit hit;
             bool hitMesh = TraceClosest(origin, dir, tMin, tMax, alphaThr, hit);
             if (!hitMesh && !floorHit) {
+                if (LightOff(kLightOffSky) && !cameraChain) break;   // debug: sky class off for bounce rays
                 // S9b-2: the sky is also light-sampled below, so a BSDF-sampled ray that escapes takes the BSDF weight
                 // (camera escapes and delta events keep weight 1, as for the emissive triangles: SkyEnvPdf is the solid
                 // angle pdf of the sky NEE's sample). The original expression stays verbatim in the else branch, so a
@@ -365,7 +400,8 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 
                     if (!diffuseChain) {
                         toon = true;
-                        radiance += throughput * PtPackComposeSunDirect(ptPackOut, ptLgt, n, sh, flat);
+                        if (!LightOff(kLightOffSun))
+                            radiance += throughput * PtPackComposeSunDirect(ptPackOut, ptLgt, n, sh, flat);
                         if (ptLgt.flatIndirect > 0.5) {
                             // raster flat fill: no sky/ground gradient and no occlusion modelling the face
                             float3 fill = lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity * gHemiStrength;
@@ -377,7 +413,8 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 #else
                     if (!diffuseChain) {
                         toon = true;
-                        radiance += throughput * PtPackComposeSunDirect(ptPackOut, n, sh, flat > 0.5);
+                        if (!LightOff(kLightOffSun))
+                            radiance += throughput * PtPackComposeSunDirect(ptPackOut, n, sh, flat > 0.5);
                         if (flat > 0.5) {
                             // raster flat fill: no sky/ground gradient and no occlusion modelling the face
                             float3 fill = lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity * gHemiStrength;
@@ -398,13 +435,15 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 #ifdef PT_PACK_HAS_LIGHTING
                         flatIndirect = flat;
 #endif
-                        float sh = 1.0;
-                        if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
-                            float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
-                            sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
-                                                                          0xFFu)));
+                        if (!LightOff(kLightOffSun)) {   // debug: sun class off
+                            float sh = 1.0;
+                            if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
+                                float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
+                                sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
+                                                                              0xFFu)));
+                            }
+                            radiance += throughput * PbrSunDirect(pbr, g, tex, sf.uv, -dir, sh, flat);
                         }
-                        radiance += throughput * PbrSunDirect(pbr, g, tex, sf.uv, -dir, sh, flat);
                         emission += EmissionAt(g, hitTexLin, pbr.emissive, true);
                         if (flat > 0.5) {
                             // raster flat fill: no sky/ground gradient and no occlusion modelling the face
@@ -417,14 +456,16 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 #ifdef PT_PACK_HAS_LIGHTING
                         flatIndirect = flat;
 #endif
-                        float sh = 1.0;
-                        if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
-                            float cosMax = SunShadowConeCos(kSunCosMax);
-                            float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, cosMax);
-                            sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
-                                                                          0xFFu)));
+                        if (!LightOff(kLightOffSun)) {   // debug: sun class off
+                            float sh = 1.0;
+                            if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
+                                float cosMax = SunShadowConeCos(kSunCosMax);
+                                float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, cosMax);
+                                sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
+                                                                              0xFFu)));
+                            }
+                            radiance += throughput * ToonSun(g, tex, sf.uv, n, -dir, sh);
                         }
-                        radiance += throughput * ToonSun(g, tex, sf.uv, n, -dir, sh);
                         // AutoLuminous (そぼろ): marked (non-PBR, non-pack) materials emit their colour.
                         emission += EmissionAt(g, hitTexLin, 0.0, false);
 #ifdef PT_PACK_HAS_LIGHTING
@@ -452,6 +493,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             }
 
             // S8a: the hit's own emission (a frame without emitters adds exactly 0: the value is unchanged).
+            if (LightOff(kLightOffEmissive) && !cameraChain) emission = 0.0;   // debug: emissive class off
             if (any(emission > 0.0)) {
                 // MIS against the light sampling: the NEE estimate for this triangle was added at the previous vertex,
                 // so an emission that arrived through a BSDF-sampled direction at depth >= 1 takes the BSDF weight;
@@ -554,7 +596,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             // sun next-event estimation (diffuse lobe)
             float3 L = -gLightDir;
             float ndl = dot(n, L);
-            if (!toon && ndl > 0.0 && dot(faceN, L) > 0.0) {
+            if (!toon && !LightOff(kLightOffSun) && ndl > 0.0 && dot(faceN, L) > 0.0) {
                 float cosMax = SunShadowConeCos(kSunCosMax);
                 float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, cosMax);
                 // S2b: a transmissive mesh tints the sun where an opaque caster would stop it
@@ -567,15 +609,49 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             }
 
             // punctual-light NEE (one light per bounce: S7a power CDF when the frame has one, else uniform)
-            if (gNumLights >= 1.0) {
+            if (gNumLights >= 1.0 && !LightOff(kLightOffPunctual)) {
                 float pickPdf = 0.0;
                 uint li = 0u;
                 bool cdfPick = (int)gLightCdf.x >= 0;
-                if (cdfPick) {
+                bool scoredPick = false;
+                if (nl >= 2u && nl <= kPtScoredLights) {
+                    // one light in proportion to its score at this point (single pass, one random number: the
+                    // number is rescaled after every decision so it stays uniform for the next light)
+                    float total = 0.0, sPick = 0.0;
+                    float u = Rand(rng);
+                    [loop] for (uint i = 0u; i < nl; ++i) {
+                        const float s = PunctualPickScore(gPtLights[i], pos, n, toon, flat);
+                        if (s <= 0.0) continue;
+                        total += s;
+                        const float p = s / total;
+                        if (u < p) {
+                            li = i;
+                            sPick = s;
+                            u /= p;
+                        } else {
+                            u = (u - p) / (1.0 - p);
+                        }
+                    }
+                    // the defensive share (always, when no light scored): the CDF's pick, or uniform without a CDF
+                    if (total <= 0.0 || Rand(rng) < kPtPickDefensive) {
+                        float pd = 1.0 / (float)nl;
+                        const uint lj = cdfPick ? LightCdfPick(Rand(rng), nl, pd)
+                                                : min((uint)(Rand(rng) * (float)nl), nl - 1u);
+                        if (pd > 0.0) {
+                            li = lj;
+                            sPick = PunctualPickScore(gPtLights[li], pos, n, toon, flat);
+                        }
+                    }
+                    const float pDef = cdfPick ? LightCdfPdfOf(li, nl) : 1.0 / (float)nl;
+                    pickPdf = total > 0.0 ? (1.0 - kPtPickDefensive) * (sPick / total) + kPtPickDefensive * pDef
+                                          : pDef;
+                    scoredPick = pickPdf > 0.0;
+                }
+                if (!scoredPick && cdfPick) {
                     li = LightCdfPick(Rand(rng), nl, pickPdf);
                     cdfPick = pickPdf > 0.0;
                 }
-                if (!cdfPick) {
+                if (!scoredPick && !cdfPick) {
                     li = min((uint)(Rand(rng) * (float)nl), nl - 1u);
                     pickPdf = 1.0 / (float)nl;
                 }
@@ -654,9 +730,9 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             // S8a: emissive-triangle NEE (one sample per shading point, IN ADDITION to the punctual NEE above): LED
             // screens / AutoLuminous / PBR emissive light the surface directly instead of only where a path happens to
             // hit them. MIS: the weight of this estimate against the BSDF path that could have found the same triangle.
-            if (EmissiveOn() && !(isPbrHit && PtPbrIsTransmissive(pbr))) {
+            if (EmissiveOn() && !LightOff(kLightOffEmissive) && !(isPbrHit && PtPbrIsTransmissive(pbr))) {
                 EmissiveSample es;
-                if (EmissiveSamplePoint(Rand(rng), float2(Rand(rng), Rand(rng)), pos, es)) {
+                if (EmissiveSampleResampled(rng, pos, n, faceN, es)) {
                     const float3 wi = (es.pos - pos) / es.dist;
                     const float cosS = dot(n, wi);
                     // one-sided: only the winding side emits (the hit path culls the back face)
@@ -687,7 +763,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                                 if (pSpec > 0.0 && dot(reflect(dir, n), wi) >= cos(rough * 0.5))
                                     f += pSpec / ConeLobeOmega(rough);
                             }
-                            radiance += throughput * wMis * f * Le * visFactor / es.pdf;
+                            radiance += throughput * wMis * f * Le * visFactor * es.weight;
                         }
                     }
                 }
@@ -696,7 +772,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             // S9b-2: the Physical Sky as an importance-sampled light, the same one-sample-per-shading-point scheme and
             // MIS as the emissive NEE above (SkyEnvSample follows the sky's luminance distribution). The sky is not
             // one-sided: only the surface's own normal side gates it.
-            if (SkyEnvOn() && !(isPbrHit && PtPbrIsTransmissive(pbr))) {
+            if (SkyEnvOn() && !LightOff(kLightOffSky) && !(isPbrHit && PtPbrIsTransmissive(pbr))) {
                 float3 wi;
                 float pdfSky;
                 if (SkyEnvSample(float2(Rand(rng), Rand(rng)), wi, pdfSky)) {
@@ -762,6 +838,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             prevPdfBsdf = PathBsdfPdf(isPbrHit, pbr, rough, pSpec, n, -dir, nextDir);
             prevBsdfPos = pos;
             prevBsdfValid = prevPdfBsdf > 0.0;
+            cameraChain = false;   // debug (LightOff): a BSDF bounce, the next hit lights, it is not camera-seen
             dir = nextDir;
             origin = OffsetRayOrigin(pos, faceN);
 
