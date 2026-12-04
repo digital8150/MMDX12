@@ -1059,10 +1059,16 @@ void OfflineRenderer::Impl::Volumetric(PassContext& pc) {
     // S9 / S9c: the fog's anisotropy (a stage's, else the job's; -1 = the built-in constants), the local volumes.
     const GpuMedium med = MediumFor(view, job);
     const float fogCount = (float)med.numFog;
+    // --light-debug: a class switched off leaves no haze either (sun shafts, spot / point beams, the sky's ambient)
+    const uint32_t off = job.lightDebugOff;
+    const float sunShare = (off & kLightOffSun) ? 0.0f : view.light.sunVolumetric;
+    const float spotBoost = (off & kLightOffPunctual) ? 0.0f : 3.0f;
+    const float pointBoost = (off & kLightOffPunctual) ? 0.0f : 0.45f;
+    const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f;
     const float c0[16] = {med.sigma0, med.falloff, med.radius, med.sunG,
-                          (float)width, (float)height, 3.0f, med.g,
-                          (float)(serial & 0xFFFFu), 0.25f, 0.45f, med.tint.z,
-                          fogCount, view.light.sunVolumetric, med.tint.x, med.tint.y};
+                          (float)width, (float)height, spotBoost, med.g,
+                          (float)(serial & 0xFFFFu), ambient, pointBoost, med.tint.z,
+                          fogCount, sunShare, med.tint.x, med.tint.y};
     volMarch.Dispatch(pc, pc.transient.SrvTable(*ctx, {&gbuf}), pc.transient.UavTable(*ctx, {&volA}), c0, 16,
                       Groups(volA.width), Groups(volA.height));
     UavBarrier(cmd);
