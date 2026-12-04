@@ -18,6 +18,8 @@ bound through the bindless buffer table (`SceneConstants::lightCdfParams` = heap
 (`LightCdfPick`) samples it. The CDF is blind to where the shading point is, so it is only the fallback: up to 64
 lights both renderers score every light at the point (unshadowed contribution) and draw one in proportion. Offline GI
 uses its all-lights estimator there (`kGiAllLights` = 64 in `PunctualLighting`: the diffuse NEE to one scored light,
+with a 10 % share drawn uniformly over the area lights, which are scored at their centre only, so one partly above
+the point's horizon keeps a positive probability;
 the specular lobe of every light) and takes 4 CDF samples per shading point above that; the glints (`GlassGlint`,
 `FresnelGlint`) follow the same threshold (every light up to 64, 4 CDF picks above) and the skin translucency always
 takes one CDF pick. PT (`PunctualPickScore`, `kPtScoredLights` = 64 in pathtrace.hlsl) draws one

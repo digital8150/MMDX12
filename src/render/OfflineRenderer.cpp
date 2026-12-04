@@ -200,7 +200,8 @@ struct OfflineRenderer::Impl {
     ComPtr<ID3D12Resource> timestampReadback;     // kFramesInFlight * 16 bytes
     uint64_t timestampFrequency = 0;
     // level: the prepass level the slot dispatched (-1: render iterations)
-    struct Slot { uint32_t serial = 0; bool counted = false; uint32_t countedSample = 0; bool timed = false; uint32_t items = 0; int level = -1; bool tiled = false; };
+    struct Slot { uint32_t serial = 0; bool counted = false; uint32_t countedSample = 0; bool timed = false; uint32_t items = 0; int level = -1; bool tiled = false;
+                   uint32_t tilesDispatched = 0; };   // tiled: the tiles the render dispatches covered
     Slot slots[Dx12Context::kFramesInFlight];
     // per-image timing (the OFFLINE TIMING log line): wall clock per phase, GPU time from the slot timestamps
     // (the render's last kFramesInFlight frames are not read back yet when the line is written)
@@ -764,11 +765,13 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
                 timestampReadback->Unmap(0, &none);
             }
         }
+        bool tilesCut = false;   // the list outgrew the dispatch: the counter missed the tiles past it
         if (slots[slot].tiled) {
             D3D12_RANGE range{slot * 512, slot * 512 + sizeof(uint32_t)};
             void* mapped = nullptr;
             if (SUCCEEDED(tileReadback->Map(0, &range, &mapped))) {
                 lastTiles = *(const uint32_t*)((const uint8_t*)mapped + slot * 512);
+                tilesCut = lastTiles > slots[slot].tilesDispatched;
                 D3D12_RANGE none{0, 0};
                 tileReadback->Unmap(0, &none);
             }
@@ -778,7 +781,9 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
             void* mapped = nullptr;
             if (SUCCEEDED(counterReadback->Map(0, &range, &mapped))) {
                 const uint32_t active = *(const uint32_t*)((const uint8_t*)mapped + slot * 512);
-                lastActive = active;
+                // a cut frame's 0 is not convergence (the tiles past the bound never ran): the next frame, sized
+                // from this list's count, covers them
+                lastActive = tilesCut ? std::max(active, 1u) : active;
                 pg.activeFraction = width && height ? (float)active / (float)(width * height) : 0.0f;
                 D3D12_RANGE none{0, 0};
                 counterReadback->Unmap(0, &none);
@@ -845,10 +850,12 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
         tileList.Transition(cmd, kSrvAll);
         slots[slot].tiled = true;
         // lastTiles is a few frames old and the list can grow a little (a pixel kept sampling by its neighbours can
-        // leave its own statistics and wake pixels around it), hence the slack; a tile past the bound waits a frame.
+        // leave its own statistics and wake pixels around it), hence the slack; a tile past the bound waits a frame
+        // (and that frame's count cannot finish the render).
         const uint32_t allTiles = tilesX * tilesY;
         const uint32_t bound = lastTiles >= allTiles ? allTiles : std::min(lastTiles + lastTiles / 8u + tilesX, allTiles);
         tileGroupsY = (bound + tilesX - 1) / tilesX;
+        slots[slot].tilesDispatched = tileGroupsY * tilesX;
         table = GiTable(cmd, t);   // GiTable left the image targets in UAV; the copy did not touch them
         icSrv = t.SrvTable(*ctx, {nullptr, nullptr, nullptr, nullptr, nullptr, &tileList,
                                   icValid ? &preG[kOfflinePrepassLevels - 1] : nullptr, icValid ? &icFinal : nullptr});

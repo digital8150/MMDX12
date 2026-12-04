@@ -1078,6 +1078,8 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         }
         options_.ptDebug = ptDebug;
         options_.lightDebugOff = lightDebugOff;
+        // a change made while an MCP render runs outlives it: the render's restore must not put the old value back
+        if (mcpOptionsRestore_ && args.contains("light_debug")) mcpOptionsRestore_->lightDebugOff = lightDebugOff;
         ApplyRenderSettings();
         settings_.Save(settingsPath_);
         ExecuteMcp("get_render_settings", {}, promise);  // answers with the settings now in effect

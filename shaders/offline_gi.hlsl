@@ -877,28 +877,53 @@ void PunctualLighting(Surf s, float3 V, bool toon, float pSpec, inout uint rng, 
         // the exact estimator: one light picked by its unshadowed contribution carries the diffuse NEE (weighted by
         // total / picked), every other light still contributes its specular lobe
         float total = 0.0;
+        uint nArea = 0u;
         for (uint i = 0; i < nl; ++i) {
             float3 ld;
             float dist;
             total += Luminance(PunctualUnshadowed(s, i, toon, ld, dist));
+            if (gPtLights[i].isArea > 0.5) ++nArea;
         }
+        // An area light is scored at its centre, which misses a rectangle only partly above the point's horizon (score
+        // 0 while its upper part still lights the point). A share of the picks therefore goes uniformly to the area
+        // lights, so every light that can contribute keeps a positive pick probability. No area lights: no share, the
+        // pick (and its random number) is the plain scored one.
+        const float areaShare = (nArea == 0u) ? 0.0 : ((total > 0.0) ? 0.1 : 1.0);
         int pickedJ = -1;
-        if (total > 0.0) {
-            float u = Rand(rng) * total;
-            for (uint j = 0; j < nl; ++j) {
+        if (total > 0.0 || nArea > 0u) {
+            float u = Rand(rng);
+            int pick = -1;
+            if (u < areaShare) {
+                uint target = min((uint)(u / areaShare * (float)nArea), nArea - 1u);
+                for (uint j = 0; j < nl; ++j) {
+                    if (gPtLights[j].isArea <= 0.5) continue;
+                    if (target == 0u) { pick = (int)j; break; }
+                    --target;
+                }
+            } else {
+                u = (u - areaShare) / (1.0 - areaShare) * total;
+                for (uint j = 0; j < nl; ++j) {
+                    float3 ld;
+                    float dist;
+                    float w = Luminance(PunctualUnshadowed(s, j, toon, ld, dist));
+                    if (w <= 0.0) continue;
+                    u -= w;
+                    if (u <= 0.0 || j == nl - 1u) { pick = (int)j; break; }
+                }
+            }
+            if (pick >= 0) {
+                const uint j = (uint)pick;
                 float3 ld;
                 float dist;
-                float3 e = PunctualUnshadowed(s, j, toon, ld, dist);
-                float w = Luminance(e);
-                if (w <= 0.0) continue;
-                u -= w;
-                if (u <= 0.0 || j == nl - 1u) {
+                const float w = Luminance(PunctualUnshadowed(s, j, toon, ld, dist));
+                float pPick = (total > 0.0) ? (1.0 - areaShare) * (w / total) : 0.0;
+                if (gPtLights[j].isArea > 0.5) pPick += areaShare / (float)nArea;
+                if (pPick > 0.0) {
                     float3 de, sp;
                     PunctualOne(s, gPtLights[j], j, V, toon, pSpec, R, cosHalfAngle, omega, true, rng, de, sp);
-                    diffE = de * (total / w);
+                    diffE = de / pPick;
                     specR += sp;
                     pickedJ = (int)j;
-                    break;
                 }
             }
         }
