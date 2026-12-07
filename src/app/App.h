@@ -1012,6 +1012,7 @@ private:
     bool RenderThumbnail(ThumbnailKind kind, std::vector<LoadedModelCpu>& models, ImageRGBA8& out);
     uint64_t CharacterThumb(int index);  // ImTextureID, 0 while not ready
     uint64_t StageThumb(int index);
+    std::vector<int> LibraryOrder(char kind) const;
 
     // --- free camera helpers (UiPlay.cpp)
     void UpdateFreeCamera();

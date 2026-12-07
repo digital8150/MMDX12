@@ -489,6 +489,7 @@ void App::StudioAddMmeObject(const std::filesystem::path& path) {
 void App::StudioAddLibraryCharacter(int index, uint32_t replaceUid) {
     if (index < 0 || index >= (int)library_.characters.size()) return;
     const CharacterAsset c = library_.characters[(size_t)index];
+    settings_.TouchRecentAsset('c', c.id);
     auto job = std::make_unique<StudioJob>();
     job->label = c.displayName;
     job->replaceUid = replaceUid;
@@ -506,6 +507,7 @@ void App::StudioAddLibraryCharacter(int index, uint32_t replaceUid) {
 void App::StudioAddLibraryStage(int index, uint32_t replaceUid) {
     if (index < 0 || index >= (int)library_.stages.size()) return;
     const StageAsset s = library_.stages[(size_t)index];
+    settings_.TouchRecentAsset('s', s.id);
     auto job = std::make_unique<StudioJob>();
     job->label = s.displayName;
     job->replaceUid = replaceUid;
@@ -521,6 +523,7 @@ void App::StudioAddLibraryStage(int index, uint32_t replaceUid) {
 void App::StudioApplyLibrarySong(int index) {
     if (index < 0 || index >= (int)library_.songs.size() || !studio_) return;
     const SongAsset s = library_.songs[(size_t)index];
+    settings_.TouchRecentAsset('m', s.id);
     auto job = std::make_unique<StudioJob>();
     job->label = s.displayName;
     job->song = true;
@@ -1263,10 +1266,11 @@ void App::DrawStudioAddMenu() {
                 const float boxH = cw * 0.75f;                          // thumbnail surface box
                 const float capH = Dp(34.0f);                           // room for the name below
                 const float r = Dp(12.0f);
-                const int n = chars ? (int)library_.characters.size() : (int)library_.stages.size();
+                const std::vector<int> order = LibraryOrder(chars ? 'c' : 's');
+                const int n = (int)order.size();
                 float contentH = 0;
                 int shown = 0;
-                for (int i = 0; i < n; ++i) {
+                for (const int i : order) {
                     const std::string& name = chars ? library_.characters[(size_t)i].displayName : library_.stages[(size_t)i].displayName;
                     const std::string& id = chars ? library_.characters[(size_t)i].id : library_.stages[(size_t)i].id;
                     if (!match(name, id)) continue;
@@ -1348,7 +1352,7 @@ void App::DrawStudioAddMenu() {
             Gap(4.0f);
             ImGui::BeginChild("##songlist", ImVec2(0, Dp(300.0f)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             int shown = 0;
-            for (int i = 0; i < (int)library_.songs.size(); ++i) {
+            for (const int i : LibraryOrder('m')) {
                 const SongAsset& s = library_.songs[(size_t)i];
                 if (!match(s.displayName, s.id)) continue;
                 ++shown;

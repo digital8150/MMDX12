@@ -90,6 +90,9 @@ void App::StartStudioLoad(const CharacterAsset* ch, const StageAsset* st, const 
     const bool hasStage = st != nullptr, hasSong = song != nullptr;
     const StageAsset s = hasStage ? *st : StageAsset{};
     const SongAsset so = hasSong ? SongAsChosen(*song) : SongAsset{};
+    settings_.TouchRecentAsset('c', c.id);
+    if (hasStage) settings_.TouchRecentAsset('s', s.id);
+    if (hasSong) settings_.TouchRecentAsset('m', so.id);
     loadFuture_ = std::async(std::launch::async, [=, pkg = studioPackage_.get(), this] {
         const std::string variant =
             hasStage ? ResolveStageVariant(std::string(), settings_.StageVariant(s.id), options_.stageVariant)
