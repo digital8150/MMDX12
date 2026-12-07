@@ -1588,6 +1588,7 @@ private:
     bool studioOpenAdd_ = false;                   // the outliner opens the "+" popup next frame (model menu's replace)
     bool studioHelpOpen_ = false;                  // shortcut overlay
     bool studioRenderWhole_ = false;               // render dialog: whole project instead of the timeline range
+    float studioVolMeter_ = 0.0f;                  // studio volume popover peak-hold level (linear amplitude)
     // viewport pose editing (cached from the last drawn frame: overlay, picking, scripts)
     studio::ViewProj studioVp_;
     bool studioGizmoShown_ = false;

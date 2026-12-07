@@ -185,6 +185,7 @@ const Entry kEnglish[] = {
     {"울트라", "Ultra"},
     {"워밍업", "Warm-up"},
     {"음소거", "Mute"},
+    {"음소거 해제", "Unmute"},
     {"음원 없음", "No audio"},
     {"음원", "Audio"},
     {"이 GPU는 DXR 1.1 레이 트레이싱을 지원하지 않습니다", "This GPU does not support DXR 1.1 ray tracing"},

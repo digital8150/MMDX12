@@ -37,6 +37,8 @@ public:
     float Volume() const;
     void SetMuted(bool muted);
     bool Muted() const;
+    // Highest absolute output sample since the last call (0..; resets to 0 on read).
+    float TakeOutputPeak();
 
     // The file the current sound was loaded from (empty when nothing is loaded).
     const std::filesystem::path& Path() const;

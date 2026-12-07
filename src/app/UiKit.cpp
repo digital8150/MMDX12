@@ -627,29 +627,19 @@ bool Switch(const char* id, const char* label, bool* v, const char* hint) {
     return pressed && !disabled;
 }
 
-bool SliderRow(const char* id, const char* label, float* v, float vmin, float vmax, const char* fmt) {
+// The bare slider of SliderRow (track, accent fill, knob), `widthPx` wide and 20 px high at the cursor.
+bool SliderBar(const char* id, float* v, float vmin, float vmax, float widthPx, const char* probeLabel) {
     ImGuiWindow* w = ImGui::GetCurrentWindow();
     if (w->SkipItems) return false;
     const Palette& p = P();
     ImDrawList* dl = w->DrawList;
-    const float width = ImGui::GetContentRegionAvail().x;
-    const ImVec2 origin = w->DC.CursorPos;
-    char value[32];
-    std::snprintf(value, sizeof(value), fmt, *v);
-    const ImVec2 vs = TextSize(Font::Semibold, size::Small, value);
-    Text(dl, Font::Regular, size::Body, origin, p.ink, label);
-    Text(dl, Font::Semibold, size::Small, ImVec2(origin.x + width - vs.x, origin.y + Dp(1.0f)), p.ink2, value);
-    ImGui::Dummy(ImVec2(width, Dp(22.0f)));
-
-    // The slider line starts at the row's left edge: when the label line follows other widgets on the same line
-    // (stopwatch, key navigation), the slider still spans the full row instead of the label line's remaining width.
-    const float sliderW = ImGui::GetContentRegionAvail().x;
+    const float sliderW = Dp(widthPx);
     const ImGuiID gid = w->GetID(id);
     const float h = Dp(20.0f);
     const ImRect bb(w->DC.CursorPos, ImVec2(w->DC.CursorPos.x + sliderW, w->DC.CursorPos.y + h));
     ImGui::ItemSize(bb);
     if (!ImGui::ItemAdd(bb, gid)) return false;
-    uiprobe::Info(gid, id, label);
+    uiprobe::Info(gid, id, probeLabel ? probeLabel : "");
     bool hovered = false, held = false;
     ImGui::ButtonBehavior(bb, gid, &hovered, &held, ImGuiButtonFlags_PressedOnClick);
     bool changed = false;
@@ -676,6 +666,25 @@ bool SliderRow(const char* id, const char* label, float* v, float vmin, float vm
     dl->AddCircle(kc, knobR, Mix(p.lineStrong, p.accent, hk), 24, Dp(1.5f));
     ImGui::RenderNavCursor(bb, gid);
     return changed;
+}
+
+bool SliderRow(const char* id, const char* label, float* v, float vmin, float vmax, const char* fmt) {
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (w->SkipItems) return false;
+    const Palette& p = P();
+    ImDrawList* dl = w->DrawList;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const ImVec2 origin = w->DC.CursorPos;
+    char value[32];
+    std::snprintf(value, sizeof(value), fmt, *v);
+    const ImVec2 vs = TextSize(Font::Semibold, size::Small, value);
+    Text(dl, Font::Regular, size::Body, origin, p.ink, label);
+    Text(dl, Font::Semibold, size::Small, ImVec2(origin.x + width - vs.x, origin.y + Dp(1.0f)), p.ink2, value);
+    ImGui::Dummy(ImVec2(width, Dp(22.0f)));
+
+    // The slider line starts at the row's left edge: when the label line follows other widgets on the same line
+    // (stopwatch, key navigation), the slider still spans the full row instead of the label line's remaining width.
+    return SliderBar(id, v, vmin, vmax, ImGui::GetContentRegionAvail().x / Dpi(), label);
 }
 
 // --- colour field: swatch + labelled channel fields + picker popup ------------------------
