@@ -6,6 +6,7 @@
 #include "core/TextUtil.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -24,6 +25,8 @@ struct AudioPlayer::Impl {
     // target here so the next Play can move the cursor back to it.
     bool restartPending = false;
     ma_uint64 restartFrame = 0;
+    std::atomic<float> outPeak{0.0f};
+    static void OnProcess(void* pUserData, float* pFramesOut, ma_uint64 frameCount);
 };
 
 AudioPlayer::AudioPlayer() : impl_(std::make_unique<Impl>()) {}
@@ -33,9 +36,28 @@ AudioPlayer::~AudioPlayer() {
     impl_->engineOk = false;
 }
 
+void AudioPlayer::Impl::OnProcess(void* pUserData, float* pFramesOut, ma_uint64 frameCount) {
+    auto* impl = static_cast<Impl*>(pUserData);
+    if (!impl || !pFramesOut || frameCount == 0) return;
+    const ma_uint32 ch = ma_engine_get_channels(&impl->engine);
+    if (ch == 0) return;
+    const ma_uint64 n = frameCount * ch;
+    float peak = 0.0f;
+    for (ma_uint64 i = 0; i < n; ++i) {
+        const float v = std::fabs(pFramesOut[i]);
+        if (v > peak) peak = v;
+    }
+    float prev = impl->outPeak.load(std::memory_order_relaxed);
+    while (peak > prev && !impl->outPeak.compare_exchange_weak(prev, peak, std::memory_order_relaxed)) {
+    }
+}
+
 bool AudioPlayer::Initialize() {
     if (impl_->engineOk) return true;
-    if (ma_engine_init(nullptr, &impl_->engine) != MA_SUCCESS) return false;
+    ma_engine_config config = ma_engine_config_init();
+    config.onProcess = &Impl::OnProcess;
+    config.pProcessUserData = impl_.get();
+    if (ma_engine_init(&config, &impl_->engine) != MA_SUCCESS) return false;
     impl_->engineOk = true;
     ma_engine_set_volume(&impl_->engine, impl_->muted ? 0 : impl_->volume);
     return true;
@@ -212,5 +234,10 @@ void AudioPlayer::SetMuted(bool muted) {
 }
 
 bool AudioPlayer::Muted() const { return impl_->muted; }
+
+float AudioPlayer::TakeOutputPeak() {
+    if (!impl_->engineOk) return 0.0f;
+    return impl_->outPeak.exchange(0.0f, std::memory_order_relaxed);
+}
 
 } // namespace mmdx
