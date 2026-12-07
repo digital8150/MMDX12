@@ -277,6 +277,10 @@ bool App::StudioSaveTo(const std::filesystem::path& file) {
     d.autosavedStamp = d.ChangeStamp();
     StudioDiscardRecovery();  // the work is safe on disk now
     settings_.AddRecentProject(PathToUtf8(target));
+    // the saved project's library characters count as recently used (reverse: the first model ends up newest)
+    for (auto it = d.models.rbegin(); it != d.models.rend(); ++it)
+        if ((*it)->kind == studio::ModelKind::Character && !(*it)->libraryId.empty())
+            settings_.TouchRecentAsset('c', (*it)->libraryId);
     settings_.Save(settingsPath_);
     toast_ = {Tr("프로젝트를 저장했어요"), PathToUtf8(target.filename()), target, false, timeSeconds_ + 4.0};
     return true;
@@ -489,6 +493,7 @@ void App::StudioAddMmeObject(const std::filesystem::path& path) {
 void App::StudioAddLibraryCharacter(int index, uint32_t replaceUid) {
     if (index < 0 || index >= (int)library_.characters.size()) return;
     const CharacterAsset c = library_.characters[(size_t)index];
+    settings_.TouchRecentAsset('c', c.id);
     auto job = std::make_unique<StudioJob>();
     job->label = c.displayName;
     job->replaceUid = replaceUid;
@@ -506,6 +511,7 @@ void App::StudioAddLibraryCharacter(int index, uint32_t replaceUid) {
 void App::StudioAddLibraryStage(int index, uint32_t replaceUid) {
     if (index < 0 || index >= (int)library_.stages.size()) return;
     const StageAsset s = library_.stages[(size_t)index];
+    settings_.TouchRecentAsset('s', s.id);
     auto job = std::make_unique<StudioJob>();
     job->label = s.displayName;
     job->replaceUid = replaceUid;
@@ -521,6 +527,7 @@ void App::StudioAddLibraryStage(int index, uint32_t replaceUid) {
 void App::StudioApplyLibrarySong(int index) {
     if (index < 0 || index >= (int)library_.songs.size() || !studio_) return;
     const SongAsset s = library_.songs[(size_t)index];
+    settings_.TouchRecentAsset('m', s.id);
     auto job = std::make_unique<StudioJob>();
     job->label = s.displayName;
     job->song = true;
@@ -725,6 +732,7 @@ void App::StudioPollJobs() {
                     sm->gpu->SetMaterialBlendHints(pm.materialBlend, pm.materialBlendDefault);
                     // S6: the part's bundled surface pack (resolved once; the parameters follow the timeline every frame)
                     if (pm.stageManifest) sm->stageSurfacePack = ResolveStageSurfacePack(*pm.stageManifest, *sm->gpu);
+                    StudioApplyLibraryChoices(*sm);
                     StudioSuggestShader(*sm);   // character with no shader choice: maybe suggest a pack
                     sm->inst->UpdatePose();
                 }
@@ -953,6 +961,12 @@ bool App::StudioReplaceModel(int index, StudioPackageModel& pm, std::string* not
     LOG_INFO("studio: replaced model %d with %s (%s; unmatched tracks: %d bones, %d morphs; props without bone: %d)", index,
              pm.name.c_str(), PathToUtf8(m.path).c_str(), missingBones, missingMorphs, orphanProps);
     return true;
+}
+
+void App::StudioApplyLibraryChoices(studio::StudioModel& m) {
+    if (m.kind != studio::ModelKind::Character || m.libraryId.empty()) return;
+    if (m.shader.pack.empty()) m.shader = settings_.CharacterShader(m.libraryId);
+    if (m.mme.mode == MmeChoice::None) m.mme = settings_.CharacterMme(m.libraryId);
 }
 
 void App::StudioSuggestShader(studio::StudioModel& m) {
@@ -1256,10 +1270,11 @@ void App::DrawStudioAddMenu() {
                 const float boxH = cw * 0.75f;                          // thumbnail surface box
                 const float capH = Dp(34.0f);                           // room for the name below
                 const float r = Dp(12.0f);
-                const int n = chars ? (int)library_.characters.size() : (int)library_.stages.size();
+                const std::vector<int> order = LibraryOrder(chars ? 'c' : 's');
+                const int n = (int)order.size();
                 float contentH = 0;
                 int shown = 0;
-                for (int i = 0; i < n; ++i) {
+                for (const int i : order) {
                     const std::string& name = chars ? library_.characters[(size_t)i].displayName : library_.stages[(size_t)i].displayName;
                     const std::string& id = chars ? library_.characters[(size_t)i].id : library_.stages[(size_t)i].id;
                     if (!match(name, id)) continue;
@@ -1341,7 +1356,7 @@ void App::DrawStudioAddMenu() {
             Gap(4.0f);
             ImGui::BeginChild("##songlist", ImVec2(0, Dp(300.0f)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             int shown = 0;
-            for (int i = 0; i < (int)library_.songs.size(); ++i) {
+            for (const int i : LibraryOrder('m')) {
                 const SongAsset& s = library_.songs[(size_t)i];
                 if (!match(s.displayName, s.id)) continue;
                 ++shown;

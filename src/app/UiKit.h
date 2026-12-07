@@ -74,6 +74,8 @@ bool Segmented(const char* id, const char* const* labels, int count, int* curren
 // Label on the left, switch on the right, full available width.
 bool Switch(const char* id, const char* label, bool* v, const char* hint = nullptr);
 bool SliderRow(const char* id, const char* label, float* v, float vmin, float vmax, const char* fmt);
+// SliderRow's slider alone (no label line): `widthPx` wide, 20 px high, at the cursor.
+bool SliderBar(const char* id, float* v, float vmin, float vmax, float widthPx, const char* probeLabel = nullptr);
 // Swatch + three labelled channel fields + a picker popup (RGB / HSV / OKLab tabs, hex input, old/new preview).
 // `rgb` holds the display values exactly as stored (sRGB 0..1; no conversion of stored data). `hdr` keeps values
 // unclamped above 1. `activated` / `deactivated` report a gesture starting / ending on any inner control or the

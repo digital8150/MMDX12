@@ -209,6 +209,7 @@ bool AppSettings::Load(const std::filesystem::path& file) {
         else if (key == "studioRibbonTab" && ParseInt(value, i)) studioRibbonTab = i;
         else if (key == "studioRibbonCollapsed" && ParseBool(value, b)) studioRibbonCollapsed = b;
         else if (key == "studioAutoKey" && ParseBool(value, b)) studioAutoKey = b;
+        else if (key == "studioCameraLink" && ParseBool(value, b)) studioCameraLink = b;
         else if (key == "upscaler" && ParseInt(value, i)) upscaler = i;
         else if (key == "upscalerQuality" && ParseInt(value, i)) upscalerQuality = i;
         else if (key == "dlssFrameGen" && ParseInt(value, i)) dlssFrameGen = i;
@@ -585,6 +586,12 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             if (ParseInt(value, i) && i >= ImGuiKey_NamedKey_BEGIN && i < ImGuiKey_NamedKey_END) keys[key.substr(3)] = i;
         }
         else if (key == "recentProject" && !value.empty() && recentProjects.size() < 8) recentProjects.push_back(value);
+        else if (key == "librarySort" && ParseInt(value, i)) librarySort = i;
+        else if (key == "recentAsset" && recentAssets.size() < 100 && value.size() > 2 && value[1] == '|' &&
+                 (value[0] == 'c' || value[0] == 's' || value[0] == 'm')) {
+            if (std::find(recentAssets.begin(), recentAssets.end(), value) == recentAssets.end())
+                recentAssets.push_back(value);
+        }
         else if (key == "windowWidth" && ParseInt(value, i)) windowWidth = i;
         else if (key == "windowHeight" && ParseInt(value, i)) windowHeight = i;
     }
@@ -598,6 +605,7 @@ bool AppSettings::Load(const std::filesystem::path& file) {
     exposure = std::clamp(exposure, 0.5f, 2.0f);
     renderPath = std::clamp(renderPath, 0, 2);
     studioRenderer = std::clamp(studioRenderer, 0, 3);
+    librarySort = std::clamp(librarySort, 0, 1);
     studioRibbonTab = std::clamp(studioRibbonTab, 0, 5);
     upscaler = std::clamp(upscaler, 0, 3);
     upscalerQuality = std::clamp(upscalerQuality, 0, 4);
@@ -665,6 +673,24 @@ void AppSettings::AddRecentProject(const std::string& path) {
     if (recentProjects.size() > 8) recentProjects.resize(8);
 }
 
+void AppSettings::TouchRecentAsset(char kind, const std::string& id) {
+    if (id.empty()) return;
+    if (kind != 'c' && kind != 's' && kind != 'm') return;
+    const std::string entry = std::string(1, kind) + "|" + id;
+    recentAssets.erase(std::remove(recentAssets.begin(), recentAssets.end(), entry), recentAssets.end());
+    recentAssets.insert(recentAssets.begin(), entry);
+    if (recentAssets.size() > 100) recentAssets.resize(100);
+}
+
+int AppSettings::RecentAssetRank(char kind, const std::string& id) const {
+    if (id.empty()) return -1;
+    if (kind != 'c' && kind != 's' && kind != 'm') return -1;
+    const std::string entry = std::string(1, kind) + "|" + id;
+    for (size_t i = 0; i < recentAssets.size(); ++i)
+        if (recentAssets[i] == entry) return (int)i;
+    return -1;
+}
+
 bool AppSettings::Save(const std::filesystem::path& file) const {
     if (readOnly) return true;   // --classic: the session's look must never reach the ini
     std::FILE* f = nullptr;
@@ -696,6 +722,7 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "studioRenderer=%d\n", studioRenderer);
     std::fprintf(f, "studioRibbonTab=%d\n", studioRibbonTab);
     std::fprintf(f, "studioRibbonCollapsed=%d\n", studioRibbonCollapsed ? 1 : 0);
+    std::fprintf(f, "studioCameraLink=%d\n", studioCameraLink ? 1 : 0);
     std::fprintf(f, "upscaler=%d\n", upscaler);
     std::fprintf(f, "upscalerQuality=%d\n", upscalerQuality);
     std::fprintf(f, "dlssFrameGen=%d\n", dlssFrameGen);
@@ -823,6 +850,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "boneOverlayScale=%.3f\n", boneOverlayScale);
     for (const auto& [action, key] : keys) std::fprintf(f, "key%s=%d\n", action.c_str(), key);
     for (const std::string& r : recentProjects) std::fprintf(f, "recentProject=%s\n", r.c_str());
+    std::fprintf(f, "librarySort=%d\n", librarySort);
+    for (const std::string& a : recentAssets) std::fprintf(f, "recentAsset=%s\n", a.c_str());
     std::fprintf(f, "windowWidth=%d\n", windowWidth);
     std::fprintf(f, "windowHeight=%d\n", windowHeight);
     std::fclose(f);

@@ -405,6 +405,7 @@ private:
     // the title bar. Requests go through themeDirty_ and run before the next ImGui frame (never mid-frame).
     void ApplyTheme();
     void DrawThemeButton(ImVec2 pos, float popupRight, float popupY);  // icon button + system / light / dark popup
+    void DrawSettingsButton(ImVec2 pos, float popupRight, float popupY);  // gear button + settings popup
     void SetThemeSetting(int theme);  // 0 auto, 1 light, 2 dark: saves and applies
     void ApplyGraphicsPreset(int preset);  // sets the effect toggles of AppSettings
     void RefreshColorLuts();            // rescans luts_, resolves options_.lut
@@ -847,6 +848,8 @@ private:
     void DrawStudioCameraGizmos(float x0, float y0, float x1, float y1);  // frustums of the other cameras
     void StudioAddCameraFromView();                   // new extra camera from the current view (undoable)
     void StudioImportStageCameras();                  // one static-key camera per stage.json camera (undoable)
+    // Lobby per-character shader & MME choices carried onto a newly entered / added character (never overwrites).
+    void StudioApplyLibraryChoices(studio::StudioModel& m);
     // A freshly added / opened character with no shader choice: SuggestShaderPack for its library id (never applies).
     void StudioSuggestShader(studio::StudioModel& m);
     DirectX::XMFLOAT4X4 StudioPropRoot(const studio::StudioModel& m) const;  // world matrix of a prop's origin
@@ -931,7 +934,7 @@ private:
     bool DrawKeyableParams(const ShaderPack& pk, studio::StudioEffect& fx, uint32_t uid, studio::RowKind kind,
                            const char* idPrefix);
     void DrawStudioHelp();                            // shortcut overlay (? key / top bar button)
-    bool StudioModal() const { return videoDialogOpen_ || studioHelpOpen_ || studioLeaveConfirm_ || studioLightPresetPending_ >= 0 ||
+    bool StudioModal() const { return videoDialogOpen_ || settingsPopupOpen_ || studioHelpOpen_ || studioLeaveConfirm_ || studioLightPresetPending_ >= 0 ||
                                        studioStopwatchOff_ || studioBakeDialogOpen_ || studioBakeRunning_ ||
                                        studioRestPoseOpen_ || studioImportModeOpen_ || shutdownPending_; }
 
@@ -1009,6 +1012,7 @@ private:
     bool RenderThumbnail(ThumbnailKind kind, std::vector<LoadedModelCpu>& models, ImageRGBA8& out);
     uint64_t CharacterThumb(int index);  // ImTextureID, 0 while not ready
     uint64_t StageThumb(int index);
+    std::vector<int> LibraryOrder(char kind) const;
 
     // --- free camera helpers (UiPlay.cpp)
     void UpdateFreeCamera();
@@ -1529,6 +1533,7 @@ private:
     bool shutdownQuitIfCancelled_ = false;  // the job came from the command line: it would have quit by now
     double shutdownDeadline_ = 0.0;     // timeSeconds_ of the shutdown
     bool videoDialogOpen_ = false;      // the select screen's video render dialog
+    bool settingsPopupOpen_ = false;    // settings popup (shared by the app bar and the studio ribbon)
     // Video render range (select screen dialog; not persisted). Whole song by default.
     bool videoRangeCustom_ = false;     // false: whole song, true: the custom [videoRangeSec_]
     double videoRangeSec_[2] = {0.0, 0.0};
@@ -1629,6 +1634,7 @@ private:
     bool studioOpenAdd_ = false;                   // the outliner opens the "+" popup next frame (model menu's replace)
     bool studioHelpOpen_ = false;                  // shortcut overlay
     bool studioRenderWhole_ = false;               // render dialog: whole project instead of the timeline range
+    float studioVolMeter_ = 0.0f;                  // studio volume popover peak-hold level (linear amplitude)
     // viewport pose editing (cached from the last drawn frame: overlay, picking, scripts)
     studio::ViewProj studioVp_;
     bool studioGizmoShown_ = false;

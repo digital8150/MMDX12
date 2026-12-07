@@ -1939,6 +1939,19 @@ void App::StartLoad(LoadTarget target, const CharacterAsset* ch, const StageAsse
     const std::vector<VideoLayerDesc> videos = ResolveSongVideos(so);
     const bool hasFormation = formation != nullptr && !formation->empty();
     const std::vector<PerformerCast> form = hasFormation ? *formation : std::vector<PerformerCast>{};
+    if (target != LoadTarget::Benchmark) {   // the benchmark's fixed scenes are not the user's picks
+        std::vector<std::string> touchedChars;
+        auto touchChar = [&](const std::string& id) {
+            if (id.empty()) return;
+            if (std::find(touchedChars.begin(), touchedChars.end(), id) != touchedChars.end()) return;
+            touchedChars.push_back(id);
+            settings_.TouchRecentAsset('c', id);
+        };
+        if (ch) touchChar(c.id);
+        for (const PerformerCast& pc : form) touchChar(pc.character.id);
+        if (hasStage) settings_.TouchRecentAsset('s', s.id);
+        if (song) settings_.TouchRecentAsset('m', so.id);
+    }
     // S1b: the MMDX stage variant: --stage-variant, else the ini choice for that stage (empty = the manifest's default).
     const std::string stageVariant =
         !hasStage ? std::string()

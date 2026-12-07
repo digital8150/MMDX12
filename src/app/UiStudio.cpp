@@ -90,6 +90,9 @@ void App::StartStudioLoad(const CharacterAsset* ch, const StageAsset* st, const 
     const bool hasStage = st != nullptr, hasSong = song != nullptr;
     const StageAsset s = hasStage ? *st : StageAsset{};
     const SongAsset so = hasSong ? SongAsChosen(*song) : SongAsset{};
+    settings_.TouchRecentAsset('c', c.id);
+    if (hasStage) settings_.TouchRecentAsset('s', s.id);
+    if (hasSong) settings_.TouchRecentAsset('m', so.id);
     loadFuture_ = std::async(std::launch::async, [=, pkg = studioPackage_.get(), this] {
         const std::string variant =
             hasStage ? ResolveStageVariant(std::string(), settings_.StageVariant(s.id), options_.stageVariant)
@@ -145,6 +148,7 @@ bool App::FinishStudioLoad() {
             // S6: the part's bundled surface pack (resolved once; the parameters follow the timeline every frame)
             if (m.stageManifest) sm->stageSurfacePack = ResolveStageSurfacePack(*m.stageManifest, *sm->gpu);
             if (m.kind == ModelKind::Prop) sm->gpu->SetProp(true);   // the world's ground map includes the props
+            if (!pkg.fromProject && !pkg.fromPmm) StudioApplyLibraryChoices(*sm);
             if (!pkg.fromProject) StudioSuggestShader(*sm);   // added character with no shader choice: maybe suggest a pack
             sm->inst->UpdatePose();
         }
@@ -458,7 +462,7 @@ void App::UpdateStudio(double dt) {
     ImGuiIO& io = ImGui::GetIO();
     // The studio is one big ImGui window, so WantCaptureKeyboard is always set: only text input blocks shortcuts.
     // ? (or F1) opens / closes the shortcut list; dialogs over the studio (render, help, unsaved prompt) take the keys.
-    if (!io.WantTextInput && !videoDialogOpen_ && !studioLeaveConfirm_ &&
+    if (!io.WantTextInput && !videoDialogOpen_ && !studioLeaveConfirm_ && !settingsPopupOpen_ &&
         ((ImGui::IsKeyPressed(ImGuiKey_Slash, false) && io.KeyShift) || ImGui::IsKeyPressed(ImGuiKey_F1, false)))
         studioHelpOpen_ = !studioHelpOpen_;
     // Ctrl+F1 folds / unfolds the ribbon's tool row (the header row stays)
@@ -5823,7 +5827,8 @@ void App::DrawStudioTimeline(float x0, float y0, float x1, float y1) {
     // volume: one icon, the slider lives in its popover (the transport stays one quiet row)
     {
         const float vol = settings_.volume;
-        const char* glyph = vol <= 0.001f ? icon::SpeakerX : (vol < 0.5f ? icon::SpeakerLow : icon::SpeakerHigh);
+        const bool muted = audio_.Muted();
+        const char* glyph = (muted || vol <= 0.001f) ? icon::SpeakerX : (vol < 0.5f ? icon::SpeakerLow : icon::SpeakerHigh);
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::BeginDisabled(!d.hasAudio);
         if (IconButton("##volume", glyph, d.hasAudio ? Tr("음량") : Tr("음량  (음원 없음)"), false, 34.0f))
@@ -5833,11 +5838,66 @@ void App::DrawStudioTimeline(float x0, float y0, float x1, float y1) {
         ImGui::SetNextWindowSize(ImVec2(Dp(240.0f), 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Dp(14.0f), Dp(12.0f)));
         if (ImGui::BeginPopup("##studiovolume")) {
+            if (ImGui::IsWindowAppearing()) {  // drop the peak held while the popover was closed
+                audio_.TakeOutputPeak();
+                studioVolMeter_ = 0.0f;
+            }
+            ImDrawList* pdl = ImGui::GetWindowDrawList();
+            const float contentW = ImGui::GetContentRegionAvail().x;
+            const std::string audioName = PathToUtf8(d.audioPath.filename());
+            const std::string audioFull = PathToUtf8(d.audioPath);
+            const ImVec2 namePos = ImGui::GetCursorScreenPos();
+            TextEllipsis(pdl, Font::Regular, size::Small, namePos, namePos.x + contentW, p.ink2, audioName.c_str());
+            const float lineH = TextSize(Font::Regular, size::Small, "Ag").y;
+            ImGui::InvisibleButton("##studioaudioname", ImVec2(std::max(1.0f, contentW), std::max(1.0f, lineH)));
+            if (!audioFull.empty()) Tooltip(audioFull.c_str());
+
+            // mute | slider | typed value, the level meter right under the slider's track
+            const float btnSize = Dp(28.0f), valueW = Dp(52.0f), gapX = Dp(8.0f);
+            const float rowH = btnSize;
+            const ImVec2 rowStart = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(rowStart);
+            if (IconButton("##studiomute", muted ? icon::SpeakerX : icon::SpeakerHigh,
+                           muted ? Tr("음소거 해제") : Tr("음소거"), muted, 28.0f))
+                audio_.SetMuted(!muted);
+            const float sliderX = rowStart.x + btnSize + gapX;
+            const float sliderW = std::max(Dp(40.0f), contentW - btnSize - valueW - 2.0f * gapX);
             float v = settings_.volume * 100.0f;
-            if (SliderRow("##studiovol", Tr("음량"), &v, 0.0f, 100.0f, "%.0f%%")) {
+            bool volChanged = false;
+            ImGui::SetCursorScreenPos(ImVec2(sliderX, rowStart.y + (rowH - Dp(20.0f)) * 0.5f));
+            volChanged |= SliderBar("##studiovol", &v, 0.0f, 100.0f, sliderW / Dpi(), Tr("음량"));
+            // the value: a plain click types an exact level (drag fields type on click), dragging nudges it
+            ImGui::SetCursorScreenPos(ImVec2(sliderX + sliderW + gapX, rowStart.y + (rowH - ImGui::GetFrameHeight()) * 0.5f));
+            ImGui::SetNextItemWidth(valueW);
+            PushFont(Font::Regular, size::Small);
+            volChanged |= ImGui::DragFloat("##studiovolval", &v, 0.5f, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
+            PopFont();
+            if (volChanged) {
                 settings_.volume = std::clamp(v / 100.0f, 0.0f, 1.0f);
+                if (audio_.Muted()) audio_.SetMuted(false);  // a level change is meant to be heard
                 audio_.SetVolume(settings_.volume);
             }
+
+            const float peak = audio_.TakeOutputPeak();
+            const float dt = std::max(0.0f, ImGui::GetIO().DeltaTime);
+            studioVolMeter_ = std::max(peak, studioVolMeter_ * std::pow(10.0f, -1.2f * dt));   // falls 24 dB/s
+            if (studioVolMeter_ < 1e-6f) studioVolMeter_ = 0.0f;
+            const float fill = studioVolMeter_ <= 1e-5f
+                                   ? 0.0f
+                                   : std::clamp((20.0f * std::log10(studioVolMeter_) + 48.0f) / 48.0f, 0.0f, 1.0f);
+            const float meterH = Dp(3.0f), knobR = Dp(8.0f);
+            const ImVec2 ma(sliderX + knobR, rowStart.y + rowH + Dp(6.0f));
+            const ImVec2 mb(sliderX + sliderW - knobR, ma.y + meterH);
+            pdl->AddRectFilled(ma, mb, p.sunken, meterH);
+            if (fill > 0.0f) {
+                const float fx = ma.x + (mb.x - ma.x) * fill;
+                const ImU32 fillCol = studioVolMeter_ >= 0.99f ? p.danger : WithAlpha(p.accent, 0.75f);
+                pdl->PushClipRect(ma, ImVec2(fx, mb.y), true);
+                pdl->AddRectFilled(ma, mb, fillCol, meterH);
+                pdl->PopClipRect();
+            }
+            ImGui::SetCursorScreenPos(ImVec2(rowStart.x, mb.y));
+            ImGui::Dummy(ImVec2(contentW, Dp(2.0f)));
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
