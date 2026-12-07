@@ -115,7 +115,7 @@ void App::DrawStudioRibbon(float x0, float y0, float x1, float y1) {
     const bool mcpConnected = mcpServer_ && mcpServer_->IsConnected();
     float clusterW = iconS + Dp(4.0f) + iconS;                 // undo / redo
     clusterW += Dp(13.0f) + 1.0f + Dp(13.0f);                  // separator
-    clusterW += iconS + Dp(4.0f) + iconS;                      // theme / help
+    clusterW += iconS + Dp(4.0f) + iconS + Dp(4.0f) + iconS;      // theme / help / settings
     if (mcpConnected) clusterW += Dp(8.0f) + Dp(64.0f);        // MCP badge
     clusterW += iconS + Dp(8.0f) + saveW;                      // collapse / save
     const float rx = x1 - Dp(14.0f) - clusterW;
@@ -147,6 +147,8 @@ void App::DrawStudioRibbon(float x0, float y0, float x1, float y1) {
     sx += iconS + Dp(4.0f);
     ImGui::SetCursorScreenPos(ImVec2(sx, cy - Dp(18.0f)));
     if (IconButton("##help", icon::Keyboard, Tr("단축키  (?)"), studioHelpOpen_)) studioHelpOpen_ = !studioHelpOpen_;
+    sx += iconS + Dp(4.0f);
+    DrawSettingsButton(ImVec2(sx, cy - Dp(18.0f)), sx + Dp(36.0f), y0 + hh + Dp(6.0f));
     sx += iconS;
     if (mcpConnected) {
         sx += Dp(8.0f);
