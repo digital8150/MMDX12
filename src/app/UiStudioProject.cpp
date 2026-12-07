@@ -277,6 +277,10 @@ bool App::StudioSaveTo(const std::filesystem::path& file) {
     d.autosavedStamp = d.ChangeStamp();
     StudioDiscardRecovery();  // the work is safe on disk now
     settings_.AddRecentProject(PathToUtf8(target));
+    // the saved project's library characters count as recently used (reverse: the first model ends up newest)
+    for (auto it = d.models.rbegin(); it != d.models.rend(); ++it)
+        if ((*it)->kind == studio::ModelKind::Character && !(*it)->libraryId.empty())
+            settings_.TouchRecentAsset('c', (*it)->libraryId);
     settings_.Save(settingsPath_);
     toast_ = {Tr("프로젝트를 저장했어요"), PathToUtf8(target.filename()), target, false, timeSeconds_ + 4.0};
     return true;

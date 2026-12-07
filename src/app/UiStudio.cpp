@@ -462,7 +462,7 @@ void App::UpdateStudio(double dt) {
     ImGuiIO& io = ImGui::GetIO();
     // The studio is one big ImGui window, so WantCaptureKeyboard is always set: only text input blocks shortcuts.
     // ? (or F1) opens / closes the shortcut list; dialogs over the studio (render, help, unsaved prompt) take the keys.
-    if (!io.WantTextInput && !videoDialogOpen_ && !studioLeaveConfirm_ &&
+    if (!io.WantTextInput && !videoDialogOpen_ && !studioLeaveConfirm_ && !settingsPopupOpen_ &&
         ((ImGui::IsKeyPressed(ImGuiKey_Slash, false) && io.KeyShift) || ImGui::IsKeyPressed(ImGuiKey_F1, false)))
         studioHelpOpen_ = !studioHelpOpen_;
     // Ctrl+F1 folds / unfolds the ribbon's tool row (the header row stays)

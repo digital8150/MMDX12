@@ -184,14 +184,21 @@ void App::DrawStudioRibbon(float x0, float y0, float x1, float y1) {
         if (!studio_) return;
     }
     x += iconS + Dp(12.0f);
-    Text(dl, Font::Bold, size::Title, ImVec2(x, cy - Dp(11.0f)), p.ink, Tr("스튜디오"));
-    x += TextSize(Font::Bold, size::Title, Tr("스튜디오")).x + Dp(12.0f);
-    dl->AddLine(ImVec2(x, cy - Dp(9.0f)), ImVec2(x, cy + Dp(9.0f)), p.line);
-    x += Dp(12.0f);
+    // a narrow window gives the tabs the "스튜디오" title's room first (the tabs stop at the first one that no longer fits)
+    float tabsW = 0.0f;
+    for (int i = 0; i < kRibbonTabCount; ++i) tabsW += TextSize(Font::Semibold, size::Body, Tr(kRibbonTabs[i].label)).x + Dp(20.0f);
+    const float titleW = TextSize(Font::Bold, size::Title, Tr("스튜디오")).x + Dp(24.0f) + 1.0f;
+    const float minNameW = Dp(60.0f) + Dp(36.0f);  // the shortest project name + its gaps
+    if (x + titleW + minNameW + tabsW < rx - Dp(24.0f)) {
+        Text(dl, Font::Bold, size::Title, ImVec2(x, cy - Dp(11.0f)), p.ink, Tr("스튜디오"));
+        x += TextSize(Font::Bold, size::Title, Tr("스튜디오")).x + Dp(12.0f);
+        dl->AddLine(ImVec2(x, cy - Dp(9.0f)), ImVec2(x, cy + Dp(9.0f)), p.line);
+        x += Dp(12.0f);
+    }
     {
         const std::string title = d.projectPath.empty() ? std::string(Tr("제목 없음")) : PathToUtf8(d.projectPath.stem());
         const ImVec2 titleSize = TextSize(Font::Semibold, size::Body, title.c_str());
-        const float maxX = std::max(x + Dp(60.0f), std::min(x + Dp(240.0f), rx - Dp(320.0f)));
+        const float maxX = std::max(x + Dp(60.0f), std::min(x + Dp(240.0f), rx - Dp(24.0f) - tabsW - Dp(36.0f)));
         TextEllipsis(dl, Font::Semibold, size::Body, ImVec2(x, cy - Dp(10.0f)), maxX, p.ink2, title.c_str());
         // the hover target is the name itself (a wider one would cover the tabs and take their clicks)
         const float nameW = std::min(titleSize.x, maxX - x);
