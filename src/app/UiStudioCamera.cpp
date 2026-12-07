@@ -9,6 +9,7 @@
 #include <set>
 #include <vector>
 
+#include "anim/Motion.h"
 #include "app/Icons.h"
 #include "app/Lighting.h"
 #include "app/UiKit.h"
@@ -431,9 +432,40 @@ bool App::DrawStudioCameraKeyFields(float w, RowKind kind, int frame, bool live)
                         DirectX::XMConvertToDegrees(cur.rotation.z)};
         float dist = cur.distance;
         float fov = cur.fovDeg;
+        const float startDist = dist;
         row(Tr("중심"), [&] { return ImGui::DragFloat3("##camtarget", target, 0.05f, 0.0f, 0.0f, "%.2f"); });
         row(Tr("회전"), [&] { return ImGui::DragFloat3("##camrot", rot, 0.25f, 0.0f, 0.0f, "%.1f°"); });
-        row(Tr("거리"), [&] { return ImGui::DragFloat("##camdist", &dist, 0.1f, -5000.0f, 5000.0f, "%.2f"); });
+        {
+            const ImVec2 c = ImGui::GetCursorScreenPos();
+            Text(cdl, Font::Regular, size::Small, ImVec2(c.x, c.y + Dp(5.0f)), p.ink3, Tr("거리"));
+            const float btnDp = 26.0f, btnW = Dp(btnDp), gap = Dp(4.0f);
+            ImGui::SetCursorScreenPos(ImVec2(c.x + Dp(64.0f), c.y));
+            ImGui::SetNextItemWidth(w - Dp(64.0f) - btnW - gap);
+            PushFont(Font::Regular, size::Small);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, Dp(4.0f)));
+            changed |= ImGui::DragFloat("##camdist", &dist, 0.1f, -5000.0f, 5000.0f, "%.2f");
+            ImGui::PopStyleVar();
+            PopFont();
+            if (ImGui::IsItemActivated()) {
+                StudioBeginKeyEdit(kind);
+                studioKeyLive_ = live;
+            }
+            ended |= ItemEditEnded();
+            const float fieldH = ImGui::GetItemRectSize().y;
+            ImGui::SetCursorScreenPos(ImVec2(c.x + w - btnW, c.y + (fieldH - btnW) * 0.5f));
+            ImGui::BeginDisabled(!cur.perspective);
+            const bool linked = settings_.studioCameraLink;
+            if (IconButton("##camlink", linked ? icon::LinkSimple : icon::LinkBreak,
+                           linked ? Tr("중심·거리 연동: 거리를 바꿔도 카메라 위치는 그대로")
+                                  : Tr("중심·거리 연동 끔"),
+                           linked, btnDp)) {
+                settings_.studioCameraLink = !settings_.studioCameraLink;
+                settings_.Save(settingsPath_);
+            }
+            ImGui::EndDisabled();
+            ImGui::SetCursorScreenPos(ImVec2(c.x, c.y + fieldH + ImGui::GetStyle().ItemSpacing.y));
+            ImGui::Dummy(ImVec2(w, Dp(4.0f)));
+        }
         row(Tr("시야각"), [&] { return ImGui::DragFloat("##camfov", &fov, 0.25f, 1.0f, 125.0f, "%.2f"); });
         bool persp = cur.perspective;
         {
@@ -452,6 +484,18 @@ bool App::DrawStudioCameraKeyFields(float w, RowKind kind, int frame, bool live)
             cur.distance = dist;
             cur.fovDeg = std::clamp(fov, 1.0f, 125.0f);
             cur.perspective = persp;
+            if (settings_.studioCameraLink && cur.perspective && dist != startDist) {
+                CameraPose unitPose;
+                unitPose.target = {0.0f, 0.0f, 0.0f};
+                unitPose.rotation = cur.rotation;
+                unitPose.distance = 1.0f;
+                DirectX::XMFLOAT3 u{};
+                CameraMotion::ToView(unitPose, nullptr, &u);
+                const float delta = startDist - dist;
+                cur.target.x += u.x * delta;
+                cur.target.y += u.y * delta;
+                cur.target.z += u.z * delta;
+            }
             if (k) {
                 // keep the key's interpolation curves: only the values change
                 k->target = cur.target;

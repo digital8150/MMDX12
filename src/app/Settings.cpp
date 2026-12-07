@@ -209,6 +209,7 @@ bool AppSettings::Load(const std::filesystem::path& file) {
         else if (key == "studioRibbonTab" && ParseInt(value, i)) studioRibbonTab = i;
         else if (key == "studioRibbonCollapsed" && ParseBool(value, b)) studioRibbonCollapsed = b;
         else if (key == "studioAutoKey" && ParseBool(value, b)) studioAutoKey = b;
+        else if (key == "studioCameraLink" && ParseBool(value, b)) studioCameraLink = b;
         else if (key == "upscaler" && ParseInt(value, i)) upscaler = i;
         else if (key == "upscalerQuality" && ParseInt(value, i)) upscalerQuality = i;
         else if (key == "dlssFrameGen" && ParseInt(value, i)) dlssFrameGen = i;
@@ -696,6 +697,7 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "studioRenderer=%d\n", studioRenderer);
     std::fprintf(f, "studioRibbonTab=%d\n", studioRibbonTab);
     std::fprintf(f, "studioRibbonCollapsed=%d\n", studioRibbonCollapsed ? 1 : 0);
+    std::fprintf(f, "studioCameraLink=%d\n", studioCameraLink ? 1 : 0);
     std::fprintf(f, "upscaler=%d\n", upscaler);
     std::fprintf(f, "upscalerQuality=%d\n", upscalerQuality);
     std::fprintf(f, "dlssFrameGen=%d\n", dlssFrameGen);
