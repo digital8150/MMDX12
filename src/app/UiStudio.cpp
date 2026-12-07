@@ -145,6 +145,7 @@ bool App::FinishStudioLoad() {
             // S6: the part's bundled surface pack (resolved once; the parameters follow the timeline every frame)
             if (m.stageManifest) sm->stageSurfacePack = ResolveStageSurfacePack(*m.stageManifest, *sm->gpu);
             if (m.kind == ModelKind::Prop) sm->gpu->SetProp(true);   // the world's ground map includes the props
+            if (!pkg.fromProject && !pkg.fromPmm) StudioApplyLibraryChoices(*sm);
             if (!pkg.fromProject) StudioSuggestShader(*sm);   // added character with no shader choice: maybe suggest a pack
             sm->inst->UpdatePose();
         }
