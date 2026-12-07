@@ -725,6 +725,7 @@ void App::StudioPollJobs() {
                     sm->gpu->SetMaterialBlendHints(pm.materialBlend, pm.materialBlendDefault);
                     // S6: the part's bundled surface pack (resolved once; the parameters follow the timeline every frame)
                     if (pm.stageManifest) sm->stageSurfacePack = ResolveStageSurfacePack(*pm.stageManifest, *sm->gpu);
+                    StudioApplyLibraryChoices(*sm);
                     StudioSuggestShader(*sm);   // character with no shader choice: maybe suggest a pack
                     sm->inst->UpdatePose();
                 }
@@ -953,6 +954,12 @@ bool App::StudioReplaceModel(int index, StudioPackageModel& pm, std::string* not
     LOG_INFO("studio: replaced model %d with %s (%s; unmatched tracks: %d bones, %d morphs; props without bone: %d)", index,
              pm.name.c_str(), PathToUtf8(m.path).c_str(), missingBones, missingMorphs, orphanProps);
     return true;
+}
+
+void App::StudioApplyLibraryChoices(studio::StudioModel& m) {
+    if (m.kind != studio::ModelKind::Character || m.libraryId.empty()) return;
+    if (m.shader.pack.empty()) m.shader = settings_.CharacterShader(m.libraryId);
+    if (m.mme.mode == MmeChoice::None) m.mme = settings_.CharacterMme(m.libraryId);
 }
 
 void App::StudioSuggestShader(studio::StudioModel& m) {

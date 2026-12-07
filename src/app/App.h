@@ -848,6 +848,8 @@ private:
     void DrawStudioCameraGizmos(float x0, float y0, float x1, float y1);  // frustums of the other cameras
     void StudioAddCameraFromView();                   // new extra camera from the current view (undoable)
     void StudioImportStageCameras();                  // one static-key camera per stage.json camera (undoable)
+    // Lobby per-character shader & MME choices carried onto a newly entered / added character (never overwrites).
+    void StudioApplyLibraryChoices(studio::StudioModel& m);
     // A freshly added / opened character with no shader choice: SuggestShaderPack for its library id (never applies).
     void StudioSuggestShader(studio::StudioModel& m);
     DirectX::XMFLOAT4X4 StudioPropRoot(const studio::StudioModel& m) const;  // world matrix of a prop's origin
