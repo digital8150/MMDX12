@@ -1635,6 +1635,7 @@ const Entry kChinese[] = {
     {"끄면 구운 키로 재생해요 (프로젝트에 저장)", "关闭后播放烘焙的关键帧（保存在项目中）"},
     {"가이드", "参考线"},
     {"뷰포트 렌더러 (솔리드 단일 뷰에서만 적용)", "视口渲染器（仅在实体单视图中生效）"},
+    {"최근 사용", "最近使用"},
 };
 const int kChineseCount = (int)(sizeof(kChinese) / sizeof(kChinese[0]));
 

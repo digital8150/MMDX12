@@ -1636,6 +1636,7 @@ const Entry kEnglish[] = {
     {"끄면 구운 키로 재생해요 (프로젝트에 저장)", "When off, plays the baked keys (saved in the project)"},
     {"가이드", "Guides"},
     {"뷰포트 렌더러 (솔리드 단일 뷰에서만 적용)", "Viewport renderer (solid single view only)"},
+    {"최근 사용", "Recent"},
 };
 const int kEnglishCount = (int)(sizeof(kEnglish) / sizeof(kEnglish[0]));
 

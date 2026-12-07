@@ -61,6 +61,85 @@ uint64_t App::StageThumb(int index) {
     return thumbs_.Get("s:" + a.id, ThumbnailKind::Stage, a.parts);
 }
 
+namespace {
+
+int NaturalCompare(const std::string& a, const std::string& b) {
+    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    auto lowerByte = [](char c) -> unsigned char {
+        const unsigned char u = (unsigned char)c;
+        return (u >= 'A' && u <= 'Z') ? (unsigned char)(u + ('a' - 'A')) : u;
+    };
+    size_t ia = 0, ib = 0;
+    const size_t na = a.size(), nb = b.size();
+    while (ia < na && ib < nb) {
+        if (isDigit(a[ia]) && isDigit(b[ib])) {
+            size_t ea = ia;
+            while (ea < na && isDigit(a[ea])) ++ea;
+            size_t eb = ib;
+            while (eb < nb && isDigit(b[eb])) ++eb;
+            size_t za = ia;
+            while (za < ea && a[za] == '0') ++za;
+            size_t zb = ib;
+            while (zb < eb && b[zb] == '0') ++zb;
+            const size_t lenA = ea - za, lenB = eb - zb;
+            if (lenA != lenB) return lenA < lenB ? -1 : 1;
+            for (size_t k = 0; k < lenA; ++k) {
+                if (a[za + k] != b[zb + k]) return (unsigned char)a[za + k] < (unsigned char)b[zb + k] ? -1 : 1;
+            }
+            const size_t leadA = za - ia, leadB = zb - ib;
+            if (leadA != leadB) return leadA < leadB ? -1 : 1;
+            ia = ea;
+            ib = eb;
+        } else {
+            const unsigned char ca = lowerByte(a[ia]);
+            const unsigned char cb = lowerByte(b[ib]);
+            if (ca != cb) return ca < cb ? -1 : 1;
+            ++ia;
+            ++ib;
+        }
+    }
+    if (ia == na && ib == nb) return 0;
+    return ia == na ? -1 : 1;
+}
+
+} // namespace
+
+std::vector<int> App::LibraryOrder(char kind) const {
+    const size_t n = kind == 'c' ? library_.characters.size()
+                                 : (kind == 's' ? library_.stages.size()
+                                                : (kind == 'm' ? library_.songs.size() : 0));
+    std::vector<int> order(n);
+    for (size_t i = 0; i < n; ++i) order[i] = (int)i;
+    auto nameOf = [&](int idx) -> const std::string& {
+        if (kind == 'c') return library_.characters[(size_t)idx].displayName;
+        if (kind == 's') return library_.stages[(size_t)idx].displayName;
+        return library_.songs[(size_t)idx].displayName;
+    };
+    auto idOf = [&](int idx) -> const std::string& {
+        if (kind == 'c') return library_.characters[(size_t)idx].id;
+        if (kind == 's') return library_.stages[(size_t)idx].id;
+        return library_.songs[(size_t)idx].id;
+    };
+    std::vector<int> ranks;
+    if (settings_.librarySort == 1) {
+        ranks.resize(n, -1);
+        for (size_t i = 0; i < n; ++i) ranks[i] = settings_.RecentAssetRank(kind, idOf((int)i));
+    }
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        if (!ranks.empty()) {
+            const int ra = ranks[(size_t)a], rb = ranks[(size_t)b];
+            if (ra != rb) {
+                if (ra >= 0 && rb >= 0) return ra < rb;
+                return ra >= 0;
+            }
+        }
+        const int cmp = NaturalCompare(nameOf(a), nameOf(b));
+        if (cmp != 0) return cmp < 0;
+        return idOf(a) < idOf(b);
+    });
+    return order;
+}
+
 // Theme choice (system / light / dark): an icon button at `pos` and its popup, right-aligned at (popupRight, popupY).
 // Shared by the app bar and the studio's top bar; applies through SetThemeSetting (before the next frame).
 void App::DrawThemeButton(ImVec2 pos, float popupRight, float popupY) {
@@ -606,6 +685,14 @@ void App::DrawSelect() {
             if (IconButton("##plus", icon::Plus, Tr("열 늘리기"), false, 24.0f) && libraryCols_ < 7) ++libraryCols_;
             ImGui::PopID();
             libraryCols_ = std::clamp(libraryCols_, 2, 7);
+            const char* sortLabels[2] = {Tr("이름"), Tr("최근 사용")};
+            const float sortW = Dp(8.0f) + TextSize(Font::Semibold, size::Small, sortLabels[0]).x + Dp(28.0f) +
+                                TextSize(Font::Semibold, size::Small, sortLabels[1]).x + Dp(28.0f);
+            const float stepperEnd = ImGui::GetItemRectMax().x;
+            const float sortX = std::max(stepperEnd + Dp(10.0f), leftR - sortW);
+            ImGui::SetCursorScreenPos(ImVec2(sortX, controlsY));
+            if (Segmented("##libsort", sortLabels, 2, &settings_.librarySort, 0.0f, 30.0f))
+                settings_.Save(settingsPath_);
         }
     }
     // ---- content grid
@@ -686,22 +773,22 @@ void App::DrawSelect() {
             if (libraryTab_ == 0) {
                 const std::string needle = ToLowerAscii(filterCharacter_);
                 int n = 0;
-                for (size_t i = 0; i < library_.characters.size(); ++i) {
-                    const CharacterAsset& a = library_.characters[i];
+                for (const int i : LibraryOrder('c')) {
+                    const CharacterAsset& a = library_.characters[(size_t)i];
                     if (!MatchesFilter(needle, a.displayName, a.id)) continue;
                     const auto [ra, rb] = rowRect(n);
                     ++n;
                     if (!ImGui::IsRectVisible(ra, rb)) continue;
                     const std::string meta = std::string(Tr("정점 ")) + Thousands(a.vertexCount) +
                                              std::string(Tr("  ·  본 ")) + Thousands(a.boneCount);
-                    ImGui::PushID((int)i);
+                    ImGui::PushID(i);
                     bool hovered = false;
                     if (CardItem("##row", ra, rb, &hovered, a.displayName.c_str())) {
-                        selCharacter_ = (int)i;
+                        selCharacter_ = i;
                         settings_.lastCharacter = a.id;
                     }
                     AssetContextMenu({a.modelPath}, true);
-                    const bool sel = selCharacter_ == (int)i;
+                    const bool sel = selCharacter_ == i;
                     drawRowLook(ra, rb, a.displayName.c_str(), meta.c_str(), Anim(ImGui::GetID("##hv"), hovered),
                                 Anim(ImGui::GetID("##sv"), sel, 14.0f), 0.0f);
                     ImGui::PopID();
@@ -727,22 +814,22 @@ void App::DrawSelect() {
                         ImGui::PopID();
                     }
                 }
-                for (size_t i = 0; i < library_.stages.size(); ++i) {
-                    const StageAsset& a = library_.stages[i];
+                for (const int i : LibraryOrder('s')) {
+                    const StageAsset& a = library_.stages[(size_t)i];
                     if (!MatchesFilter(needle, a.displayName, a.id)) continue;
                     const auto [ra, rb] = rowRect(n);
                     ++n;
                     if (!ImGui::IsRectVisible(ra, rb)) continue;
                     const std::string meta = (a.format != "PMX" ? a.format + "  ·  " : std::string()) + Tr("파트 ") +
                                              std::to_string(a.parts.size()) + Tr("  ·  정점 ") + Thousands(a.vertexCount);
-                    ImGui::PushID((int)i);
+                    ImGui::PushID(i);
                     bool hovered = false;
                     if (CardItem("##row", ra, rb, &hovered, a.displayName.c_str())) {
-                        selStage_ = (int)i;
+                        selStage_ = i;
                         settings_.lastStage = a.id;
                     }
                     AssetContextMenu(a.parts, false);
-                    const bool sel = selStage_ == (int)i;
+                    const bool sel = selStage_ == i;
                     drawRowLook(ra, rb, a.displayName.c_str(), meta.c_str(), Anim(ImGui::GetID("##hv"), hovered),
                                 Anim(ImGui::GetID("##sv"), sel, 14.0f), 0.0f);
                     ImGui::PopID();
@@ -751,21 +838,21 @@ void App::DrawSelect() {
             } else {
                 const std::string needle = ToLowerAscii(filterSong_);
                 int n = 0;
-                for (size_t i = 0; i < library_.songs.size(); ++i) {
-                    const SongAsset& a = library_.songs[i];
+                for (const int i : LibraryOrder('m')) {
+                    const SongAsset& a = library_.songs[(size_t)i];
                     if (!MatchesFilter(needle, a.displayName, a.id)) continue;
                     const auto [ra, rb] = rowRect(n);
                     ++n;
                     if (!ImGui::IsRectVisible(ra, rb)) continue;
                     const std::string meta = a.audioPath.empty() ? std::string(Tr("음원 없음")) : MinSec(a.durationSec);
-                    ImGui::PushID((int)i);
+                    ImGui::PushID(i);
                     bool hovered = false;
                     if (CardItem("##row", ra, rb, &hovered, a.displayName.c_str())) {
-                        selSong_ = (int)i;
+                        selSong_ = i;
                         settings_.lastSong = a.id;
                         ResetVideoRange();
                     }
-                    const bool sel = selSong_ == (int)i;
+                    const bool sel = selSong_ == i;
                     drawRowLook(ra, rb, a.displayName.c_str(), meta.c_str(), Anim(ImGui::GetID("##hv"), hovered),
                                 Anim(ImGui::GetID("##sv"), sel, 14.0f), 0.0f);
                     ImGui::PopID();
@@ -779,8 +866,8 @@ void App::DrawSelect() {
             const float cw = (availW - cgap * (cols - 1)) / cols;
             const float thumbH = cw * 4.0f / 3.0f, ch = thumbH + Dp(64.0f);
             int n = 0;
-            for (size_t i = 0; i < library_.characters.size(); ++i) {
-                const CharacterAsset& a = library_.characters[i];
+            for (const int i : LibraryOrder('c')) {
+                const CharacterAsset& a = library_.characters[(size_t)i];
                 if (!MatchesFilter(needle, a.displayName, a.id)) continue;
                 const int col = n % cols, row = n / cols;
                 ++n;
@@ -788,14 +875,14 @@ void App::DrawSelect() {
                 const ImVec2 cb(ca.x + cw, ca.y + ch);
                 contentH = std::max(contentH, cb.y - origin.y);
                 if (!ImGui::IsRectVisible(ImVec2(ca.x, ca.y - Dp(20)), ImVec2(cb.x, cb.y + Dp(20)))) continue;
-                ImGui::PushID((int)i);
+                ImGui::PushID(i);
                 bool hovered = false;
                 if (CardItem("##card", ca, cb, &hovered, a.displayName.c_str())) {
-                    selCharacter_ = (int)i;
+                    selCharacter_ = i;
                     settings_.lastCharacter = a.id;
                 }
                 AssetContextMenu({a.modelPath}, true);
-                const bool sel = selCharacter_ == (int)i;
+                const bool sel = selCharacter_ == i;
                 const float hv = Anim(ImGui::GetID("##hv"), hovered);
                 const float sv = Anim(ImGui::GetID("##sv"), sel, 14.0f);
                 const float lift = -Dp(3.0f) * hv;
@@ -809,7 +896,7 @@ void App::DrawSelect() {
                 dl->AddRectFilledMultiColor(ImVec2(ta.x, tb.y - thumbH * 0.35f), tb, WithAlpha(p.surface, 0.0f),
                                             WithAlpha(p.surface, 0.0f), WithAlpha(p.surface, 0.55f),
                                             WithAlpha(p.surface, 0.55f));
-                if (const uint64_t tex = CharacterThumb((int)i))
+                if (const uint64_t tex = CharacterThumb(i))
                     dl->AddImageRounded(ImTextureRef(tex), ta, tb, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r,
                                         ImDrawFlags_RoundCornersTop);
                 else
@@ -849,7 +936,9 @@ void App::DrawSelect() {
             const float cw = (availW - cgap * (cols - 1)) / cols;
             const float thumbH = cw * 10.0f / 16.0f, ch = thumbH + Dp(64.0f);
             int n = 0;
-            for (int i = -1; i < (int)library_.stages.size(); ++i) {
+            std::vector<int> order = LibraryOrder('s');
+            order.insert(order.begin(), -1);
+            for (const int i : order) {
                 const StageAsset* a = i >= 0 ? &library_.stages[(size_t)i] : nullptr;
                 if (a && !MatchesFilter(needle, a->displayName, a->id)) continue;
                 const int col = n % cols, row = n / cols;
@@ -912,21 +1001,21 @@ void App::DrawSelect() {
             const std::string needle = ToLowerAscii(filterSong_);
             const float rowH = Dp(68.0f), rgap = Dp(8.0f);
             int n = 0;
-            for (size_t i = 0; i < library_.songs.size(); ++i) {
-                const SongAsset& a = library_.songs[i];
+            for (const int i : LibraryOrder('m')) {
+                const SongAsset& a = library_.songs[(size_t)i];
                 if (!MatchesFilter(needle, a.displayName, a.id)) continue;
                 const ImVec2 ra(origin.x, origin.y + n * (rowH + rgap)), rb(origin.x + availW, ra.y + rowH);
                 ++n;
                 contentH = std::max(contentH, rb.y - origin.y);
                 if (!ImGui::IsRectVisible(ra, rb)) continue;
-                ImGui::PushID((int)i);
+                ImGui::PushID(i);
                 bool hovered = false;
                 if (CardItem("##row", ra, rb, &hovered, a.displayName.c_str())) {
-                    selSong_ = (int)i;
+                    selSong_ = i;
                     settings_.lastSong = a.id;
                     ResetVideoRange();
                 }
-                const bool sel = selSong_ == (int)i;
+                const bool sel = selSong_ == i;
                 const float hv = Anim(ImGui::GetID("##hv"), hovered);
                 const float sv = Anim(ImGui::GetID("##sv"), sel, 14.0f);
                 const float r = Dp(14.0f);
