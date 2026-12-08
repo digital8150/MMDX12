@@ -2666,3 +2666,17 @@ word to deploy. Workers: opencode deepseek 4.1 1017 #low; Claude designed, revie
   RTX 3060 Laptop, 1600x900); kept, the user rates quality over frame rate (offline renders). (3) Offline GI shows the
   spot shafts fainter than raster with the same haze values (not investigated).
 - NOT verified: RT / PT real-time paths with the light sticks, the drivers on a song whose analysis fails, AMD.
+
+## 2026-12-09 - Release 3.5.0
+- Minor release: issue #43 (quasiquiescent's five studio / library items: library sort, carried lobby shader / MME,
+  volume popover, camera distance link, ribbon settings), VMD import merge / replace, path tracer light picks, light
+  cluster tile fix, raster glass planar reflection, RT reflection light cap 256, strength-only emissive rules, texture
+  side limit + UploadBatch lifetime (quasiquiescent), light / prop field undo. Notes `dist/notes_3.5.0.md` (4 languages).
+- Package 196.2 / 16.4 MB, packaged smoke (select, v3.5.0, 0 `[E]`/`[W]`, leftovers incl. `pack_guard.json` removed;
+  stage dir = zip's 165 files), delta manifest 160 files = 15 new objects (+ .gz) + manifest uploaded, all 31 fetched
+  back over HTTPS (hashes match), all 157 manifest objects present on the server.
+- master now rejects direct pushes (PR + `windows` check required): the release commit went through PR #50 and the tag
+  `v3.5.0` is on its merge commit (8eb6fad), like v3.4.0. GitHub v3.5.0 (digests = local zips). Website: manifest hash +
+  releases snapshot (also pushed the pending project_sekai_toon 1.1.1 commit, already live in the gallery since
+  11-22), sign-feed run succeeded, deployed; `/latest.json` -> 3.5.0 with manifest.
+- NOT verified: an in-app delta update from 3.4.0 to 3.5.0 on a real install.
