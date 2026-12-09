@@ -174,6 +174,11 @@ bool AppSettings::Load(const std::filesystem::path& file) {
         bool b;
         int i;
         float f;
+        // outside the chain below: it is at the compiler's nesting limit (C1061)
+        if (key == "videoDlss") {
+            if (ParseInt(value, i)) video.dlss = std::clamp(i, 0, 2);
+            continue;
+        }
         if (key == "libraryPath") libraryPath = value;
         else if (key == "nickname") nickname = value;
         else if (key == "theme" && ParseInt(value, i)) theme = std::clamp(i, 0, 2);
@@ -755,7 +760,7 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "videoVolumetricDensity=%.3f\nvideoVolumetricFull=%d\nvideoDof=%d\nvideoDofAperture=%.3f\n",
                  video.volumetricDensity, video.volumetricFull ? 1 : 0,
                  video.dof ? 1 : 0, video.dofAperture);
-    std::fprintf(f, "videoAlpha=%d\n", video.alpha ? 1 : 0);
+    std::fprintf(f, "videoAlpha=%d\nvideoDlss=%d\n", video.alpha ? 1 : 0, video.dlss);
     for (const VideoProbe& pr : videoProbes)
         std::fprintf(f, "videoProbe=%llx:%.4f\n", (unsigned long long)pr.key, pr.secondsPerFrame);
     std::fprintf(f, "leaderboardUrl=%s\n", leaderboardUrl.c_str());

@@ -1409,6 +1409,10 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             const std::string r = args["renderer"];
             if (r != "raster" && r != "rt" && r != "pt" && r != "gi") { promise->Reject("Invalid renderer: " + r); return; }
         }
+        if (args.contains("denoiser")) {
+            const std::string d = args["denoiser"];
+            if (d != "off" && d != "dlaa" && d != "rr") { promise->Reject("denoiser must be off, dlaa or rr"); return; }
+        }
         if (args.contains("fps")) {
             const int fps = args["fps"].get<int>();
             if (fps != 24 && fps != 30 && fps != 60) { promise->Reject("fps must be 24, 30 or 60"); return; }
@@ -1490,6 +1494,10 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         if (args.contains("fps")) options_.offlineFps = args["fps"].get<int>();
         if (args.contains("bitrate")) options_.offlineBitrate = args["bitrate"].get<int>();
         if (args.contains("quality")) options_.offlineQuality = args["quality"].get<int>();
+        if (args.contains("denoiser")) {
+            const std::string d = args["denoiser"];
+            options_.offlineDlss = d == "rr" ? 2 : d == "dlaa" ? 1 : 0;
+        }
         if (args.contains("renderer")) {
             const std::string r = args["renderer"];
             options_.offlineRenderer = r == "raster" ? 0 : r == "rt" ? 1 : r == "pt" ? 2 : r == "gi" ? 3 : options_.offlineRenderer;

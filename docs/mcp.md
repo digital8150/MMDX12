@@ -152,7 +152,7 @@ Add to your project or user MCP settings:
 
 ### Offline Video & Still Rendering
 28. `render_still`: Starts an offline GI still of the current frame (play mode or studio) to `output` (optional), with optional `width`, `height`, `spp`, `debug` (`none|raw|samples|error|albedo|normal`), and `light_debug` (`all` or comma-separated `sun`, `punctual`, `emissive`, `sky`) overrides for that render; returns once started, poll `render_status`. The app keeps running afterwards.
-29. `render_video`: Starts a video render with optional resolution, renderer, FPS, bitrate, spp and `start`/`end` (each a number of seconds or an `HH:MM:SS` / `MM:SS` / `SS` timecode string; default: the whole song). The answer includes `range_start` / `range_end` in seconds. The run's offline overrides go back when it ends. `debug` / `light_debug` are `render_still` only: `render_video` rejects them.
+29. `render_video`: Starts a video render with optional resolution, renderer, `denoiser` (`off|dlaa|rr`: DLSS native AA / Ray Reconstruction for the real-time `rt` / `pt` renderers), FPS, bitrate, spp and `start`/`end` (each a number of seconds or an `HH:MM:SS` / `MM:SS` / `SS` timecode string; default: the whole song). The answer includes `range_start` / `range_end` in seconds. The run's offline overrides go back when it ends. `debug` / `light_debug` are `render_still` only: `render_video` rejects them.
 30. `render_status`: Queries current render progress (frames rendered, percentage, ETA).
 31. `render_cancel`: Aborts an ongoing offline render.
 
