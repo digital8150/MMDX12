@@ -902,6 +902,15 @@ R"json({
    "height": {
     "type": "integer"
    },
+   "denoiser": {
+    "description": "Real-time rt / pt video only: built-in denoiser, DLSS native AA (dlaa) or DLSS Ray Reconstruction (rr); falls back to off where DLSS cannot run",
+    "enum": [
+     "off",
+     "dlaa",
+     "rr"
+    ],
+    "type": "string"
+   },
    "output": {
     "description": "Output MP4 path",
     "type": "string"

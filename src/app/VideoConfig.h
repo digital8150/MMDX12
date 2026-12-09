@@ -87,6 +87,9 @@ inline constexpr VideoRealtimeQuality kVideoRealtimeQualities[] = {
     {"고품질", 8, 4096, 4, 4, 16, 4, 48.0f, 0.03f, 12.0f, 1.0f, 32},
     {"최고", 8, 4096, 4, 6, 24, 8, 64.0f, 0.02f, 12.0f, 2.0f, 48}};
 
+// DLSS RR renders one pass per frame, but a first frame / cut frame (RR history reset) gets a few more so it converges.
+inline constexpr uint32_t kVideoRrWarmupPasses = 4;
+
 inline bool IsGiRenderer(VideoRenderer r) { return r == VideoRenderer::OfflineGI; }
 
 struct VideoRenderConfig {

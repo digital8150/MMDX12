@@ -424,8 +424,11 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
         rs.headless = background;
         renderer_.SetSettings(rs);
         offline_.iterCount =
-            cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2
-                ? (int)kVideoRealtimeQualities[cfg.quality].ptPasses : 1;
+            cfg.Renderer() == VideoRenderer::PathTraced
+                ? (int)(EffectiveVideoDlss(cfg) == 2
+                            ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[cfg.quality].ptPasses)
+                            : kVideoRealtimeQualities[cfg.quality].ptPasses)
+                : 1;
         lastRenderedTime_ = -1.0;  // the first frame has no temporal history
     }
     // physics restarts from the animated pose at frame 0 of the video
@@ -592,7 +595,8 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
             }
             if (jumpCut) view.cameraCut = true;
             const bool warmUp = offline_.renderedFrame == 0 || view.cameraCut;
-            offline_.iterCount = EffectiveVideoDlss(offline_.video) == 2 ? 1
+            offline_.iterCount = EffectiveVideoDlss(offline_.video) == 2
+                                 ? (int)(warmUp ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[q].ptPasses) : 1u)
                                  : (int)(warmUp ? kVideoRealtimeQualities[q].ptPasses
                                                 : kVideoRealtimeQualities[q].ptSteadyPasses);
         } else {
@@ -1386,6 +1390,7 @@ VideoRenderConfig App::ActiveVideoConfig() const {
     if (options_.offlineVolumetric >= 0) c.volumetricFull = options_.offlineVolumetric != 0;
     if (options_.bloomConv >= 0) c.bloomConvolution = options_.bloomConv != 0;
     c.Clamp();
+    c.dlss = EffectiveVideoDlss(c);   // what will really run: the time estimate and the probe key follow it
     return c;
 }
 

@@ -380,9 +380,9 @@ void App::DrawVideoRenderDialog() {
             const char* hint = !dlssOk ? Tr("이 그래픽 카드에서는 DLSS를 사용할 수 없습니다")
                                : cfg.alpha ? Tr("투명 배경 내보내기에서는 내장 디노이저를 사용합니다")
                                : cfg.dlss == 2 && !rrOk ? Tr("이 그래픽 카드에서는 DLSS 레이 재구성을 사용할 수 없어 내장 디노이저로 렌더합니다")
-                               : cfg.dlss == 1 ? Tr("내장 디노이저 결과에 DLSS 네이티브 안티앨리어싱을 더합니다")
-                               : cfg.dlss == 2 ? Tr("DLSS 레이 재구성이 노이즈를 지웁니다. 프레임당 1패스라 렌더도 빨라집니다")
-                                               : Tr("프레임당 여러 패스를 쌓아 노이즈를 지웁니다");
+                               : cfg.dlss == 1 ? Tr("모서리가 더 매끈해집니다 · RTX 전용")
+                               : cfg.dlss == 2 ? Tr("가장 깨끗하고 빠릅니다 · RTX 전용")
+                                               : Tr("모든 그래픽 카드에서 사용할 수 있습니다");
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             Text(ImGui::GetWindowDrawList(), Font::Regular, size::Caption, ImVec2(pos.x, pos.y + Dp(4.0f)), p.ink3, hint);
             ImGui::Dummy(ImVec2(colW, Dp(20.0f)));
