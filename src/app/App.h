@@ -253,6 +253,7 @@ struct AppOptions {
     int offlineSize[2] = {0, 0};                       // --offline-size (0 = default)
     int offlineFps = 0, offlineBitrate = 0;            // --offline-fps / --offline-bitrate (0 = settings)
     int offlineQuality = -1;                           // --offline-quality (-1 = settings)
+    int offlineDlss = -1;                              // --offline-dlss off|dlaa|rr (0|1|2): real-time video denoiser (-1 = settings)
     int offlineRenderer = -1;                          // --offline-renderer <raster|rt|pt|gi> (-1 = settings)
     int offlineAlpha = -1;                             // --offline-alpha <0|1>: transparent PNG sequence for --offline-video/still
     bool offlineProbe = false;                         // --offline-probe: sample render for the time estimate, then quit
@@ -1042,6 +1043,7 @@ private:
     };
     VideoProbeStatus ProbeStatus() const;
     void StartOfflineProbe();         // --offline-probe: the same measurement from a scene loaded for playing
+    int EffectiveVideoDlss(const VideoRenderConfig& cfg) const;  // cfg.dlss where it can run, else 0
     bool VideoRendererAvailable(VideoRenderer r) const;  // the dialog greys out unavailable renderers
     // Time to render the dialog's current selection: measured by a sample render when one exists for this
     // exact combination, else a rough estimate.

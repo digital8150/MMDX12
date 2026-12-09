@@ -105,6 +105,9 @@ struct VideoRenderConfig {
     float dofAperture = 1.0f;        // 0.2 .. 3
     // Transparent-background export (P2.3): write a straight-alpha RGBA8 PNG sequence instead of an MP4.
     bool alpha = false;
+    // Real-time RT / PT only: 0 built-in denoiser, 1 DLSS native AA (DLAA) on top of it, 2 DLSS Ray Reconstruction
+    // (replaces the denoiser; one pass per frame). App::EffectiveVideoDlss drops it where it cannot run.
+    int dlss = 0;
 
     VideoRenderer Renderer() const { return (VideoRenderer)renderer; }
     bool Gi() const { return IsGiRenderer(Renderer()); }
@@ -119,6 +122,7 @@ struct VideoRenderConfig {
         quality = std::clamp(quality, 0, kVideoQualityCount - 1);
         volumetricDensity = std::clamp(volumetricDensity, 0.25f, 4.0f);
         dofAperture = std::clamp(dofAperture, 0.2f, 3.0f);
+        dlss = std::clamp(dlss, 0, 2);
     }
 };
 
@@ -147,7 +151,7 @@ inline double EstimatedSecondsPerFrame(const VideoRenderConfig& c, float studioA
     case VideoRenderer::Raster: base4k = 0.35; rel = kVideoRealtimeQualities[q].relativeCost; break;
     case VideoRenderer::RayTraced: base4k = 0.6; rel = kVideoRealtimeQualities[q].relativeCost; break;
     case VideoRenderer::PathTraced:
-        base4k = 0.03 * kVideoRealtimeQualities[q].ptSteadyPasses * kVideoRealtimeQualities[q].ptSamples;
+        base4k = 0.03 * (c.dlss == 2 ? 1u : kVideoRealtimeQualities[q].ptSteadyPasses) * kVideoRealtimeQualities[q].ptSamples;
         rel = 1.0;
         break;
     default: base4k = 10.0; rel = kVideoQualities[q].relativeCost; break;
@@ -181,7 +185,7 @@ inline uint64_t VideoProbeKey(const VideoRenderConfig& c, const std::string& cha
     mixStr(stage);
     mixStr(song);
     const int fields[] = {c.renderer, c.resolution, c.quality, c.bloom, c.bloomConvolution && c.bloom, c.volumetric,
-                          c.DofApplies() && c.dof};
+                          c.DofApplies() && c.dof, c.dlss};
     mix(fields, sizeof(fields));
     return h;
 }

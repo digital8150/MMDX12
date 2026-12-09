@@ -424,7 +424,8 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
         rs.headless = background;
         renderer_.SetSettings(rs);
         offline_.iterCount =
-            cfg.Renderer() == VideoRenderer::PathTraced ? (int)kVideoRealtimeQualities[cfg.quality].ptPasses : 1;
+            cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2
+                ? (int)kVideoRealtimeQualities[cfg.quality].ptPasses : 1;
         lastRenderedTime_ = -1.0;  // the first frame has no temporal history
     }
     // physics restarts from the animated pose at frame 0 of the video
@@ -591,8 +592,9 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
             }
             if (jumpCut) view.cameraCut = true;
             const bool warmUp = offline_.renderedFrame == 0 || view.cameraCut;
-            offline_.iterCount = (int)(warmUp ? kVideoRealtimeQualities[q].ptPasses
-                                              : kVideoRealtimeQualities[q].ptSteadyPasses);
+            offline_.iterCount = EffectiveVideoDlss(offline_.video) == 2 ? 1
+                                 : (int)(warmUp ? kVideoRealtimeQualities[q].ptPasses
+                                                : kVideoRealtimeQualities[q].ptSteadyPasses);
         } else {
             offline_.iterCount = 1;
         }
@@ -1377,6 +1379,7 @@ VideoRenderConfig App::ActiveVideoConfig() const {
     if (options_.offlineQuality >= 0) c.quality = options_.offlineQuality;
     if (options_.offlineRenderer >= 0) c.renderer = options_.offlineRenderer;
     if (options_.offlineAlpha >= 0) c.alpha = options_.offlineAlpha != 0;
+    if (options_.offlineDlss >= 0) c.dlss = options_.offlineDlss;
     if (options_.dof >= 0) c.dof = options_.dof != 0;
     if (options_.volumetric >= 0) c.volumetric = options_.volumetric != 0;
     if (options_.volumetricDensity > 0.0f) c.volumetricDensity = options_.volumetricDensity;
@@ -1406,6 +1409,15 @@ RenderSettings App::VideoRealtimeSettings(const VideoRenderConfig& cfg) const {
     rs.upscaler = UpscalerKind::None;
     rs.renderScale = 1.0f;
     rs.taa = false;
+    // DLSS in the real-time video: native AA (DLAA) or Ray Reconstruction, at the video's own resolution
+    const int dlss = EffectiveVideoDlss(cfg);
+    if (dlss > 0) {
+        rs.upscaler = UpscalerKind::DLSS;
+        rs.upscalerQuality = UpscalerQuality::NativeAA;
+        rs.dlssRayReconstruction = dlss == 2;
+    } else {
+        rs.dlssRayReconstruction = false;
+    }
     rs.renderPath = cfg.Renderer() == VideoRenderer::PathTraced  ? RenderPath::PathTraced
                     : cfg.Renderer() == VideoRenderer::RayTraced ? RenderPath::RayTraced
                                                                   : RenderPath::Raster;
@@ -1617,6 +1629,15 @@ App::VideoProbeStatus App::ProbeStatus() const {
     if (!VideoRendererAvailable(ActiveVideoConfig().Renderer())) return st;
     st.phase = VideoProbeStatus::Phase::Preparing;
     return st;
+}
+
+int App::EffectiveVideoDlss(const VideoRenderConfig& cfg) const {
+    const VideoRenderer r = cfg.Renderer();
+    if (cfg.dlss <= 0 || cfg.alpha) return 0;   // a transparent export keeps the built-in path (alpha through DLSS is unverified)
+    if (r != VideoRenderer::PathTraced && r != VideoRenderer::RayTraced) return 0;
+    if (!renderer_.UpscalerAvailable(UpscalerKind::DLSS)) return 0;
+    if (cfg.dlss == 2 && !renderer_.RayReconstructionAvailable()) return 0;
+    return std::clamp(cfg.dlss, 0, 2);
 }
 
 bool App::VideoRendererAvailable(VideoRenderer r) const {

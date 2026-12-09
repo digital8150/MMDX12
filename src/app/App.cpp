@@ -509,6 +509,12 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.offlineBitrate = _wtoi(next().c_str());
         } else if (arg == L"--offline-quality") {
             opt.offlineQuality = _wtoi(next().c_str());
+        } else if (arg == L"--offline-dlss") {
+            const std::string v = ToLowerAscii(WideToUtf8(next()));
+            if (v == "off" || v == "0" || v == "none") opt.offlineDlss = 0;
+            else if (v == "dlaa" || v == "native" || v == "1") opt.offlineDlss = 1;
+            else if (v == "rr" || v == "2") opt.offlineDlss = 2;
+            else LOG_WARN("unknown --offline-dlss value: %s (want off|dlaa|rr)", v.c_str());
         } else if (arg == L"--offline-renderer") {
             const std::string v = ToLowerAscii(WideToUtf8(next()));
             if (v == "raster") opt.offlineRenderer = 0;

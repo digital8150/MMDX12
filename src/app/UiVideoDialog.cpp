@@ -366,6 +366,28 @@ void App::DrawVideoRenderDialog() {
             ImGui::Dummy(ImVec2(colW, Dp(20.0f)));
         }
 
+        // 2b. DLSS (real-time RT / PT only): native AA or Ray Reconstruction instead of the built-in denoiser
+        if (cfg.renderer == (int)VideoRenderer::PathTraced || cfg.renderer == (int)VideoRenderer::RayTraced) {
+            Gap(6.0f);
+            SectionLabel(Tr("노이즈 제거"));
+            const bool dlssOk = renderer_.UpscalerAvailable(UpscalerKind::DLSS);
+            const bool rrOk = dlssOk && renderer_.RayReconstructionAvailable();
+            const bool blocked = !dlssOk || cfg.alpha;
+            const char* dLabels[] = {Tr("내장"), "DLAA", "DLSS RR"};
+            if (blocked) ImGui::BeginDisabled();
+            Segmented("##vdlss", dLabels, 3, &cfg.dlss, colW / Dpi(), 36.0f);
+            if (blocked) ImGui::EndDisabled();
+            const char* hint = !dlssOk ? Tr("이 그래픽 카드에서는 DLSS를 사용할 수 없습니다")
+                               : cfg.alpha ? Tr("투명 배경 내보내기에서는 내장 디노이저를 사용합니다")
+                               : cfg.dlss == 2 && !rrOk ? Tr("이 그래픽 카드에서는 DLSS 레이 재구성을 사용할 수 없어 내장 디노이저로 렌더합니다")
+                               : cfg.dlss == 1 ? Tr("내장 디노이저 결과에 DLSS 네이티브 안티앨리어싱을 더합니다")
+                               : cfg.dlss == 2 ? Tr("DLSS 레이 재구성이 노이즈를 지웁니다. 프레임당 1패스라 렌더도 빨라집니다")
+                                               : Tr("프레임당 여러 패스를 쌓아 노이즈를 지웁니다");
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            Text(ImGui::GetWindowDrawList(), Font::Regular, size::Caption, ImVec2(pos.x, pos.y + Dp(4.0f)), p.ink3, hint);
+            ImGui::Dummy(ImVec2(colW, Dp(20.0f)));
+        }
+
         // 3. 효과
         Gap(6.0f);
         SectionLabel(Tr("효과"));

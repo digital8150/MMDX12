@@ -11,6 +11,7 @@ Read "Running MMDX12.exe from the CLI" before every launch. Index: [CLAUDE.md](.
     Video format: `--offline-fps 30 --offline-bitrate 20 --offline-quality 0..3` (default: the saved lobby dialog settings, `AppSettings::video`).
     Lobby path (select screen -> load -> render -> back to select): `--character c --song s --screen video --offline-video out.mp4 --offline-range a b`.
     `--screen video` alone opens the lobby's render dialog for a capture.
+    Video DLSS (real-time RT / PT): `--offline-dlss off|dlaa|rr` (see upscalers.md).
     Video renderer: `--offline-renderer raster|rt|pt|gi` (the real-time ones render frame by frame at the video size via `Renderer::Render` +
     `ReadFinalImage`; PT accumulates several passes per frame). Video frames are pipelined: the real-time renderers
     queue each frame's final image into a 3-slot readback ring inside the frame's command list
