@@ -428,7 +428,7 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
                 ? (int)(EffectiveVideoDlss(cfg) == 2
                             ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[cfg.quality].ptPasses)
                             : kVideoRealtimeQualities[cfg.quality].ptPasses)
-                : 1;
+                : (EffectiveVideoDlss(cfg) == 2 ? (int)kVideoRrWarmupPasses : 1);
         lastRenderedTime_ = -1.0;  // the first frame has no temporal history
     }
     // physics restarts from the animated pose at frame 0 of the video
@@ -581,7 +581,11 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
     OfflineView(offline_.frameMmd, view);   // a camera cut (first frame, seek) discards temporal history
     if (newFrame) {
         const VideoRenderConfig& cfg = offline_.video;
-        if (cfg.Renderer() == VideoRenderer::PathTraced) {
+        const bool isPt = cfg.Renderer() == VideoRenderer::PathTraced;
+        const int dlss = EffectiveVideoDlss(cfg);
+        // The jump-cut test is the PT's temporal reset; RT + DLSS needs it too (DLSS keeps its own history across a
+        // camera VMD cut), built-in RT does not and stays as it was.
+        if (isPt || dlss > 0) {
             const int q = std::clamp(cfg.quality, 0, kVideoQualityCount - 1);
             bool jumpCut = false;
             if (offline_.renderedFrame > 0) {
@@ -595,10 +599,15 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
             }
             if (jumpCut) view.cameraCut = true;
             const bool warmUp = offline_.renderedFrame == 0 || view.cameraCut;
-            offline_.iterCount = EffectiveVideoDlss(offline_.video) == 2
-                                 ? (int)(warmUp ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[q].ptPasses) : 1u)
-                                 : (int)(warmUp ? kVideoRealtimeQualities[q].ptPasses
-                                                : kVideoRealtimeQualities[q].ptSteadyPasses);
+            if (dlss == 2) {   // RR: one pass per frame, a few on a reset so its history converges (RT too)
+                offline_.iterCount = (int)(warmUp ? kVideoRrWarmupPasses : 1u);
+                if (isPt) offline_.iterCount = (int)(warmUp ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[q].ptPasses) : 1u);
+            } else if (isPt) {
+                offline_.iterCount = (int)(warmUp ? kVideoRealtimeQualities[q].ptPasses
+                                                  : kVideoRealtimeQualities[q].ptSteadyPasses);
+            } else {
+                offline_.iterCount = 1;
+            }
         } else {
             offline_.iterCount = 1;
         }

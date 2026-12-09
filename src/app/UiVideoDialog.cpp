@@ -382,7 +382,7 @@ void App::DrawVideoRenderDialog() {
                                : cfg.dlss == 2 && !rrOk ? Tr("이 그래픽 카드에서는 DLSS 레이 재구성을 사용할 수 없어 내장 디노이저로 렌더합니다")
                                : cfg.dlss == 1 ? Tr("모서리가 더 매끈해집니다 · RTX 전용")
                                : cfg.dlss == 2 ? Tr("가장 깨끗하고 빠릅니다 · RTX 전용")
-                                               : Tr("모든 그래픽 카드에서 사용할 수 있습니다");
+                                               : Tr("기본 방식");
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             Text(ImGui::GetWindowDrawList(), Font::Regular, size::Caption, ImVec2(pos.x, pos.y + Dp(4.0f)), p.ink3, hint);
             ImGui::Dummy(ImVec2(colW, Dp(20.0f)));

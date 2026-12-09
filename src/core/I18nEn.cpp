@@ -224,7 +224,7 @@ const Entry kEnglish[] = {
     {"이 그래픽 카드에서는 DLSS를 사용할 수 없습니다", "DLSS is not available on this graphics card"},
     {"모서리가 더 매끈해집니다 · RTX 전용", "Smoother edges · RTX only"},
     {"가장 깨끗하고 빠릅니다 · RTX 전용", "Cleanest and fastest · RTX only"},
-    {"모든 그래픽 카드에서 사용할 수 있습니다", "Works on every graphics card"},
+    {"기본 방식", "Default method"},
     {"투명 배경 내보내기에서는 내장 디노이저를 사용합니다", "Transparent export uses the built-in denoiser"},
     {"이 그래픽 카드에서는 DLSS 레이 재구성을 사용할 수 없어 내장 디노이저로 렌더합니다", "DLSS Ray Reconstruction is not available on this graphics card; rendering with the built-in denoiser"},
     {"추정", "Estimate"},

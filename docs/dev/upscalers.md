@@ -7,9 +7,10 @@
   paths with DLSS; it replaces the RT AO / reflection filtering and the PT denoiser, and runs instead of TAA),
   `--offline-dlss off|dlaa|rr`: real-time RT / PT **video** renders only (`VideoRenderConfig::dlss`, dialog section
   "노이즈 제거", ini `videoDlss`): `dlaa` = DLSS native AA over the built-in denoiser, `rr` = Ray Reconstruction at the video
-  size (one PT pass per frame instead of `ptSteadyPasses`, so ~2.7x faster than the built-in denoiser at 1080p "고품질" on the
-  test scene). `App::EffectiveVideoDlss` drops it to 0 for raster / GI, transparent export, or no DLSS / RR. DLAA / RR run
-  `UpscalePass` in every pass of a frame; RR uses one pass so that does not matter there.
+  size (one pass per frame instead of `ptSteadyPasses`, so ~2.7x faster than the built-in denoiser at 1080p "고품질" on the
+  test scene; the first frame and the frame after a camera cut run `kVideoRrWarmupPasses` so the reset RR history
+  converges; RT + DLSS runs the same jump-cut test as PT, built-in RT does not). `App::EffectiveVideoDlss` drops it to 0 for raster / GI, transparent export, or no DLSS / RR. DLAA / RR run
+  `UpscalePass` in every pass of a frame (RR: the warm-up passes accumulate in its history, `cameraCut` is false after pass 1).
   `--frame-gen off|2|3|4` (DLSS Frame Generation; 3x / 4x need RTX 50).
   DLSS is raw NGX 310.9.16 (no Streamline): SR + RR in `render/UpscalerDlss.cpp` (model = render preset hint: CNN E,
   transformer K, transformer 2nd gen M / L for Ultra Performance), FG in `render/DlssFrameGen.*`, one shared NGX init
