@@ -667,13 +667,13 @@ void Renderer::UpdateStageScreens(ID3D12GraphicsCommandList* cmd, const FrameVie
     if (!stageScreens_) return;
     if (view.screens.empty()) {
         // no screens this frame: whatever was bound must go back to the models' own textures
-        stageScreens_->Render(*ctx_, cmd, view, {});
+        stageScreens_->Render(*ctx_, cmd, view, {}, temporalIndex_);
         return;
     }
     const auto renderFeed = [&](uint32_t feedIndex, const ScreenView& screen, Texture& target) {
         return RenderScreenFeed(cmd, view, screen, target, feedIndex, baseSc);
     };
-    stageScreens_->Render(*ctx_, cmd, view, renderFeed);
+    stageScreens_->Render(*ctx_, cmd, view, renderFeed, temporalIndex_);
 }
 
 // S8b: this frame's screen lights. A screen light is the rectangle a stage screen's material fits (GpuModel::ScreenRect,

@@ -556,6 +556,12 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.mcp = 1;
         } else if (arg == L"--no-mcp") {
             opt.mcp = 0;
+        } else if (arg == L"--team-segment") {
+            opt.teamSegment = next();
+        } else if (arg == L"--team-physics-selftest") {
+            opt.teamPhysicsSelftest = true;
+        } else if (arg == L"--team-merge-selftest") {
+            opt.teamMergeSelftest = next();
         } else {
             LOG_WARN("unknown command line argument: %s", WideToUtf8(arg).c_str());
         }
@@ -586,15 +592,21 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.applyUpdate) return updater::ApplyPendingUpdateAndRelaunch(options_.applyWaitPid, true);
     // --download-component: headless optional-component fetch (tools/components_e2e.py); no window.
     if (options_.componentDownload) return CliComponentE2e();
-    if (updater::HasPendingUpdate()) {
+    // --team-merge-selftest: headless segment merge verification; no window.
+    if (!options_.teamMergeSelftest.empty()) return TeamRunMergeSelftest();
+    if (options_.teamSegment.empty() && updater::HasPendingUpdate()) {
         LOG_INFO("update: applying a staged update left by the previous run");
         return updater::ApplyPendingUpdateAndRelaunch(0, false);
     }
-    updater::CleanupUpdateLeftovers();
+    if (options_.teamSegment.empty()) updater::CleanupUpdateLeftovers();
 
     LOG_INFO("MMDX12 %s", MMDX12_VERSION);
-    settingsPath_ = ExecutableDir() / L"mmdx12.ini";
-    settings_.Load(settingsPath_);
+    if (!options_.teamSegment.empty()) {
+        if (!TeamSegmentInitEarly()) return 1;
+    } else {
+        settingsPath_ = ExecutableDir() / L"mmdx12.ini";
+        settings_.Load(settingsPath_);
+    }
     // M5-U: crash guard suspects from the previous run. A marker left by a crashed run names the non-built-in packs
     // that were compiling / drawn; quarantine them and report once.
     for (const std::string& suspect : packGuard_.TakeSuspects()) {
@@ -705,6 +717,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
         std::filesystem::path found = FindUpward(ExecutableDir(), L"shaders/mmd.hlsl");
         if (!found.empty()) shaderDir = found / L"shaders";
     }
+    if (teamSeg_.active) teamSeg_.shaderDir = shaderDir;
     // The renderer init (shader compile, upscaler SDKs) takes seconds: run it on a worker thread and keep pumping
     // window messages here, so the window paints the splash instead of going white / "not responding".
     loading_ = true;
@@ -777,27 +790,39 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     QueryPerformanceCounter(&start);
     timeSeconds_ = (double)start.QuadPart / (double)freq.QuadPart;
 
-    InitUpdater();
+    if (!teamSeg_.active) InitUpdater();
     startupPhase("updater");
     InitMcp();
     startupPhase("mcp");
-    LibraryScanResult cachedResult;
-    if (LoadLibraryScanResult(libPath, cachedResult)) {
-        LOG_INFO("library: loaded cached library scan result (%d characters, %d stages, %d songs)",
-                 static_cast<int>(cachedResult.characters.size()),
-                 static_cast<int>(cachedResult.stages.size()),
-                 static_cast<int>(cachedResult.songs.size()));
-        library_ = std::move(cachedResult);
-        RestoreSelectionsFromSettings();
-        ApplyCommandLinePreselection();
-        ApplyStartScreen();
-        StartRevalidation();
+    if (teamSeg_.active) {
+        if (teamSeg_.kind == "studio") {
+            ApplyStartScreen();
+        } else {
+            StartScan();
+        }
         startupPhase("scan start");
     } else {
-        StartScan();
-        startupPhase("scan start");
+        LibraryScanResult cachedResult;
+        if (LoadLibraryScanResult(libPath, cachedResult)) {
+            LOG_INFO("library: loaded cached library scan result (%d characters, %d stages, %d songs)",
+                     static_cast<int>(cachedResult.characters.size()),
+                     static_cast<int>(cachedResult.stages.size()),
+                     static_cast<int>(cachedResult.songs.size()));
+            library_ = std::move(cachedResult);
+            RestoreSelectionsFromSettings();
+            ApplyCommandLinePreselection();
+            ApplyStartScreen();
+            StartRevalidation();
+            startupPhase("scan start");
+        } else {
+            StartScan();
+            startupPhase("scan start");
+        }
     }
     MainLoop();
+    if (teamSeg_.active && !teamSeg_.finished) {
+        TeamSegmentFinish(false, 0, Tr("구간 렌더가 완료되지 않고 종료되었습니다"));
+    }
     scanProgress_.cancel = true;   // a library scan still running (quit while scanning) stops instead of finishing
     revalidateProgress_.cancel = true;
     if (revalidateFuture_.valid()) revalidateFuture_.wait();
@@ -873,7 +898,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
 
     ctx_.Shutdown();
     if (hwnd_) DestroyWindow(hwnd_);
-    return 0;
+    return (teamSeg_.active || options_.teamPhysicsSelftest) ? teamExitCode_ : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,9 +1509,10 @@ void App::StartScan() {
     scanProgress_.cancel.store(false, std::memory_order_relaxed);
     const std::filesystem::path path = ResolveLibraryPath();
     const std::filesystem::path templateDir = ExecutableDir() / L"assets" / L"library_template";
-    const LibraryOverrides overrides = LoadLibraryOverrides();
-    scanFuture_ = std::async(std::launch::async, [this, path, templateDir, overrides] {
-        CreateLibrarySkeleton(path, templateDir);  // first run: suggest characters/ stages/ songs/
+    const LibraryOverrides overrides = teamSeg_.active ? TeamLibraryOverrides() : LoadLibraryOverrides();
+    const bool skipSkeleton = teamSeg_.active;
+    scanFuture_ = std::async(std::launch::async, [this, path, templateDir, overrides, skipSkeleton] {
+        if (!skipSkeleton) CreateLibrarySkeleton(path, templateDir);  // first run: suggest characters/ stages/ songs/
         return ScanLibrary(path, &scanProgress_, &overrides);
     });
 }
@@ -1527,6 +1553,10 @@ void App::RestoreSelectionsFromSettings() {
 }
 
 void App::ApplyStartScreen() {
+    if (teamSeg_.active) {
+        TeamSegmentOnLibraryReady();
+        return;
+    }
     screen_ = Screen::Select;
     if (options_.startScreen == "bench" || options_.startScreen == "bench-gi") {
         screen_ = Screen::BenchLobby;
@@ -1984,6 +2014,7 @@ void App::PollLoad() {
         }
         studioPackage_.reset();
         if (!ok) LOG_ERROR("%s", loadError_.c_str());
+        if (teamSeg_.active) TeamSegmentOnSceneLoaded(ok, loadError_);
         return;
     }
     if (ok) {
@@ -1994,6 +2025,7 @@ void App::PollLoad() {
 
     if (!ok) {
         LOG_ERROR("%s", loadError_.c_str());
+        if (teamSeg_.active) TeamSegmentOnSceneLoaded(false, loadError_);
         return; // stay on Loading; DrawLoading shows the error + "돌아가기"
     }
 
@@ -2041,10 +2073,17 @@ void App::PollLoad() {
             options_.paused = false;
             SetPlaying(false);
         }
+        if (options_.teamPhysicsSelftest) {
+            TeamRunPhysicsSelftest();
+        }
         return;
     }
 
     if (loadTarget_ == LoadTarget::OfflineVideo) {
+        if (teamSeg_.active) {
+            TeamSegmentOnSceneLoaded(true, "");
+            return;
+        }
         // Rendered straight away from the select screen: paused scene, no audio playback (the encoder
         // decodes the song itself)
         playTime_ = 0;

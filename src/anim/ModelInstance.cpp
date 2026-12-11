@@ -458,7 +458,18 @@ void ModelInstance::UpdatePose(float physicsDt) {
         if (p < 0 || p >= n || p == b) UpdateWorldRecursive(b);
     }
     for (size_t i = 0; i < afterPhysicsBegin_; ++i) EvaluateAppendAndIk(order_[i]);
-    if (physicsEnabled_ && physics_ && physics_->HasDynamicBodies()) RunPhysics(physicsDt);
+    if (physicsPlayback_) {
+        physicsOut_ = *physicsPlayback_;
+        if (!physicsOut_.empty()) {
+            physicsPose_.resize(n);
+            for (int i = 0; i < n; ++i) physicsPose_[i] = bones_[i].world;
+            ApplyPhysicsResults(physicsOut_);
+        }
+    } else if (physicsEnabled_ && physics_ && physics_->HasDynamicBodies()) {
+        RunPhysics(physicsDt);
+    } else {
+        physicsOut_.clear();
+    }
     for (size_t i = afterPhysicsBegin_; i < order_.size(); ++i) EvaluateAppendAndIk(order_[i]);
     for (int i = 0; i < n; ++i) {
         const XMFLOAT3& p = pbones[i].position;
@@ -521,10 +532,17 @@ void ModelInstance::RunPhysics(float dt) {
         physics_->Step(physicsPose_, dt, physicsMaxSubsteps_);
     }
     physics_->Results(physicsOut_);
-    if (physicsOut_.empty()) return;
+    ApplyPhysicsResults(physicsOut_);
+}
 
+void ModelInstance::ApplyPhysicsResults(const std::vector<PhysicsWorld::BoneResult>& results) {
+    if (results.empty()) return;
+    const int n = (int)bones_.size();
     physicsResult_.assign(n, -1);
-    for (size_t i = 0; i < physicsOut_.size(); ++i) physicsResult_[physicsOut_[i].bone] = (int)i;
+    for (size_t i = 0; i < results.size(); ++i) {
+        const int bone = results[i].bone;
+        if (bone >= 0 && bone < n) physicsResult_[bone] = (int)i;
+    }
     std::vector<int>& stack = dfsStack_;
     stack.clear();
     for (int i = 0; i < n; ++i) {
@@ -538,8 +556,9 @@ void ModelInstance::RunPhysics(float dt) {
         const int p = model_->bones[b].parentIndex;
         const bool hasParent = p >= 0 && p < n && p != b;
         if (physicsResult_[b] >= 0) {
-            s.world = physicsOut_[physicsResult_[b]].world;
-            if (physicsOut_[physicsResult_[b]].mode2) {
+            const PhysicsWorld::BoneResult& r = results[physicsResult_[b]];
+            s.world = r.world;
+            if (r.mode2) {
                 if (hasParent) {
                     const XMMATRIX animWorld = XMLoadFloat4x4(&physicsPose_[b]);
                     const XMMATRIX animParentInv = XMMatrixInverse(nullptr, XMLoadFloat4x4(&physicsPose_[p]));

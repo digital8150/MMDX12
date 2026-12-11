@@ -299,13 +299,19 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
     // a studio job renders the open project (studio_; scene_ is not loaded in the studio)
     const bool studio = screen_ == Screen::Studio && studio_ && !probe && !background;
     if ((!scene_ && !studio) || offline_.mode != OfflineMode::None) return;
-    const VideoRenderConfig cfg = ActiveVideoConfig();
-    const bool cli = !options_.offlineVideo.empty() || (probe && options_.offlineProbe);
+    const bool isTeamSeg = teamSeg_.active && !probe && !background;
+    const VideoRenderConfig cfg = isTeamSeg ? teamSeg_.videoConfig : ActiveVideoConfig();
+    const bool cli = isTeamSeg || !options_.offlineVideo.empty() || (probe && options_.offlineProbe);
     // Leaves a render that cannot start: back to the lobby (with the dialog open again after a probe).
     const auto abort = [&](const char* title, const std::string& detail) {
         if (background) {   // a sample render behind the dialog fails quietly; the estimate stays a rough one
             bgProbe_.failedKey = CurrentVideoProbeKey();
             offline_ = OfflineJob{};
+            return;
+        }
+        if (isTeamSeg) {
+            offline_ = OfflineJob{};
+            TeamSegmentFinish(false, 0, detail.empty() ? std::string(title) : detail);
             return;
         }
         toast_ = {title, detail, {}, true, timeSeconds_ + 8.0};
@@ -317,6 +323,10 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
         }
         if (cli) running_ = false;
     };
+    if (isTeamSeg && cfg.alpha) {
+        abort(Tr("영상 렌더를 시작할 수 없습니다"), Tr("팀 렌더에서는 투명 배경(알파) 출력을 지원하지 않습니다"));
+        return;
+    }
     if (cfg.Gi() && !renderer_.OfflineSupported()) {
         abort(Tr("영상 렌더를 시작할 수 없습니다"), Tr("이 그래픽 카드에서는 오프라인 GI 렌더를 사용할 수 없습니다"));
         return;
@@ -347,18 +357,30 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
                              : selSong_ >= 0 ? library_.songs[selSong_].displayName : "render";
     if (probe)
         offline_.output = std::filesystem::temp_directory_path() / L"mmdx12_probe.mp4";
+    else if (isTeamSeg)
+        offline_.output = teamSeg_.outputPath;
     else
         offline_.output =
             offline_.fromCli              ? options_.offlineVideo
             : !mcpOfflineOutput_.empty() ? mcpOfflineOutput_  // MCP render_video
                 : OfflineOutputDir(true) / Utf8ToPath("MMDX12_" + SanitizeFileName(song) + "_" + Timestamp() + ".mp4");
     offline_.startSeconds = startSeconds;
+    offline_.jobStartSeconds = isTeamSeg ? teamSeg_.jobStartSeconds : startSeconds;
+    offline_.frameOffset = isTeamSeg ? teamSeg_.renderStart : 0;
+    offline_.skipEncodeFrames = isTeamSeg ? (teamSeg_.start - teamSeg_.renderStart) : 0;
+    offline_.teamSegment = isTeamSeg;
+    offline_.teamBitrateMbps = isTeamSeg ? teamSeg_.intermediateMbps : 0;
     offline_.frameCount =
         probe ? (offline_.realtime ? 3 : 1)
-              : std::max(1, (int)std::floor((endSeconds - startSeconds) * offline_.video.fps + 1e-6));
+              : isTeamSeg ? std::max(1, teamSeg_.end - teamSeg_.renderStart)
+                          : std::max(1, (int)std::floor((endSeconds - startSeconds) * offline_.video.fps + 1e-6));
     if (probe) offline_.probeKey = CurrentVideoProbeKey();
-    const OfflineJobDesc jd = MakeJobDesc(options_, settings_, offline_.video, true, false,
-                                           studio ? studio_->AspectRatio() : 0.0f);
+    OfflineJobDesc jd = MakeJobDesc(options_, settings_, offline_.video, true, false,
+                                    studio ? studio_->AspectRatio() : 0.0f);
+    if (isTeamSeg && teamSeg_.videoWidth > 0 && teamSeg_.videoHeight > 0) {
+        jd.width = teamSeg_.videoWidth & ~1u;
+        jd.height = teamSeg_.videoHeight & ~1u;
+    }
     const bool alpha = offline_.video.alpha;
     if (!probe) {
         // transparent export: a straight-alpha RGBA8 PNG sequence in a folder next to the chosen output path
@@ -370,8 +392,13 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
     d.width = jd.width;
     d.height = jd.height;
     d.fps = (uint32_t)offline_.video.fps;
-    d.videoBitrate = (uint32_t)offline_.video.bitrateMbps * 1000000u;
-    if (studio) {
+    const int encMbps = (isTeamSeg && teamSeg_.intermediateMbps > 0) ? teamSeg_.intermediateMbps : offline_.video.bitrateMbps;
+    d.videoBitrate = (uint32_t)encMbps * 1000000u;
+    if (isTeamSeg) {
+        // Team Render segment MP4: video only, no audio (audio is muxed once during MergeVideoSegments).
+        d.audioPath.clear();
+        d.audioStartSeconds = 0.0;
+    } else if (studio) {
         // timeline time t plays audio position t - audioOffset (before the audio starts: silence)
         if (studio_->hasAudio) d.audioPath = studio_->audioPath;
         d.audioStartSeconds = startSeconds - studio_->audioOffset;
@@ -563,10 +590,12 @@ void App::UpdateOffline() {
 
 void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
     const bool newFrame = offline_.beginPending;
+    const int absFrame = offline_.frameOffset + offline_.renderedFrame;
     if (newFrame) {
         // a new video frame: pose it once; its further passes (path tracer history) re-upload the same pose
-        playTime_ = offline_.startSeconds + (double)offline_.renderedFrame / offline_.video.fps;
+        playTime_ = offline_.jobStartSeconds + (double)absFrame / offline_.video.fps;
         offline_.frameMmd = (float)(playTime_ * (offline_.studio ? kMmdFps : scene_->motionFps));
+        if (offline_.teamSegment) TeamSegmentApplyPhysics(absFrame);
         OfflinePose(offline_.frameMmd);
         offline_.iter = 0;
         offline_.beginPending = false;
@@ -628,6 +657,14 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         rs.packEffects = StudioEvaluatedEffects(offline_.frameMmd);
         renderer_.SetSettings(rs);
     }
+    // Absolute-frame determinism: key jitter / temporal noise / screen frame index to the absolute job frame.
+    {
+        const int q = std::clamp(cfg.quality, 0, kVideoQualityCount - 1);
+        const uint32_t stride = (cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2)
+                                    ? std::max(1u, kVideoRealtimeQualities[q].ptSteadyPasses)
+                                    : 1u;
+        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)offline_.iter);
+    }
     renderer_.Render(cmd, view);
     // The last pass of this video frame is recorded: queue its copy into the readback ring inside this command
     // list, so the frame can be encoded later without a GPU wait. A full ring falls back to a synchronous read
@@ -664,7 +701,8 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
     }
     const bool probe = offline_.mode == OfflineMode::Probe;
     const bool video = offline_.mode == OfflineMode::Video || probe;
-    playTime_ = offline_.startSeconds + (video ? (double)offline_.frame / offline_.video.fps : 0.0);
+    const int absFrame = offline_.frameOffset + offline_.frame;
+    playTime_ = video ? (offline_.jobStartSeconds + (double)absFrame / offline_.video.fps) : offline_.startSeconds;
     const float frame = (float)(playTime_ * (offline_.studio ? kMmdFps : scene_->motionFps));
     if (probe) {
         // a sample frame from the middle of a video: the shutter opens at the previous video frame's pose
@@ -683,6 +721,7 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
         ctx_.WaitForGpu();   // the ring entry may still be read by in-flight offline work
         UploadOfflinePrevPose(ctx_.FrameNumber() - 1);
     }
+    if (offline_.teamSegment) TeamSegmentApplyPhysics(absFrame);
     OfflinePose(frame);
     FrameView view;
     OfflineView(frame, view);
@@ -710,6 +749,10 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
     }
     OfflineJobDesc jd = MakeJobDesc(options_, settings_, offline_.video, video, true,
                                     (offline_.studio && studio_) ? studio_->AspectRatio() : 0.0f);
+    if (offline_.teamSegment && teamSeg_.videoWidth > 0 && teamSeg_.videoHeight > 0) {
+        jd.width = teamSeg_.videoWidth & ~1u;
+        jd.height = teamSeg_.videoHeight & ~1u;
+    }
     if (!video && stageFogVolumetric_) jd.volumetric = true;   // S9: a still keeps the fog stage's haze
     // M6b: while the studio is open its own MME post stack replaces the play-mode one (unless --mme overrides);
     // a project's stack is what offline renders from the studio use.
@@ -717,6 +760,10 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
     if (offline_.studio && studio_) jd.effects = StudioEvaluatedEffects((float)view.frame);
     if (video) {
         jd.effectReset = (offline_.frame == 0) || jumpCut || view.cameraCut;   // GI images count in frame (renderedFrame is the real-time renderers')
+        // Absolute-frame determinism: key GI RNG seeds and temporal index to the absolute job frame.
+        renderer_.SetTemporalIndex((uint32_t)absFrame);
+        jd.hasFrameSeed = true;
+        jd.frameSeed = (uint32_t)absFrame;
     }
     jd.sceneTime = view.sceneTime;   // effect time = the rendered frame's timeline seconds
     // the irradiance cache prepass is the render's GI: every image, video frames included
@@ -935,14 +982,21 @@ void App::AfterOfflineFrame() {
 // and the timings; advances offline_.frame in rendered order.
 void App::EncodeOfflineImage(ImageRGBA8&& img, double renderSeconds) {
     const int index = offline_.frame;
+    if (index < offline_.skipEncodeFrames) {
+        // Team Render preroll frame: rendered to warm up temporal state, discarded without encoding.
+        LOG_INFO("offline video: preroll frame %d/%d (%.3f s)", index + 1, offline_.skipEncodeFrames, renderSeconds);
+        ++offline_.frame;
+        return;
+    }
+    const int encodeIndex = index - offline_.skipEncodeFrames;
     // The window preview is the exact image the encoder receives, at its final resolution.
-    if (!offline_.background && (index == 0 || index % 5 == 0) && !img.Empty()) {
-        offline_.previewFrame = index;
+    if (!offline_.background && (encodeIndex == 0 || encodeIndex % 5 == 0) && !img.Empty()) {
+        offline_.previewFrame = encodeIndex;
         offline_.previewW = img.Width();
         offline_.previewH = img.Height();
         renderer_.SetOfflinePreviewImage(img);
     }
-    const bool added = offline_.sink && offline_.sink->Push(std::move(img), index);
+    const bool added = offline_.sink && offline_.sink->Push(std::move(img), encodeIndex);
     const auto acceptedAt = std::chrono::steady_clock::now();   // after the sink's back-pressure
     const double encodeSecs = offline_.sink ? offline_.sink->AverageEncodeSeconds() : 0.0;
     offline_.avgEncodeSeconds = encodeSecs;
@@ -1004,9 +1058,12 @@ void App::FinishOffline(bool cancelled) {
     const bool probe = offline_.mode == OfflineMode::Probe;
     const bool video = offline_.mode == OfflineMode::Video;
     const bool cli = offline_.fromCli;
+    const bool isTeamSeg = offline_.teamSegment;
     const bool lobby = (video || probe) && offline_.fromLobby;
     bool delivered = offline_.mode == OfflineMode::Still && !cancelled;   // the file the user waits for is on disk
+    uint32_t teamEncodedFrames = 0;
     offline_.finishing = true;
+    if (isTeamSeg) TeamSegmentClearPhysics();
     if (offline_.realtime) ApplyRenderSettings();   // back from the video's fixed-resolution settings
     renderer_.EndFrameReadback();                   // the last recorded frame may not have been signalled yet
     if (offline_.alpha && !probe) {
@@ -1045,6 +1102,7 @@ void App::FinishOffline(bool cancelled) {
         // Count after Finish / Abort: the worker encodes behind this thread, so before the drain a short render
         // could still read 0 here and the finished file was deleted below.
         const uint32_t written = offline_.sink->FramesWritten();
+        teamEncodedFrames = written;
         delivered = video && !cancelled && sinkOk && written > 0;
         if (!sinkOk && !cancelled) {
             if (!toast_.error) toast_ = {Tr("영상 인코딩에 실패했습니다"), "", {}, true, timeSeconds_ + 8.0};
@@ -1093,6 +1151,19 @@ void App::FinishOffline(bool cancelled) {
         shutdownAfterRender_ = false;
     }
     lastRenderedTime_ = -1.0;  // next real-time frame is a camera cut (no stale history)
+    if (isTeamSeg) {
+        const int expected = std::max(0, teamSeg_.end - teamSeg_.start);
+        const bool ok = delivered && (int)teamEncodedFrames == expected;
+        std::string err;
+        if (!ok) {
+            if (cancelled) err = Tr("구간 렌더가 취소되었습니다");
+            else if ((int)teamEncodedFrames != expected) err = Tr("구간 렌더 프레임 수가 일치하지 않습니다");
+            else err = Tr("영상 인코딩에 실패했습니다");
+        }
+        offline_ = OfflineJob{};
+        TeamSegmentFinish(ok, (int)teamEncodedFrames, err);
+        return;
+    }
     if (offline_.studio) {
         StudioRestoreAfterRender();   // reads offline_ (the editor's time and camera mode)
         offline_ = OfflineJob{};

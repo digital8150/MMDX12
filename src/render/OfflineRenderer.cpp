@@ -219,6 +219,7 @@ struct OfflineRenderer::Impl {
     MmeSkin* mmeSkin = nullptr;
     SceneConstants sceneCpu;           // CPU copy of the SceneConstants passed to Begin (MME object host cbuffer)
     uint32_t serial = 0;               // incremented per Begin
+    uint32_t seedBase = 0;             // per-image RNG seed base (absolute frameSeed when set, else serial)
     uint64_t frame = 0;                // ctx.FrameNumber() at Begin
     bool motion = false;               // view.motionBlur: geometry and camera move inside the shutter
     float focus = 0.0f, lensRadius = 0.0f;  // thin lens (lensRadius 0: pinhole)
@@ -252,7 +253,7 @@ struct OfflineRenderer::Impl {
         D3D12_RESOURCE_BARRIER b = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
         cmd->ResourceBarrier(1, &b);
     }
-    float NextSeed() { return (float)((serial * 7919u + ++dispatchSeed) & 0xFFFFFFu); }
+    float NextSeed() { return (float)((seedBase * 7919u + ++dispatchSeed) & 0xFFFFFFu); }
 
     D3D12_GPU_DESCRIPTOR_HANDLE GiTable(ID3D12GraphicsCommandList* cmd, TransientDescriptors& t);
     void DispatchPost(PassContext& pc, const ComputePipeline& pipe, Texture* target, Texture* in5, Texture* in6,
@@ -1067,7 +1068,7 @@ void OfflineRenderer::Impl::Volumetric(PassContext& pc) {
     const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f;
     const float c0[16] = {med.sigma0, med.falloff, med.radius, med.sunG,
                           (float)width, (float)height, spotBoost, med.g,
-                          (float)(serial & 0xFFFFu), ambient, pointBoost, med.tint.z,
+                          (float)(seedBase & 0xFFFFu), ambient, pointBoost, med.tint.z,
                           fogCount, sunShare, med.tint.x, med.tint.y};
     volMarch.Dispatch(pc, pc.transient.SrvTable(*ctx, {&gbuf}), pc.transient.UavTable(*ctx, {&volA}), c0, 16,
                       Groups(volA.width), Groups(volA.height));
@@ -1542,6 +1543,7 @@ void OfflineRenderer::Begin(ID3D12GraphicsCommandList* cmd, TransientDescriptors
     m.job.minSamples = std::min(m.job.minSamples, m.job.maxSamples);
     m.frame = frame;
     ++m.serial;
+    m.seedBase = m.job.hasFrameSeed ? (m.job.frameSeed + 1u) : m.serial;
     m.dispatchSeed = 0;
     m.samples = 0;
     m.lastActive = UINT32_MAX;
