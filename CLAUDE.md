@@ -29,6 +29,8 @@ in `docs/dev/` and is read **only when the task touches that area**:
 | Shader / effect / world / screen packs, `pack.json`, pack APIs, stage-bundled packs | [docs/dev/shader-packs.md](docs/dev/shader-packs.md) |
 | MME (`.fx`), Ray-MMD controllers, the global MME switches | [docs/dev/mme.md](docs/dev/mme.md) |
 | `src/app` screens, theme, audio, MCP tools (`McpTools.h`, `AppMcp*`), UI widget ids | [docs/dev/app.md](docs/dev/app.md) |
+| Team Render: distributed segment renders, team server (`server/team-render`), physics tracks, `--team-segment` | [docs/dev/team-render.md](docs/dev/team-render.md) |
+| Any new screen or UI text (Korean copy, tone, what to show / cut, terms) | [docs/dev/ui-copy.md](docs/dev/ui-copy.md) |
 
 User-facing specs (public contracts) are next to them: `docs/stage_format.md`, `docs/shader_*_api.md`, `docs/mcp.md`,
 `docs/mme/`. UI design tokens: `DESIGN.md`.

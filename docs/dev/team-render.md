@@ -1,0 +1,101 @@
+# Team Render (팀 렌더)
+
+Several PCs render disjoint frame ranges ("segments") of one video, and the coordinating PC joins them into one MP4.
+Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
+
+## Roles and flow
+- **Server** (`server/team-render/`, Node 22, deployed behind nginx at `<site>/api/team/v1`): teams, a content-addressed
+  blob store (SHA-256), jobs, segment leases. It never parses job manifests or renders anything.
+- **Coordinator** = the PC that starts the render (lobby render dialog or studio render dialog, "팀 렌더" on).
+  1. Loads the scene as for a normal video render.
+  2. **Bakes physics** over the job's whole frame range on the CPU (same pose path, same frame times, same reset at the
+     first frame as a single-PC render) into physics tracks.
+  3. **Collects the scene's files** (every asset file the scene opened, recorded by `FileAccessLog`), hashes them
+     (path+size+mtime hash cache), asks the server which blobs the team lacks, uploads only those.
+  4. Uploads the manifest + physics tracks + settings snapshot, creates the job with its segment list.
+  5. Downloads finished segments as they arrive, then **merges**: decodes the segments in order and encodes the final
+     MP4 with the song's audio (one encode: no seams from different hardware encoders).
+- **Worker** = a PC in "팀 렌더 워커" mode, joined with the team code. It polls `claim`, downloads the job's blobs into
+  its local blob cache, materializes a job folder, and runs a **child process**
+  `MMDX12.exe --team-segment <jobdir>\segment.json` that renders one segment and exits. The worker heartbeats while
+  the child runs, uploads the segment MP4 and reports `complete`. The coordinator may also run a worker for itself.
+
+## Determinism rules (why segments join without a seam)
+1. Same app build: a job carries `appVersion` (`MMDX12_VERSION`); the server only gives its segments to workers that
+   joined with the same version.
+2. Physics is never simulated on a worker. `ModelInstance` replays the coordinator's recorded `PhysicsWorld` results
+   per frame (the exact `BoneResult` list Bullet produced), so hair/skirts are identical across segment boundaries.
+3. Same inputs: identical files (by hash), the coordinator's settings snapshot (`mmdx12.ini` text, applied read-only in
+   the child), the same scene description and `VideoRenderConfig`.
+4. Every per-frame random sequence of a video render (TAA jitter / temporal index, path tracer and offline GI seeds,
+   gust clocks) is keyed to the **absolute video frame index** of the job, never to a process-local frame counter.
+5. Temporal state: a segment renders `preroll` frames before its first frame and discards them, so TAA / path-tracer
+   history / eye adaptation / DLSS reach the same steady state they have in a single-PC render. The first preroll
+   frame is treated exactly like frame 0 of a normal render (camera cut, effect state reset). Segment 0 has no
+   preroll. Preroll per renderer: raster 8, rt 8, pt 32, GI 0 (GI frames are independent) unless the code shows a
+   longer temporal memory.
+6. Workers without a capability the job needs (DXR for rt/pt/gi, DLSS for a DLSS video option) never claim it.
+Different GPU models can still round differently; that is accepted.
+
+## Server API (`/api/team/v1`, JSON unless noted)
+Auth: `Authorization: Bearer <token>`. Owner token (from team creation) can do everything for its team; a worker
+token can claim / heartbeat / complete / fail, read the team's blobs and upload blobs. Errors: `{ "error": "<code>" }`
+with 400/401/403/404/409/413/429/507.
+
+| Method, path | Who | Body -> response |
+|---|---|---|
+| `POST /teams` | anyone (rate limited 10/h/IP) | `{name?}` -> `{teamId, joinCode, ownerToken}` |
+| `POST /teams/join` | anyone (20 tries/10 min/IP) | `{joinCode, name, appVersion, gpu, caps:{dxr,dlss}}` -> `{teamId, workerId, workerToken}` |
+| `GET /teams/:t` | owner | `{teamId, name, joinCode, workers:[{workerId,name,gpu,caps,appVersion,lastSeen,state,jobId,segment,progress}], jobs:[{jobId,state,createdAt}]}` |
+| `POST /teams/:t/rotate-code` | owner | -> `{joinCode}` (old code stops working; joined workers stay) |
+| `DELETE /teams/:t/workers/:w` | owner | removes a worker (its token stops working; its lease is released) |
+| `DELETE /teams/:t` | owner | deletes the team, its jobs and its blob memberships |
+| `POST /teams/:t/blobs/missing` | owner, worker | `{hashes:[sha...]}` (<= 5000) -> `{missing:[sha...]}`; present ones get their access time refreshed |
+| `PUT /teams/:t/blobs/:sha` | owner, worker | raw body, `Content-Length` required, <= 8 GiB; server verifies SHA-256 -> 201 (stored) / 200 (already a member); 400 `hash_mismatch` |
+| `GET /teams/:t/blobs/:sha` | owner, worker | raw bytes, `Range` supported (206), 404 when not a member of this team |
+| `POST /teams/:t/jobs` | owner | `{manifest:sha, appVersion, requires:{dxr,dlss}, segments:[{index,start,end,preroll}]}` (manifest must be a member blob) -> `{jobId}` |
+| `GET /teams/:t/jobs/:j` | owner | `{jobId,state,segments:[{index,start,end,preroll,state,workerId,progress,attempts,error,result:{sha,size,frames,renderSeconds}}]}` |
+| `POST /teams/:t/jobs/:j/cancel` | owner | job -> cancelled; open leases answer 409 on their next heartbeat |
+| `DELETE /teams/:t/jobs/:j` | owner | removes the job; its result blobs leave the team |
+| `POST /teams/:t/claim` | worker | `{}` -> 200 `{jobId, manifest, appVersion, leaseId, segment:{index,start,end,preroll}}` or 204 |
+| `POST /teams/:t/jobs/:j/segments/:i/heartbeat` | worker | `{leaseId, progress}` -> 200, 409 `lease_lost` / `cancelled` |
+| `POST /teams/:t/jobs/:j/segments/:i/complete` | worker | `{leaseId, result:{sha,size,frames,renderSeconds}}` (result blob uploaded first) -> 200 |
+| `POST /teams/:t/jobs/:j/segments/:i/fail` | worker | `{leaseId, error}` -> 200 |
+
+Job states `queued -> running -> done | failed | cancelled`; segment states `pending -> leased -> done | failed`.
+Claim order: lowest pending index first. A lease lasts 90 s and is renewed by heartbeats (a worker also counts as
+seen on every claim poll). An expired lease returns the segment to `pending`. A failed segment is retried (preferring a
+different worker) up to 3 attempts, then the job fails. Segment result blobs are marked as results.
+
+**Retention ("30일 캐시")**: a blob's team membership and the stored file live until 30 days after its last access
+(missing-check hit, PUT, GET, referenced by a new job). Result blobs: 3 days after last access, or when their job is
+deleted. Teams idle 30 days are deleted. Finished jobs are deleted 7 days after finishing. Hourly sweep. Quota 50 GiB
+of member blobs per team (507 `quota`), and PUT is refused while the disk has < 20 GiB free (507 `disk_full`).
+Tokens are 32 random bytes (base64url), stored only as SHA-256. Join codes: 12 Crockford base32 chars shown as
+`XXXX-XXXX-XXXX`.
+
+## Job manifest (blob, JSON, written by the coordinator, read by workers)
+```
+{ "format": 1, "appVersion": "3.5.0", "kind": "lobby" | "studio",
+  "files": [ { "path": "library/model/a/b.pmx", "sha": "...", "size": 123 } ],   // job-relative, forward slashes
+  "settings": "<sha of the mmdx12.ini snapshot text>",
+  "scene": { ... },             // lobby: library ids + formation + options; studio: "project": "<job-relative path>"
+  "video": { VideoRenderConfig fields, "width", "height", "intermediateMbps" },
+  "startSeconds": 12.0, "fps": 60, "frameCount": 5400,
+  "physics": [ { "start": 0, "end": 600, "sha": "..." } ] }      // tracks cover [0, frameCount) in chunks
+```
+Job-relative roots: `library/` (the coordinator's library root), `content/` (the app's user content root: installed
+shader packs, stages, ... ; never `shaders/`, `assets/`, `cache/` or binaries, which come with the app), `ext/<n>/`
+(any other folder; studio projects are rewritten to point there).
+
+## Local layout (worker and coordinator)
+- `<exe>/cache/team/blobs/<sha[0:2]>/<sha>`: local blob cache, 30 days since last use, size-capped (LRU).
+- `<exe>/cache/team/jobs/<jobId>/`: materialized job (`root/` with hard links into the blob cache, copies when a
+  hard link fails), `segment.json`, `segment_result.json`, `out/segment_<index>.mp4`. Deleted when the segment is done.
+
+## Segment render (`--team-segment <segment.json>`)
+`segment.json`: `{ manifest, root, settings, start, end, preroll, output, resultFile }` (`settings` = the ini snapshot file the worker wrote from the manifest's `settings` blob). The child applies the settings snapshot
+without ever writing `mmdx12.ini`, uses `root/library` as the library and `root/content` as the content root, loads
+the scene, replays the physics tracks, renders frames `[start - preroll, end)`, encodes `[start, end)` (no audio,
+H.264 at `intermediateMbps`), writes `resultFile` `{ ok, frames, renderSeconds, error, missingFiles[] }` and quits.
+A file the scene opens that is not in the manifest is reported in `missingFiles` and fails the segment.
