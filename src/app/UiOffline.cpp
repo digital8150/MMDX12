@@ -10,6 +10,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 
 #include "app/Icons.h"
 #include "app/UiHelpers.h"
@@ -1038,6 +1039,21 @@ void App::EncodeOfflineImage(ImageRGBA8&& img, double renderSeconds) {
     LOG_INFO("offline video: frame %d/%d (%.3f s, encode %.3f s)", index + 1, offline_.frameCount, renderSeconds,
              encodeSecs);
     ++offline_.frame;
+    if (offline_.teamSegment) {
+        static auto lastProgressWrite = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (lastProgressWrite.time_since_epoch().count() == 0 ||
+            std::chrono::duration<double>(now - lastProgressWrite).count() >= 1.0) {
+            const std::filesystem::path progressPath = teamSeg_.outputPath.parent_path().parent_path() / L"progress.txt";
+            std::ofstream progress(progressPath, std::ios::trunc);
+            if (progress) {
+                const int total = std::max(1, teamSeg_.end - teamSeg_.start);
+                const int encoded = std::clamp(offline_.frame - offline_.skipEncodeFrames, 0, total);
+                progress << static_cast<float>(encoded) / static_cast<float>(total);
+            }
+            lastProgressWrite = now;
+        }
+    }
 }
 
 void App::FinishOffline(bool cancelled) {

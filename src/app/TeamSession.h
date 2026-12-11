@@ -1,0 +1,91 @@
+#pragma once
+// Team Render session state shared by the coordinator / worker backend (TeamCoordinator.cpp, TeamWorker.cpp) and
+// the UI (UiTeam.cpp). docs/dev/team-render.md has the protocol; this header is the contract between the two halves:
+// the UI only reads these snapshots and calls the App::Team* entry points declared in App.h.
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace mmdx {
+
+// The default team server. Users can point the app at their own (server/team-render) with the ini key teamServer=.
+inline constexpr const char* kTeamDefaultServer = "https://mmdx.codingbot.kr/api/team/v1";
+// Bumped when the data notice (what is sent, where, how long it is kept) changes: users accept it again.
+inline constexpr int kTeamNoticeVersion = 1;
+
+// Persisted in mmdx12.ini (AppSettings::team). Tokens are secrets: never logged, never sent in a settings snapshot.
+struct TeamConfig {
+    std::string server = kTeamDefaultServer;   // teamServer=
+    int noticeAccepted = 0;                    // teamNotice= (kTeamNoticeVersion once accepted)
+    // the team this PC created (coordinator)
+    std::string teamId;                        // teamId=
+    std::string ownerToken;                    // teamOwnerToken=
+    std::string joinCode;                      // teamJoinCode= (shown to the user to invite workers)
+    // the team this PC works for (worker)
+    std::string workerTeamId;                  // teamWorkerTeam=
+    std::string workerId;                      // teamWorkerId=
+    std::string workerToken;                   // teamWorkerToken=
+    std::string workerJoinCode;                // teamWorkerCode= (the code it joined with)
+    bool renderHere = true;                    // teamRenderHere= coordinator also renders segments on this PC
+};
+
+// --- coordinator ----------------------------------------------------------------------------------------------
+enum class TeamRenderPhase {
+    Idle,
+    Preparing,     // creating / checking the team, loading the scene (lobby)
+    Baking,        // physics bake (progress = frames)
+    Hashing,       // hashing scene files (progress = bytes)
+    Uploading,     // uploading files the server lacks (bytesDone / bytesTotal)
+    Rendering,     // segments out on workers (segments[])
+    Merging,       // final encode with audio
+    Done,          // output written
+    Failed,        // error says why (Korean, user-facing)
+    Cancelled,
+};
+
+struct TeamSegmentStatus {
+    int index = 0, start = 0, end = 0;
+    std::string state;        // "pending" | "leased" | "downloading" | "done" | "failed"
+    std::string workerName;   // empty while pending
+    float progress = 0.0f;    // 0..1
+};
+
+struct TeamWorkerInfo {
+    std::string name, gpu;
+    bool online = false;
+    bool busy = false;
+    bool compatible = true;   // same app version and the job's capabilities
+};
+
+struct TeamRenderStatus {
+    TeamRenderPhase phase = TeamRenderPhase::Idle;
+    float progress = 0.0f;              // 0..1 within the phase
+    uint64_t bytesDone = 0, bytesTotal = 0;
+    std::vector<TeamSegmentStatus> segments;
+    std::vector<TeamWorkerInfo> workers;   // the team's workers (refreshed every few seconds while active)
+    double elapsedSeconds = 0.0;
+    std::string error;
+    std::filesystem::path output;       // the final MP4 (Done)
+};
+
+// --- worker ---------------------------------------------------------------------------------------------------
+enum class TeamWorkerPhase {
+    Off,
+    Joining,
+    Waiting,       // joined, polling for a segment
+    Downloading,   // fetching the job's files (bytesDone / bytesTotal)
+    Rendering,     // child process rendering (progress)
+    Uploading,     // sending the finished segment
+    Error,         // error says why; retried automatically unless the join itself failed
+};
+
+struct TeamWorkerStatus {
+    TeamWorkerPhase phase = TeamWorkerPhase::Off;
+    float progress = 0.0f;
+    uint64_t bytesDone = 0, bytesTotal = 0;
+    int segmentsDone = 0;                 // this session
+    std::string error;
+};
+
+} // namespace mmdx

@@ -35,7 +35,17 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
    preroll. Preroll per renderer: raster 8, rt 8, pt 32, GI 0 (GI frames are independent) unless the code shows a
    longer temporal memory.
 6. Workers without a capability the job needs (DXR for rt/pt/gi, DLSS for a DLSS video option) never claim it.
+7. World packs: a segment child sets `SetWorldResimOrigin(job start)`, so the first particle re-simulation of a segment
+   runs from the job's first frame minus the pack's rewind window (what a whole-job render did) instead of from its
+   own start. Persistent fields already re-simulate from t = 0.
+8. The child never writes the app's caches: `SetLibraryCachesWritable(false)` (library_result.json, probes.json,
+   fx_probes.json) and the settings snapshot is read-only.
 Different GPU models can still round differently; that is accepted.
+
+Verified (2026-12-12, `--team-export-job` + two `--team-segment` children vs one whole-range child, raster 4K, 12 s,
+snow world pack): segment 0 is bit-identical to the reference; segment 1 matches in models, physics, lighting and snow
+cover (PSNR 48-74 dB, encoder noise). Known gap: a few falling snow flakes still differ after the seam (about 0.02 % of
+pixels), so world particle re-simulation is not yet exactly equal to continuous stepping.
 
 ## Server API (`/api/team/v1`, JSON unless noted)
 Auth: `Authorization: Bearer <token>`. Owner token (from team creation) can do everything for its team; a worker
@@ -99,3 +109,17 @@ without ever writing `mmdx12.ini`, uses `root/library` as the library and `root/
 the scene, replays the physics tracks, renders frames `[start - preroll, end)`, encodes `[start, end)` (no audio,
 H.264 at `intermediateMbps`), writes `resultFile` `{ ok, frames, renderSeconds, error, missingFiles[] }` and quits.
 A file the scene opens that is not in the manifest is reported in `missingFiles` and fails the segment.
+
+## Screens (`src/app/UiTeam.cpp`)
+- The data notice comes first, before a PC sends or receives anything. It lists what is sent, where, who can read it,
+  the 30-day retention and the user's responsibility for model / motion / music terms. Acceptance is stored as
+  `teamNotice=<kTeamNoticeVersion>`; bump `kTeamNoticeVersion` (`app/TeamSession.h`) when the notice text changes.
+- Coordinator: the video render dialog's header button `##vidteam` opens `##teamdialog` with the dialog's range and
+  settings. Idle shows the team code (`##teamcopy`, `##teamrotate`), the workers, `##teamhere`, `##teamstart`. While
+  running it shows the phase, a progress bar, a segment strip and the workers; `##teamabort` cancels. Done offers
+  `##teamreveal`.
+- Worker: the lobby top bar button `##teamjoin` (accent while active) opens `##teamjoindialog`: the code field
+  `##teamcode` and `##teamjoinstart`, then the worker status and `##teamjoinstop`. Closing the dialog keeps the worker
+  running.
+- The screens only read `TeamRenderStatus` / `TeamWorkerStatus` (`app/TeamSession.h`) and call the `App::Team*` entry
+  points; all network and file work runs on the coordinator / worker threads.

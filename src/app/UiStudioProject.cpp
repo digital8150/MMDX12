@@ -1,6 +1,7 @@
 // Studio projects (.mmdxproj save / open / recent / autosave + recovery), adding and removing models inside the
 // studio (library or file, loaded on worker threads), props (accessories following a bone of another model) and audio.
 #include "app/App.h"
+#include "core/FileAccessLog.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -99,6 +100,7 @@ void App::StartStudioProjectLoad(const std::filesystem::path& file, bool recover
     UnloadScene();
     screen_ = Screen::Loading;
     loadTarget_ = LoadTarget::Studio;
+    studioFileAccessMark_ = FileAccessLog::Mark();   // Team Render: the files this project opens from here on
     loadError_.clear();
     loadProgress_.fraction.store(0.0f, std::memory_order_relaxed);
     loadProgress_.SetStatus("");
@@ -116,6 +118,7 @@ void App::StartStudioPmmImport(const std::filesystem::path& file) {
     UnloadScene();
     screen_ = Screen::Loading;
     loadTarget_ = LoadTarget::Studio;
+    studioFileAccessMark_ = FileAccessLog::Mark();   // Team Render: the files this project opens from here on
     loadError_.clear();
     loadProgress_.fraction.store(0.0f, std::memory_order_relaxed);
     loadProgress_.SetStatus("");

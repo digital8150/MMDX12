@@ -1,11 +1,13 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "app/VideoConfig.h"
+#include "app/TeamSession.h"
 #include "asset/MaterialChoice.h"
 #include "render/ShaderPack.h"
 
@@ -227,6 +229,9 @@ struct AppSettings {
 
     bool Load(const std::filesystem::path& file);   // false if missing/unreadable (defaults kept)
     bool Save(const std::filesystem::path& file) const;
+    std::string SnapshotForTeam(const std::function<std::string(const std::filesystem::path&)>& toJobPath) const;
+    static void SetJobRoot(const std::filesystem::path& root);
+    TeamConfig team;
 };
 
 } // namespace mmdx

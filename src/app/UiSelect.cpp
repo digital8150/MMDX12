@@ -380,7 +380,7 @@ void App::DrawAppBar(int activeNav) {
     // The path pill takes what is left between the tabs and the icon buttons (narrow windows / large UI scales):
     // full width when it fits, a folder icon alone when it does not, and the MCP badge only when it still fits.
     const float right = W - Dp(kPad);
-    const float pillRight = right - Dp(166.0f);
+    const float pillRight = right - Dp(206.0f);   // five 36 px icon buttons + gaps
     const bool mcpShown = mcpServer_ && mcpServer_->IsConnected();
     const float mcpSpace = mcpShown ? Dp(68.0f + 12.0f) : 0.0f;
     float room = pillRight - (navEnd + Dp(16.0f));
@@ -422,6 +422,7 @@ void App::DrawAppBar(int activeNav) {
     if (IconButton("##rescan", icon::Refresh, Tr("라이브러리 다시 검색"))) StartScan();
 
     DrawThemeButton(ImVec2(right - Dp(156.0f), (h - Dp(36.0f)) * 0.5f), right - Dp(120.0f), h + Dp(6.0f));
+    DrawTeamJoinButton(ImVec2(right - Dp(196.0f), (h - Dp(36.0f)) * 0.5f));
 
     // About: name, version, license/credits one-liner.
     ImGui::SetCursorScreenPos(ImVec2(right - Dp(116.0f), (h - Dp(36.0f)) * 0.5f));

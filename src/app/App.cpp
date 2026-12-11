@@ -558,6 +558,10 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.mcp = 0;
         } else if (arg == L"--team-segment") {
             opt.teamSegment = next();
+        } else if (arg == L"--team-export-job") {
+            opt.teamExportJob = next();
+        } else if (arg == L"--team-merge") {
+            opt.teamMerge = next();
         } else if (arg == L"--team-physics-selftest") {
             opt.teamPhysicsSelftest = true;
         } else if (arg == L"--team-merge-selftest") {
@@ -594,6 +598,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.componentDownload) return CliComponentE2e();
     // --team-merge-selftest: headless segment merge verification; no window.
     if (!options_.teamMergeSelftest.empty()) return TeamRunMergeSelftest();
+    if (!options_.teamMerge.empty()) return TeamRunMergeCli();
     if (options_.teamSegment.empty() && updater::HasPendingUpdate()) {
         LOG_INFO("update: applying a staged update left by the previous run");
         return updater::ApplyPendingUpdateAndRelaunch(0, false);
@@ -820,6 +825,9 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
         }
     }
     MainLoop();
+    TeamCoordinatorStop();
+    TeamWorkerStop();
+    TeamWorkerJoin();
     if (teamSeg_.active && !teamSeg_.finished) {
         TeamSegmentFinish(false, 0, Tr("구간 렌더가 완료되지 않고 종료되었습니다"));
     }
@@ -898,7 +906,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
 
     ctx_.Shutdown();
     if (hwnd_) DestroyWindow(hwnd_);
-    return (teamSeg_.active || options_.teamPhysicsSelftest) ? teamExitCode_ : 0;
+    return (teamSeg_.active || options_.teamPhysicsSelftest || !options_.teamExportJob.empty()) ? teamExitCode_ : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,6 +1252,7 @@ void App::RenderFrame() {
     PollStageStore();
     PollProbeScene();
     UpdateUpdate();
+    UpdateTeam();
     UpdateComponentUi();
 
     switch (screen_) {
@@ -1286,6 +1295,7 @@ void App::RenderFrame() {
         DrawRayMmeConfirm();
         break;
     }
+    DrawTeamDialogs();   // Team Render dialogs over any screen (a render keeps running behind them)
     DrawShutdownCountdown();
 
     ImGui::Render();
@@ -1611,7 +1621,11 @@ void App::ApplyStartScreen() {
 
     // One-shot command line auto-actions.
     if (options_.autoplay && selCharacter_ >= 0 && selSong_ >= 0) {
-        StartLobbyLoad(LoadTarget::Play, false);
+        if (!options_.teamExportJob.empty()) {
+            TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
+        } else {
+            StartLobbyLoad(LoadTarget::Play, false);
+        }
         options_.autoplay = false;
     } else if (!options_.benchmarkCategory.empty()) {
         int cat = 0;
@@ -2013,6 +2027,10 @@ void App::PollLoad() {
             loadError_ = Tr("GPU 리소스 생성 실패");
         }
         studioPackage_.reset();
+        if (ok && !options_.teamExportJob.empty()) {
+            TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
+            return;
+        }
         if (!ok) LOG_ERROR("%s", loadError_.c_str());
         if (teamSeg_.active) TeamSegmentOnSceneLoaded(ok, loadError_);
         return;
@@ -2026,6 +2044,7 @@ void App::PollLoad() {
     if (!ok) {
         LOG_ERROR("%s", loadError_.c_str());
         if (teamSeg_.active) TeamSegmentOnSceneLoaded(false, loadError_);
+        if (teamLoadingScene_) TeamCoordinatorSceneLoaded(false, loadError_);
         return; // stay on Loading; DrawLoading shows the error + "돌아가기"
     }
 
@@ -2082,6 +2101,10 @@ void App::PollLoad() {
     if (loadTarget_ == LoadTarget::OfflineVideo) {
         if (teamSeg_.active) {
             TeamSegmentOnSceneLoaded(true, "");
+            return;
+        }
+        if (teamLoadingScene_) {
+            TeamCoordinatorSceneLoaded(true, "");
             return;
         }
         // Rendered straight away from the select screen: paused scene, no audio playback (the encoder

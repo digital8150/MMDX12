@@ -1,0 +1,855 @@
+#include "app/App.h"
+
+#include "anim/PhysicsTrack.h"
+#include "app/VideoMerge.h"
+#include "core/ContentRoot.h"
+#include "core/FileAccessLog.h"
+#include "core/Log.h"
+#include "core/NetUtil.h"
+#include "team/TeamApi.h"
+#include "team/TeamBlobCache.h"
+#include "team/TeamManifest.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace mmdx {
+
+// TeamWorker.cpp: hands the credentials of a finished join to the app thread, which saves them.
+bool TeamWorkerTakeJoined(team::WorkerJoined& joined);
+
+namespace {
+
+struct CoordinatorRuntime {
+    std::mutex mutex;
+    TeamRenderStatus status;
+    std::thread thread;
+    std::thread snapshotThread;
+    std::atomic<bool> snapshotFinished{true};
+    std::chrono::steady_clock::time_point nextSnapshot{};
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> backgroundFinished{false};
+    std::atomic<uint64_t> bytesDone{0};
+    std::atomic<uint64_t> bytesTotal{0};
+    std::atomic<float> mergeProgress{0.0f};
+    std::string createdTeamId, createdOwnerToken, createdJoinCode;
+    std::string rotatedCode;
+    std::filesystem::path tempDir, output;
+    std::string jobId;
+    std::vector<std::filesystem::path> segmentFiles;
+    team::TeamManifest manifest;
+    VideoEncoder::Desc mergeDesc;
+    int expectedFrames = 0;
+    std::chrono::steady_clock::time_point started;
+    std::atomic<bool> operationDone{false};
+    std::atomic<bool> startWorker{false};
+};
+
+CoordinatorRuntime& Coordinator() {
+    static CoordinatorRuntime state;
+    return state;
+}
+
+void SetPhase(TeamRenderPhase phase, float progress = 0.0f, const std::string& error = {}) {
+    CoordinatorRuntime& state = Coordinator();
+    std::lock_guard lock(state.mutex);
+    state.status.phase = phase;
+    state.status.progress = progress;
+    state.status.error = error;
+}
+
+std::filesystem::path TeamCacheRoot() {
+    return ExecutableDir() / L"cache" / L"team";
+}
+
+std::string RendererName(const VideoRenderConfig& cfg) {
+    switch (cfg.Renderer()) {
+    case VideoRenderer::RayTraced: return "rt";
+    case VideoRenderer::PathTraced: return "pt";
+    case VideoRenderer::OfflineGI: return "gi";
+    default: return "raster";
+    }
+}
+
+std::string TimestampForFile() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+}
+
+void FinishFailure(const std::string& error) {
+    SetPhase(TeamRenderPhase::Failed, 0.0f, error);
+    LOG_ERROR("team render: %s", error.c_str());
+}
+
+bool WriteText(const std::filesystem::path& path, const std::string& value) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) return false;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(value.data(), (std::streamsize)value.size());
+    return (bool)out;
+}
+
+} // namespace
+
+bool App::TeamNoticeAccepted() const {
+    return settings_.team.noticeAccepted == kTeamNoticeVersion;
+}
+
+void App::TeamAcceptNotice() {
+    settings_.team.noticeAccepted = kTeamNoticeVersion;
+    settings_.Save(settingsPath_);
+}
+
+const TeamConfig& App::TeamSettings() const {
+    return settings_.team;
+}
+
+void App::TeamSetRenderHere(bool on) {
+    settings_.team.renderHere = on;
+    settings_.Save(settingsPath_);
+}
+
+void App::TeamEnsureTeam() {
+    if (!settings_.team.teamId.empty() && !settings_.team.ownerToken.empty()) return;
+    CoordinatorRuntime& state = Coordinator();
+    if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
+    if (state.thread.joinable()) return;
+    state.backgroundFinished = false;
+    const std::string server = settings_.team.server;
+    state.thread = std::thread([server] {
+        CoordinatorRuntime& runtime = Coordinator();
+        struct CompletionFlag {
+            std::atomic<bool>& finished;
+            ~CompletionFlag() { finished = true; }
+        } completion{runtime.backgroundFinished};
+        team::TeamApi api(server, "");
+        team::TeamCreated created;
+        std::string error;
+        if (!api.CreateTeam("MMDX12", created, error)) {
+            FinishFailure(error);
+            return;
+        }
+        std::lock_guard lock(runtime.mutex);
+        runtime.createdTeamId = created.teamId;
+        runtime.createdOwnerToken = created.ownerToken;
+        runtime.createdJoinCode = created.joinCode;
+        runtime.operationDone = true;
+    });
+}
+
+void App::TeamRotateCode() {
+    if (settings_.team.teamId.empty() || settings_.team.ownerToken.empty()) return;
+    CoordinatorRuntime& state = Coordinator();
+    if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
+    if (state.thread.joinable()) return;
+    state.backgroundFinished = false;
+    const std::string server = settings_.team.server;
+    const std::string id = settings_.team.teamId;
+    const std::string token = settings_.team.ownerToken;
+    state.thread = std::thread([server, id, token] {
+        CoordinatorRuntime& runtime = Coordinator();
+        struct CompletionFlag {
+            std::atomic<bool>& finished;
+            ~CompletionFlag() { finished = true; }
+        } completion{runtime.backgroundFinished};
+        team::TeamApi api(server, token);
+        std::string code, error;
+        if (!api.RotateCode(id, code, error)) {
+            FinishFailure(error);
+            return;
+        }
+        std::lock_guard lock(runtime.mutex);
+        runtime.rotatedCode = code;
+        runtime.operationDone = true;
+    });
+}
+
+void App::TeamStartRender(double startSeconds, double endSeconds) {
+    CoordinatorRuntime& state = Coordinator();
+    if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
+    if (state.status.phase != TeamRenderPhase::Idle && state.status.phase != TeamRenderPhase::Done &&
+        state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) return;
+    {
+        std::lock_guard lock(state.mutex);
+        state.status = {};
+    }
+    state.cancel = false;
+    state.started = std::chrono::steady_clock::now();
+    const bool exportOnly = !options_.teamExportJob.empty();
+    if (!exportOnly && !TeamNoticeAccepted()) {
+        FinishFailure("팀 렌더 안내에 동의해야 합니다.");
+        return;
+    }
+    if (!exportOnly && (settings_.team.teamId.empty() || settings_.team.ownerToken.empty())) {
+        FinishFailure("팀을 준비할 수 없습니다.");
+        TeamEnsureTeam();
+        return;
+    }
+    VideoRenderConfig cfg = ActiveVideoConfig();
+    cfg.Clamp();
+    if (cfg.alpha) {
+        FinishFailure("팀 렌더는 알파 출력 형식을 지원하지 않습니다.");
+        return;
+    }
+    SetPhase(TeamRenderPhase::Preparing);
+    const bool studio = screen_ == Screen::Studio && studio_ != nullptr;
+    teamRenderFromLobby_ = !studio;
+    lobbyVideoRange_[0] = startSeconds;
+    lobbyVideoRange_[1] = endSeconds;
+    if (!studio) {
+        if (selCharacter_ < 0 || selSong_ < 0 || !VideoRendererAvailable(cfg.Renderer())) {
+            FinishFailure("팀 렌더 장면을 준비할 수 없습니다.");
+            return;
+        }
+        teamFileAccessMark_ = FileAccessLog::Mark();
+        teamLoadingScene_ = true;
+        lobbyVideoRange_[0] = startSeconds;
+        lobbyVideoRange_[1] = endSeconds;
+        StartLobbyLoad(LoadTarget::OfflineVideo);
+        return;
+    }
+    teamFileAccessMark_ = studioFileAccessMark_;   // set when the project started loading
+    TeamCoordinatorSceneLoaded(true, {});
+}
+
+void App::TeamCoordinatorSceneLoaded(bool ok, const std::string& error) {
+    teamLoadingScene_ = false;
+    if (!ok) {
+        FinishFailure(error.empty() ? "장면을 불러올 수 없습니다." : error);
+        return;
+    }
+    CoordinatorRuntime& state = Coordinator();
+    const bool studio = !teamRenderFromLobby_ && studio_ != nullptr;
+    if (!studio && scene_) {
+        playTime_ = 0;
+        playing_ = false;
+        useMotionCamera_ = scene_->camera != nullptr && !options_.freeCamera;
+        framesInScene_ = 0;
+        screen_ = Screen::Play;
+    }
+    const VideoRenderConfig cfg = ActiveVideoConfig();
+    const int fps = std::max(1, cfg.fps);
+    const double duration = studio ? std::max(0.0, (double)studio_->EndFrame() / 30.0)
+                                    : scene_ ? (double)scene_->endFrame / std::max(1.0f, scene_->motionFps) : 0.0;
+    double start = std::clamp(lobbyVideoRange_[0], 0.0, duration);
+    double end = lobbyVideoRange_[1] > start ? std::clamp(lobbyVideoRange_[1], start, duration) : duration;
+    if (end <= start) {
+        FinishFailure("렌더 범위가 비어 있습니다.");
+        return;
+    }
+    const int frames = std::max(1, (int)std::floor((end - start) * fps + 1e-6));
+    if (!TeamBakeBegin(start, frames, fps, 600)) {
+        FinishFailure("물리 시뮬레이션을 기록할 수 없습니다.");
+        return;
+    }
+    state.manifest = {};
+    state.manifest.appVersion = MMDX12_VERSION;
+    state.manifest.kind = studio ? "studio" : "lobby";
+    state.manifest.startSeconds = start;
+    state.manifest.fps = fps;
+    state.manifest.frameCount = frames;
+    state.expectedFrames = frames;
+    state.tempDir = TeamCacheRoot() / L"coordinator" / Utf8ToPath(TimestampForFile());
+    state.output = OfflineOutputDir(true) / Utf8ToPath("MMDX12_Team_" + TimestampForFile() + ".mp4");
+    if (studio) {
+        ComputeStudioRenderSize(kVideoResolutions[cfg.resolution].height, studio_->AspectRatio(),
+                                state.mergeDesc.width, state.mergeDesc.height);
+    } else {
+        state.mergeDesc.width = kVideoResolutions[cfg.resolution].width;
+        state.mergeDesc.height = kVideoResolutions[cfg.resolution].height;
+    }
+    state.mergeDesc.fps = (uint32_t)fps;
+    state.mergeDesc.videoBitrate = (uint32_t)cfg.bitrateMbps * 1000000u;
+    if (studio) {
+        if (studio_->hasAudio) state.mergeDesc.audioPath = studio_->audioPath;
+        state.mergeDesc.audioStartSeconds = start - studio_->audioOffset;
+    } else if (scene_ && scene_->hasAudio && selSong_ >= 0) {
+        state.mergeDesc.audioPath = library_.songs[(size_t)selSong_].audioPath;
+        state.mergeDesc.audioStartSeconds = start;
+    }
+    SetPhase(TeamRenderPhase::Baking);
+}
+
+void App::TeamCancelRender() {
+    CoordinatorRuntime& state = Coordinator();
+    state.cancel = true;
+    TeamBakeCancel();
+    std::error_code ec;
+    std::filesystem::remove(state.output, ec);
+    if (state.thread.joinable()) {
+        // Network requests observe the shared cancellation flag; UpdateTeam joins after they return.
+    }
+}
+
+void App::TeamDismissRender() {
+    CoordinatorRuntime& state = Coordinator();
+    if (state.status.phase == TeamRenderPhase::Done || state.status.phase == TeamRenderPhase::Failed ||
+        state.status.phase == TeamRenderPhase::Cancelled) {
+        state.status = {};
+        if (teamRenderFromLobby_) {
+            UnloadScene();
+            screen_ = Screen::Select;
+        }
+        teamRenderFromLobby_ = false;
+    }
+}
+
+const TeamRenderStatus& App::TeamRenderState() const {
+    static thread_local TeamRenderStatus snapshot;
+    CoordinatorRuntime& state = Coordinator();
+    std::lock_guard lock(state.mutex);
+    snapshot = state.status;
+    return snapshot;
+}
+
+int App::TeamRunMergeCli() {
+    const auto directory = options_.teamMerge;
+    std::ifstream manifestIn(directory / L"manifest.json", std::ios::binary);
+    const std::string manifestText((std::istreambuf_iterator<char>(manifestIn)), std::istreambuf_iterator<char>());
+    team::TeamManifest manifest;
+    std::string error;
+    if (!manifestIn && manifestText.empty()) {
+        LOG_ERROR("--team-merge: manifest.json is unavailable");
+        return 1;
+    }
+    if (!team::FromJson(manifestText, manifest, error)) {
+        LOG_ERROR("--team-merge: %s", error.c_str());
+        return 1;
+    }
+    VideoRenderConfig cfg;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int intermediateMbps = 0;
+    if (!DeserializeTeamVideoConfig(manifest.video, cfg, width, height, intermediateMbps, error)) {
+        LOG_ERROR("--team-merge: %s", error.c_str());
+        return 1;
+    }
+    VideoEncoder::Desc desc;
+    desc.width = width;
+    desc.height = height;
+    desc.fps = (uint32_t)manifest.fps;
+    desc.videoBitrate = (uint32_t)cfg.bitrateMbps * 1000000u;
+    desc.audioStartSeconds = manifest.startSeconds;
+    const auto root = directory / L"root";
+    if (manifest.kind == "studio") {
+        const std::string projectRel = manifest.scene.value("project", std::string());
+        std::ifstream projectIn(root / Utf8ToPath(projectRel), std::ios::binary);
+        nlohmann::json project;
+        try {
+            projectIn >> project;
+            if (project.contains("audio") && project["audio"].is_object()) {
+                const std::string audioRel = project["audio"].value("path", std::string());
+                if (!audioRel.empty()) desc.audioPath = root / Utf8ToPath(audioRel);
+                desc.audioStartSeconds = manifest.startSeconds - project["audio"].value("offset", 0.0);
+            }
+        } catch (...) {
+            LOG_ERROR("--team-merge: studio project audio metadata is invalid");
+            return 1;
+        }
+    } else {
+        const std::string selectedAudio = manifest.scene.value("songAudio", std::string());
+        for (const auto& file : manifest.files) {
+            const auto path = Utf8ToPath(file.path);
+            const std::string ext = ToLowerAscii(PathToUtf8(path.extension()));
+            if (path.filename() == Utf8ToPath(selectedAudio) || ext == ".wav" || ext == ".mp3" || ext == ".flac" ||
+                ext == ".ogg" || ext == ".m4a") {
+                desc.audioPath = root / path;
+                if (path.filename() == Utf8ToPath(selectedAudio)) break;
+            }
+        }
+    }
+    std::vector<std::pair<int, std::filesystem::path>> indexed;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(directory / L"out", ec)) {
+        if (!entry.is_regular_file() || entry.path().extension() != L".mp4") continue;
+        const std::string name = PathToUtf8(entry.path().filename());
+        if (name.rfind("seg_", 0) != 0) continue;
+        const size_t dot = name.find('.');
+        const std::string indexText = name.substr(4, dot == std::string::npos ? std::string::npos : dot - 4);
+        if (indexText == "all") continue;
+        indexed.emplace_back(std::atoi(indexText.c_str()), entry.path());
+    }
+    std::sort(indexed.begin(), indexed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::filesystem::path> segments;
+    for (const auto& item : indexed) segments.push_back(item.second);
+    if (segments.empty()) {
+        LOG_ERROR("--team-merge: no segment files were found");
+        return 1;
+    }
+    std::atomic<float> progress{0.0f};
+    std::atomic<bool> cancel{false};
+    const auto output = directory / L"out" / L"merged.mp4";
+    if (!MergeVideoSegments(segments, output, desc, manifest.frameCount, &progress, &cancel, error)) {
+        LOG_ERROR("--team-merge: %s", error.c_str());
+        return 1;
+    }
+    return 0;
+}
+
+void App::UpdateTeam() {
+    CoordinatorRuntime& state = Coordinator();
+    if (state.snapshotThread.joinable() && state.snapshotFinished.load()) state.snapshotThread.join();
+    {
+        // Credentials are handed back from the worker thread and persisted only on the app thread.
+        // TeamWorkerStart fills this slot after a successful join.
+        team::WorkerJoined joined;
+        if (TeamWorkerTakeJoined(joined)) {
+            settings_.team.workerTeamId = joined.teamId;
+            settings_.team.workerId = joined.workerId;
+            settings_.team.workerToken = joined.workerToken;
+            settings_.Save(settingsPath_);
+        }
+    }
+    if (state.thread.joinable() && (state.operationDone.load() || state.backgroundFinished.load())) {
+        state.thread.join();
+        std::lock_guard lock(state.mutex);
+        if (!state.createdTeamId.empty()) {
+            settings_.team.teamId = state.createdTeamId;
+            settings_.team.ownerToken = state.createdOwnerToken;
+            settings_.team.joinCode = state.createdJoinCode;
+            state.createdTeamId.clear();
+            state.createdOwnerToken.clear();
+            state.createdJoinCode.clear();
+            settings_.Save(settingsPath_);
+        }
+        if (!state.rotatedCode.empty()) {
+            settings_.team.joinCode = state.rotatedCode;
+            state.rotatedCode.clear();
+            settings_.Save(settingsPath_);
+        }
+        state.operationDone = false;
+        state.backgroundFinished = false;
+    }
+    if ((teamDialogOpen_ || TeamRenderState().phase != TeamRenderPhase::Idle) &&
+        !settings_.team.teamId.empty() && !settings_.team.ownerToken.empty() && !state.snapshotThread.joinable() &&
+        std::chrono::steady_clock::now() >= state.nextSnapshot) {
+        const std::string server = settings_.team.server;
+        const std::string teamId = settings_.team.teamId;
+        const std::string token = settings_.team.ownerToken;
+        const VideoRenderConfig cfg = ActiveVideoConfig();
+        const bool dxr = cfg.Renderer() != VideoRenderer::Raster;
+        const bool dlss = EffectiveVideoDlss(cfg) != 0;
+        state.snapshotFinished = false;
+        state.nextSnapshot = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        state.snapshotThread = std::thread([server, teamId, token, dxr, dlss] {
+            CoordinatorRuntime& runtime = Coordinator();
+            team::TeamApi api(server, token);
+            team::TeamSnapshot snapshot;
+            std::string error;
+            if (api.GetTeam(teamId, snapshot, error)) {
+                std::vector<TeamWorkerInfo> workers;
+                if (snapshot.workers.is_array()) {
+                    for (const auto& worker : snapshot.workers) {
+                        const auto caps = worker.value("caps", nlohmann::json::object());
+                        TeamWorkerInfo info;
+                        info.name = worker.value("name", std::string());
+                        info.gpu = worker.value("gpu", std::string());
+                        info.online = worker.value("state", std::string()) != "offline";
+                        info.busy = !worker.value("jobId", std::string()).empty();
+                        info.compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                            (!dxr || caps.value("dxr", false)) && (!dlss || caps.value("dlss", false));
+                        workers.push_back(std::move(info));
+                    }
+                }
+                std::lock_guard lock(runtime.mutex);
+                runtime.status.workers = std::move(workers);
+            }
+            runtime.snapshotFinished = true;
+        });
+    }
+    if (state.status.phase == TeamRenderPhase::Baking) {
+        if (TeamBakeStep(0.006)) {
+            SetPhase(TeamRenderPhase::Hashing);
+            const VideoRenderConfig cfg = ActiveVideoConfig();
+            auto toJobPath = [&](const std::filesystem::path& path) {
+                return team::JobPathFor(path, ResolveLibraryPath(), ContentDir());
+            };
+            nlohmann::json scene;
+            std::vector<std::filesystem::path> extra;
+            if (!TeamDescribeScene(toJobPath, scene, extra)) {
+                FinishFailure("장면 정보를 직렬화할 수 없습니다.");
+                return;
+            }
+            if (teamRenderFromLobby_ && selSong_ >= 0) extra.push_back(library_.songs[(size_t)selSong_].audioPath);
+            state.manifest.scene = std::move(scene);
+            const uint32_t w = state.mergeDesc.width;
+            const uint32_t h = state.mergeDesc.height;
+            const int intermediateMbps = std::clamp(2 * cfg.bitrateMbps, 40, 200);
+            state.manifest.video = SerializeTeamVideoConfig(cfg, w, h, intermediateMbps);
+            std::vector<team::FileEntry> files = team::CollectFiles(FileAccessLog::Since(teamFileAccessMark_), extra,
+                ResolveLibraryPath(), ContentDir(), ExecutableDir());
+            // The app's per-user caches (%LOCALAPPDATA%\MMDX12: thumbnails...) are UI data, never scene input: they
+            // would also put a local user path into the job.
+            if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA")) {
+                const std::string cacheDir =
+                    ToLowerAscii(PathToUtf8((std::filesystem::path(local) / L"MMDX12").lexically_normal())) + "\\";
+                std::erase_if(files, [&](const team::FileEntry& f) {
+                    return ToLowerAscii(PathToUtf8(f.abs.lexically_normal())).rfind(cacheDir, 0) == 0;
+                });
+            }
+            std::error_code ec;
+            std::filesystem::create_directories(state.tempDir / L"physics", ec);
+            for (const PhysicsTrack& track : TeamBakeChunks()) {
+                std::string bytes;
+                if (!WritePhysicsTrack(track, bytes)) {
+                    FinishFailure("물리 트랙을 저장할 수 없습니다.");
+                    return;
+                }
+                const auto path = state.tempDir / L"physics" / Utf8ToPath(std::to_string(track.start) + ".bin");
+                if (!WriteText(path, bytes)) {
+                    FinishFailure("물리 트랙을 저장할 수 없습니다.");
+                    return;
+                }
+                state.manifest.physics.push_back({track.start, track.end, {}});
+                files.push_back({path, "physics/" + std::to_string(track.start) + ".bin", {}, (uint64_t)bytes.size()});
+            }
+            const std::string snapshot = settings_.SnapshotForTeam(toJobPath);
+            const auto settingsFile = state.tempDir / L"settings.ini";
+            if (snapshot.empty() || !WriteText(settingsFile, snapshot)) {
+                FinishFailure("팀 렌더 설정을 저장할 수 없습니다.");
+                return;
+            }
+            files.push_back({settingsFile, "settings.ini", {}, (uint64_t)snapshot.size()});
+            state.segmentFiles.clear();
+            state.cancel = false;
+            const std::string serverUrl = settings_.team.server;
+            const std::string ownerTeamId = settings_.team.teamId;
+            const std::string ownerToken = settings_.team.ownerToken;
+            const bool runWorkerHere = settings_.team.renderHere;
+            const bool requiresDlss = EffectiveVideoDlss(cfg) != 0;
+            const bool requiresDxr = cfg.Renderer() != VideoRenderer::Raster;
+            const std::filesystem::path exportDir = options_.teamExportJob;
+            state.bytesDone = 0;
+            uint64_t totalBytes = 0;
+            for (const auto& file : files) totalBytes += file.size;
+            state.bytesTotal = totalBytes;
+            state.backgroundFinished = false;
+            state.thread = std::thread([this, files = std::move(files), cfg, serverUrl, ownerTeamId, ownerToken,
+                                        runWorkerHere, requiresDlss, requiresDxr, exportDir]() mutable {
+                CoordinatorRuntime& runtime = Coordinator();
+                struct CompletionFlag {
+                    std::atomic<bool>& finished;
+                    ~CompletionFlag() { finished = true; }
+                } completion{runtime.backgroundFinished};
+                team::TeamHashCache hashes;
+                std::string error;
+                if (!team::HashFiles(files, hashes, &runtime.bytesDone, &runtime.cancel, error)) {
+                    FinishFailure(error);
+                    return;
+                }
+                SetPhase(TeamRenderPhase::Uploading);
+                runtime.manifest.files.clear();
+                for (const auto& file : files) {
+                    if (file.jobPath.rfind("physics/", 0) == 0) continue;
+                    if (file.jobPath == "settings.ini") continue;
+                    runtime.manifest.files.push_back({file.jobPath, file.sha, file.size});
+                }
+                for (const auto& file : files) {
+                    if (file.jobPath == "settings.ini") {
+                        runtime.manifest.settings = file.sha;
+                    } else if (file.jobPath.rfind("physics/", 0) == 0) {
+                        const std::string name = std::filesystem::path(file.jobPath).stem().string();
+                        const int chunkStart = std::atoi(name.c_str());
+                        for (auto& physics : runtime.manifest.physics) {
+                            if (physics.start == chunkStart) physics.sha = file.sha;
+                        }
+                    }
+                }
+                if (!exportDir.empty()) {
+                    std::error_code ec;
+                    const auto root = exportDir / L"root";
+                    const auto settingsPath = exportDir / L"settings.ini";
+                    std::filesystem::create_directories(root, ec);
+                    for (const auto& file : files) {
+                        std::filesystem::path dest;
+                        if (file.jobPath == "settings.ini") {
+                            dest = settingsPath;
+                        } else if (file.jobPath.rfind("physics/", 0) == 0) {
+                            const auto physics = std::find_if(runtime.manifest.physics.begin(), runtime.manifest.physics.end(),
+                                [&](const auto& chunk) {
+                                    return file.jobPath == "physics/" + std::to_string(chunk.start) + ".bin";
+                                });
+                            if (physics == runtime.manifest.physics.end()) continue;
+                            dest = root / L"physics" / Utf8ToPath(physics->sha + ".bin");
+                        } else {
+                            dest = root / Utf8ToPath(file.jobPath);
+                        }
+                        std::filesystem::create_directories(dest.parent_path(), ec);
+                        std::filesystem::copy_file(file.abs, dest, std::filesystem::copy_options::overwrite_existing, ec);
+                        if (ec) break;
+                    }
+                    const auto manifestPath = exportDir / L"manifest.json";
+                    if (ec || !WriteText(manifestPath, team::ToJson(runtime.manifest))) {
+                        FinishFailure("작업 내보내기 파일을 쓸 수 없습니다.");
+                        return;
+                    }
+                    const auto segmentDir = exportDir / L"segments";
+                    const auto outputDir = exportDir / L"out";
+                    std::filesystem::create_directories(segmentDir, ec);
+                    std::filesystem::create_directories(outputDir, ec);
+                    const auto makeJson = [&](int start, int end, int preroll, const std::string& name) {
+                        const auto output = outputDir / Utf8ToPath(name);
+                        return nlohmann::json{{"manifest", PathToUtf8(manifestPath)}, {"root", PathToUtf8(root)},
+                            {"settings", PathToUtf8(settingsPath)}, {"start", start}, {"end", end},
+                            {"preroll", preroll}, {"output", PathToUtf8(output)},
+                            {"resultFile", PathToUtf8(output) + ".json"}};
+                    };
+                    const auto plans = team::PlanSegments(runtime.manifest.frameCount, 2, runtime.manifest.fps,
+                                                          RendererName(cfg));
+                    for (const auto& plan : plans) {
+                        const std::string name = "seg_" + std::to_string(plan.index) + ".mp4";
+                        WriteText(segmentDir / Utf8ToPath(std::to_string(plan.index) + ".json"),
+                                  makeJson(plan.start, plan.end, plan.preroll, name).dump(2));
+                    }
+                    WriteText(segmentDir / L"all.json",
+                              makeJson(0, runtime.manifest.frameCount, 0, "seg_all.mp4").dump(2));
+                    {
+                        std::lock_guard lock(runtime.mutex);
+                        runtime.status.phase = TeamRenderPhase::Done;
+                        runtime.status.progress = 1.0f;
+                    }
+                    teamExitCode_ = 0;
+                    return;
+                }
+                const std::string teamId = ownerTeamId;
+                team::TeamApi api(serverUrl, ownerToken);
+                api.SetTeamId(teamId);
+                if (!team::UploadMissing(api, teamId, files, &runtime.bytesDone, &runtime.bytesTotal,
+                                         &runtime.cancel, error)) {
+                    if (!runtime.cancel.load()) FinishFailure(error);
+                    return;
+                }
+                const std::string manifestText = team::ToJson(runtime.manifest);
+                const auto manifestPath = runtime.tempDir / L"manifest.json";
+                if (!WriteText(manifestPath, manifestText)) {
+                    FinishFailure("팀 매니페스트를 저장할 수 없습니다.");
+                    return;
+                }
+                const std::string manifestSha = net::Sha256OfFile(manifestPath, nullptr);
+                if (!api.PutBlob(teamId, manifestSha, manifestPath, &runtime.bytesDone, &runtime.cancel, error)) {
+                    FinishFailure(error);
+                    return;
+                }
+                team::TeamSnapshot teamSnapshot;
+                if (!api.GetTeam(teamId, teamSnapshot, error)) {
+                    FinishFailure(error);
+                    return;
+                }
+                int workers = 1;
+                if (teamSnapshot.workers.is_array()) {
+                    workers = 0;
+                    for (const auto& worker : teamSnapshot.workers) {
+                        const auto caps = worker.value("caps", nlohmann::json::object());
+                        const bool online = worker.value("state", std::string()) != "offline";
+                        const bool compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                            (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
+                        if (online && compatible) ++workers;
+                    }
+                    workers = std::max(1, workers);
+                }
+                const auto plans = team::PlanSegments(runtime.manifest.frameCount, workers, runtime.manifest.fps,
+                                                      RendererName(cfg));
+                std::vector<team::Segment> segments;
+                for (const auto& plan : plans) segments.push_back({plan.index, plan.start, plan.end, plan.preroll});
+                team::Caps required;
+                required.dxr = requiresDxr;
+                required.dlss = requiresDlss;
+                if (!api.CreateJob(teamId, manifestSha, MMDX12_VERSION, required, segments, runtime.jobId, error)) {
+                    FinishFailure(error);
+                    return;
+                }
+                {
+                    std::lock_guard lock(runtime.mutex);
+                    runtime.status.segments.clear();
+                    for (const auto& plan : plans) {
+                        runtime.status.segments.push_back({plan.index, plan.start, plan.end, "pending", {}, 0.0f});
+                    }
+                    runtime.segmentFiles.assign(plans.size(), {});
+                    runtime.startWorker = runWorkerHere;
+                }
+                SetPhase(TeamRenderPhase::Rendering);
+                team::TeamBlobCache blobCache;
+                while (!runtime.cancel.load()) {
+                    team::JobSnapshot job;
+                    if (!api.GetJob(teamId, runtime.jobId, job, error)) {
+                        FinishFailure(error);
+                        return;
+                    }
+                    team::TeamSnapshot liveTeam;
+                    if (!api.GetTeam(teamId, liveTeam, error)) {
+                        FinishFailure(error);
+                        return;
+                    }
+                    bool allDone = true;
+                    std::unordered_map<std::string, std::string> workerNames;
+                    std::vector<TeamWorkerInfo> workerStates;
+                    if (liveTeam.workers.is_array()) {
+                        for (const auto& worker : liveTeam.workers) {
+                            const std::string id = worker.value("workerId", std::string());
+                            workerNames[id] = worker.value("name", std::string());
+                            TeamWorkerInfo info;
+                            info.name = worker.value("name", std::string());
+                            info.gpu = worker.value("gpu", std::string());
+                            info.online = worker.value("state", std::string()) != "offline";
+                            info.busy = !worker.value("jobId", std::string()).empty();
+                            const auto caps = worker.value("caps", nlohmann::json::object());
+                            info.compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                                (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
+                            workerStates.push_back(std::move(info));
+                        }
+                    }
+                    for (const auto& segment : job.segments) {
+                        const int index = segment.value("index", -1);
+                        if (index < 0 || (size_t)index >= runtime.segmentFiles.size()) continue;
+                        const std::string phase = segment.value("state", std::string("pending"));
+                        const std::string workerId = segment.value("workerId", std::string());
+                        {
+                            std::lock_guard lock(runtime.mutex);
+                            runtime.status.workers = workerStates;
+                            TeamSegmentStatus& status = runtime.status.segments[(size_t)index];
+                            status.state = phase;
+                            status.workerName = workerNames[workerId];
+                            status.progress = segment.value("progress", 0.0f);
+                            int complete = 0;
+                            for (const auto& current : runtime.status.segments)
+                                if (current.state == "done") ++complete;
+                            runtime.status.progress = runtime.status.segments.empty() ? 0.0f
+                                : (float)complete / (float)runtime.status.segments.size();
+                        }
+                        if (phase == "failed") {
+                            FinishFailure(segment.value("error", std::string("segment failed")));
+                            return;
+                        }
+                        if (phase != "done") {
+                            allDone = false;
+                            continue;
+                        }
+                        if (!runtime.segmentFiles[(size_t)index].empty()) continue;
+                        const auto result = segment.value("result", nlohmann::json::object());
+                        const std::string sha = result.value("sha", std::string());
+                        const uint64_t size = result.value("size", uint64_t{0});
+                        const auto resultPath = runtime.tempDir / L"segments" / Utf8ToPath(std::to_string(index) + ".mp4");
+                        if (!blobCache.Fetch(api, sha, size, &runtime.bytesDone, &runtime.cancel, error)) {
+                            FinishFailure(error);
+                            return;
+                        }
+                        std::error_code ec;
+                        std::filesystem::create_directories(resultPath.parent_path(), ec);
+                        std::filesystem::create_hard_link(blobCache.PathOf(sha), resultPath, ec);
+                        if (ec) {
+                            ec.clear();
+                            std::filesystem::copy_file(blobCache.PathOf(sha), resultPath,
+                                std::filesystem::copy_options::overwrite_existing, ec);
+                        }
+                        if (ec) {
+                            FinishFailure("could not materialize segment result");
+                            return;
+                        }
+                        runtime.segmentFiles[(size_t)index] = resultPath;
+                    }
+                    if (job.state == "failed") {
+                        FinishFailure("팀 작업이 실패했습니다.");
+                        return;
+                    }
+                    if (allDone || job.state == "done") break;
+                    std::this_thread::sleep_for(std::chrono::seconds(2));
+                }
+                if (runtime.cancel.load()) {
+                    api.CancelJob(teamId, runtime.jobId, error);
+                    api.DeleteJob(teamId, runtime.jobId, error);
+                    std::error_code ec;
+                    std::filesystem::remove(runtime.output, ec);
+                    std::filesystem::remove_all(runtime.tempDir, ec);
+                    std::lock_guard lock(runtime.mutex);
+                    runtime.status.phase = TeamRenderPhase::Cancelled;
+                    return;
+                }
+                SetPhase(TeamRenderPhase::Merging);
+                if (!MergeVideoSegments(runtime.segmentFiles, runtime.output, runtime.mergeDesc,
+                                        runtime.expectedFrames, &runtime.mergeProgress, &runtime.cancel, error)) {
+                    std::error_code ec;
+                    std::filesystem::remove(runtime.output, ec);
+                    std::filesystem::remove_all(runtime.tempDir, ec);
+                    if (runtime.cancel.load()) {
+                        std::lock_guard lock(runtime.mutex);
+                        runtime.status.phase = TeamRenderPhase::Cancelled;
+                        return;
+                    }
+                    FinishFailure(error);
+                    return;
+                }
+                api.DeleteJob(teamId, runtime.jobId, error);
+                std::error_code ec;
+                std::filesystem::remove_all(runtime.tempDir, ec);
+                {
+                    std::lock_guard lock(runtime.mutex);
+                    runtime.status.phase = TeamRenderPhase::Done;
+                    runtime.status.progress = 1.0f;
+                    runtime.status.output = runtime.output;
+                }
+            });
+        }
+    }
+    if (state.startWorker.exchange(false)) {
+        TeamWorkerStart(settings_.team.joinCode);
+    }
+    {
+        std::lock_guard lock(state.mutex);
+        state.status.bytesDone = state.bytesDone.load();
+        state.status.bytesTotal = state.bytesTotal.load();
+        state.status.elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.started).count();
+        if (state.status.phase == TeamRenderPhase::Baking) state.status.progress = TeamBakeProgress();
+        if ((state.status.phase == TeamRenderPhase::Hashing || state.status.phase == TeamRenderPhase::Uploading) &&
+            state.bytesTotal.load() > 0) {
+            state.status.progress = std::clamp((float)((double)state.bytesDone.load() / (double)state.bytesTotal.load()),
+                                               0.0f, 1.0f);
+        }
+        if (state.status.phase == TeamRenderPhase::Merging) state.status.progress = state.mergeProgress.load();
+        if (state.status.phase == TeamRenderPhase::Rendering && !state.thread.joinable()) {
+            // The background uploader owns the polling transition and starts a new task when all segments are done.
+        }
+        if (state.cancel.load() && (state.status.phase == TeamRenderPhase::Baking || !state.thread.joinable() ||
+            state.backgroundFinished.load()) && state.status.phase != TeamRenderPhase::Done &&
+            state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) {
+            state.status.phase = TeamRenderPhase::Cancelled;
+        }
+    }
+    if (state.cancel.load() && state.backgroundFinished.load()) {
+        std::error_code ec;
+        std::filesystem::remove(state.output, ec);
+        std::filesystem::remove_all(state.tempDir, ec);
+    }
+    if (!options_.teamExportJob.empty() && state.status.phase == TeamRenderPhase::Failed) {
+        teamExitCode_ = 1;
+        running_ = false;
+    }
+    if (!options_.teamExportJob.empty() && state.status.phase == TeamRenderPhase::Done) {
+        teamExitCode_ = 0;
+        running_ = false;
+    }
+}
+
+void App::TeamCoordinatorStop() {
+    CoordinatorRuntime& state = Coordinator();
+    if (state.status.phase != TeamRenderPhase::Idle && state.status.phase != TeamRenderPhase::Done &&
+        state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) {
+        state.cancel = true;
+        TeamBakeCancel();
+    }
+    if (state.thread.joinable()) state.thread.join();
+    if (state.snapshotThread.joinable()) state.snapshotThread.join();
+    if (state.cancel.load()) {
+        std::error_code ec;
+        std::filesystem::remove(state.output, ec);
+        std::filesystem::remove_all(state.tempDir, ec);
+    }
+}
+
+} // namespace mmdx

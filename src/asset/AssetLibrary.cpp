@@ -16,6 +16,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -440,7 +441,16 @@ nlohmann::json ReadJsonFile(const std::filesystem::path& file) {
 
 } // namespace
 
+namespace {
+std::atomic<bool> gLibraryCachesWritable{true};
+}
+
+void SetLibraryCachesWritable(bool writable) {
+    gLibraryCachesWritable = writable;
+}
+
 bool SaveLibraryScanResult(const LibraryScanResult& result) {
+    if (!gLibraryCachesWritable) return false;
     const std::filesystem::path cacheDir = ExecutableDir() / L"cache";
     const std::filesystem::path resultFile = cacheDir / L"library_result.json";
     nlohmann::json j;
@@ -1253,7 +1263,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
         nlohmann::json rootJ;
         rootJ["version"] = kProbeCacheVersion;
         rootJ["files"] = std::move(newFiles);
-        WriteJsonAtomically(probeCacheFile, rootJ);
+        if (gLibraryCachesWritable) WriteJsonAtomically(probeCacheFile, rootJ);
     }
 
     {
@@ -2273,7 +2283,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
             nlohmann::json fxRoot;
             fxRoot["version"] = kFxCacheVersion;
             fxRoot["files"] = std::move(fxFilesJson);
-            WriteJsonAtomically(fxCacheFile, fxRoot);
+            if (gLibraryCachesWritable) WriteJsonAtomically(fxCacheFile, fxRoot);
         }
     }
 

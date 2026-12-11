@@ -1379,6 +1379,14 @@ WorldPass::Impl::InstanceState& WorldPass::Impl::GetOrCreateInstanceState(Dx12Co
     return instances[key];
 }
 
+namespace {
+double gWorldResimOrigin = -1.0;
+}
+
+void SetWorldResimOrigin(double seconds) {
+    gWorldResimOrigin = seconds;
+}
+
 void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& inst, const ShaderPack& pack,
                                        PackPipelines& pipes, InstanceState& state) {
     if (!pack.world) return;
@@ -1561,11 +1569,12 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
         // at k * stepDt (k from timeline 0), from the grid point at or before inst.time - rewind to the first grid
         // point at or after inst.time (no partial steps).
         const double stepD = (double)stepDt;
-        const double tStart = std::max(0.0, inst.time - (double)rewindSec);
+        const double from = gWorldResimOrigin >= 0.0 ? std::min(gWorldResimOrigin, inst.time) : inst.time;
+        const double tStart = std::max(0.0, from - (double)rewindSec);
         uint64_t kStart = (uint64_t)std::floor(tStart / stepD + 1e-9);
         const uint64_t kEnd = (uint64_t)std::ceil(inst.time / stepD - 1e-9);
         uint32_t steps = kEnd > kStart ? (uint32_t)(kEnd - kStart) : 0u;
-        if (!pc.offscreen && steps > 4000) {   // keep the part of the window closest to the drawn time
+        if (!pc.offscreen && gWorldResimOrigin < 0.0 && steps > 4000) {   // keep the part of the window closest to the drawn time
             steps = 4000;
             kStart = kEnd - steps;
         }

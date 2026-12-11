@@ -2680,3 +2680,22 @@ word to deploy. Workers: opencode deepseek 4.1 1017 #low; Claude designed, revie
   releases snapshot (also pushed the pending project_sekai_toon 1.1.1 commit, already live in the gallery since
   11-22), sign-feed run succeeded, deployed; `/latest.json` -> 3.5.0 with manifest.
 - NOT verified: an in-app delta update from 3.4.0 to 3.5.0 on a real install.
+
+## 2026-12-12 Team Render 1차: render half review, orchestration, screens, segment determinism check
+- Render half (Gemini) reviewed and committed: formation cast order kept exactly (SceneLoader takes the first center),
+  library kind overrides carried in the scene JSON, physics self-test compares a live run with its own replay (PASS,
+  0 / 11880 skin matrices differ). Bullet is not bit-reproducible across two resets, which is why workers never simulate.
+- Orchestration (Codex gpt-6-luna, then fixed by Claude): `TeamCoordinator.cpp` (bake -> collect/hash -> upload ->
+  job -> poll -> merge; `--team-export-job`, `--team-merge`), `TeamWorker.cpp` (join, claim, fetch, materialize, child,
+  heartbeat, upload), ini `team*` keys, settings snapshot with `@job/` paths. Fixes: compile errors (undeclared client,
+  `requires` keyword, duplicate locals, MSVC else-if nesting limit, extern linkage), studio render only from the studio
+  screen, studio access mark at project load start, unlocked status writes, worker caps from the GPU (not the dialog),
+  workers polled only while the dialog is open or a render runs, %LOCALAPPDATA%\MMDX12 thumbnails excluded.
+- Screens (`UiTeam.cpp`): data notice (once per notice version), coordinator dialog (`##vidteam` in the video dialog),
+  join dialog (`##teamjoin` in the lobby top bar). Captured at 1028x749.
+- Determinism check (raster 4K, 12 s, snow world pack): segment 0 bit-identical; segment 1 was 41 dB because world-pack
+  particles re-simulated from the segment's own start -> `SetWorldResimOrigin(job start)` in the child -> 48-74 dB,
+  a few flakes still differ (known gap). The child also overwrote the app's library caches with the job folder's scan
+  -> `SetLibraryCachesWritable(false)` in the child (caches rebuilt by a rescan).
+- Not done: live multi-PC run through the server, coordinator dialog capture, UI scale 1.5 capture, exact world particle
+  match, physics track size, App.cpp `luts/` -> ContentDir, PR.

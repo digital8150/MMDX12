@@ -275,6 +275,8 @@ struct AppOptions {
     bool componentDownload = false;  // --download-component: fetch --component now, then exit (headless E2E)
     int mcp = -1;                     // --mcp (1), --no-mcp (0), auto (-1)
     std::filesystem::path teamSegment;      // --team-segment <segment.json>: Team Render worker child mode
+    std::filesystem::path teamExportJob;    // --team-export-job <dir>
+    std::filesystem::path teamMerge;        // --team-merge <dir>
     bool teamPhysicsSelftest = false;       // --team-physics-selftest: hidden physics record/replay verification
     std::filesystem::path teamMergeSelftest; // --team-merge-selftest <json>: hidden merge verification
 };
@@ -323,6 +325,33 @@ public:
                                                    int intermediateMbps);
     static bool DeserializeTeamVideoConfig(const nlohmann::json& j, VideoRenderConfig& cfg, uint32_t& width,
                                            uint32_t& height, int& intermediateMbps, std::string& error);
+    bool TeamNoticeAccepted() const;
+    void TeamAcceptNotice();
+    void TeamEnsureTeam();
+    void TeamRotateCode();
+    const TeamConfig& TeamSettings() const;
+    void TeamSetRenderHere(bool on);
+    void TeamStartRender(double startSeconds, double endSeconds);
+    void TeamCancelRender();
+    void TeamDismissRender();
+    const TeamRenderStatus& TeamRenderState() const;
+    void UpdateTeam();
+    void TeamCoordinatorSceneLoaded(bool ok, const std::string& error);
+    void TeamCoordinatorStop();
+    void TeamWorkerStart(const std::string& joinCode);
+    void TeamWorkerStop();
+    void TeamWorkerJoin();
+    const TeamWorkerStatus& TeamWorkerState() const;
+    // Team Render screens (UiTeam.cpp)
+    void OpenTeamDialog(double startSeconds, double endSeconds);
+    void DrawTeamDialogs();
+    void DrawTeamDialog();
+    void DrawTeamJoinDialog();
+    void DrawTeamJoinButton(ImVec2 pos);
+    bool teamDialogOpen_ = false;
+    bool teamJoinDialogOpen_ = false;
+    double teamRange_[2] = {0.0, 0.0};
+    char teamCodeBuf_[24] = {};
 
 private:
     enum class Screen { Scanning, Select, Loading, Play, BenchLobby, BenchRun, BenchResult, Offline, BenchRender, Studio, Shaders, Mme, Gallery };
@@ -1817,6 +1846,7 @@ private:
     LibraryOverrides TeamLibraryOverrides() const;
     void TeamRunPhysicsSelftest();
     int TeamRunMergeSelftest();
+    int TeamRunMergeCli();
 
     struct TeamBakeState {
         bool active = false;
@@ -1830,6 +1860,10 @@ private:
         float prevMmdFrame = -1.0f;
         std::vector<PhysicsTrack> chunks;
     } teamBake_;
+    uint64_t studioFileAccessMark_ = 0;
+    uint64_t teamFileAccessMark_ = 0;
+    bool teamLoadingScene_ = false;
+    bool teamRenderFromLobby_ = false;
 
     struct TeamSegmentState {
         bool active = false;

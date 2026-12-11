@@ -699,6 +699,11 @@ private:
     ComPtr<ID3D12RootSignature> rootSig_;
 };
 
+// Team Render: the time every world-pack re-simulation of particles / transient fields starts its rewind window from
+// (seconds, < 0 = the drawn time, the default). A segment child sets it to the job's first frame, so a segment that
+// starts mid-job carries the same particle history as one render of the whole job (docs/dev/team-render.md).
+void SetWorldResimOrigin(double seconds);
+
 class WorldPass final : public IRenderPass {
 public:
     WorldPass();

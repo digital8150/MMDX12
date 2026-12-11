@@ -4,6 +4,7 @@
 //   - Worker child process mode --team-segment <segment.json>
 //   - Hidden verification switches (--team-physics-selftest, --team-merge-selftest)
 #include "app/App.h"
+#include "render/Passes.h"
 #include "app/VideoMerge.h"
 
 #include "anim/PhysicsTrack.h"
@@ -696,6 +697,9 @@ bool App::TeamSegmentInitEarly() {
     // Isolate the child process: content root, library root, read-only settings snapshot, no MCP pipe.
     FileAccessLog::Clear();
     SetContentDirOverride(teamSeg_.rootDir / L"content");
+    AppSettings::SetJobRoot(teamSeg_.rootDir);
+    SetWorldResimOrigin(teamSeg_.jobStartSeconds);
+    SetLibraryCachesWritable(false);   // the job folder's scan must not replace the user's library caches   // world-pack particles: the history a whole-job render has
     options_.libraryOverride = teamSeg_.rootDir / L"library";
     options_.mcp = 0;
 
@@ -960,6 +964,10 @@ void App::TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error
     const std::string normAssets = NormalizeForPrefix(ExecutableDir() / L"assets");
     const std::string normCache = NormalizeForPrefix(ExecutableDir() / L"cache");
 
+    // %LOCALAPPDATA%\MMDX12: per-user UI caches (thumbnails), never scene input.
+    std::string normUserCache;
+    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"))
+        normUserCache = NormalizeForPrefix(std::filesystem::path(local) / L"MMDX12");
     std::vector<std::string> missingFiles;
     for (const std::filesystem::path& p : FileAccessLog::Since(0)) {
         std::error_code ec;
@@ -970,7 +978,10 @@ void App::TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error
                            (!normResolvedShaders.empty() && IsUnderDir(np, normResolvedShaders)) ||
                            IsUnderDir(np, normAssets) || IsUnderDir(np, normCache) ||
                            (IsUnderDir(np, normExe) && ToLowerAscii(PathToUtf8(p.extension())) == ".dll");
-        if (!exists || (!inRoot && !inApp)) {
+        // A path the scene probed that exists nowhere (optional pack files) is no input. A file read from outside the
+        // job root and the app's own folders is: the coordinator did not send it, so this PC rendered something else.
+        const bool userCache = !normUserCache.empty() && IsUnderDir(np, normUserCache);
+        if (exists && !inRoot && !inApp && !userCache) {
             missingFiles.push_back(PathToUtf8(p));
         }
     }

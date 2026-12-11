@@ -117,7 +117,10 @@ void App::DrawVideoRenderDialog() {
     const float pad = Dp(28.0f);
     const float x0 = a.x + pad, x1 = b.x - pad;
     Text(dl, Font::Bold, size::Heading, ImVec2(x0, a.y + Dp(22.0f)), p.ink, Tr("고품질 영상 렌더링"));
-    TextEllipsis(dl, Font::Regular, size::Small, ImVec2(x0, a.y + Dp(54.0f)), x1, p.ink2, subtitle.c_str());
+    TextEllipsis(dl, Font::Regular, size::Small, ImVec2(x0, a.y + Dp(54.0f)), x1 - Dp(124.0f), p.ink2, subtitle.c_str());
+    // Team Render: the same render split across PCs (its own dialog; the settings above apply to it)
+    ImGui::SetCursorScreenPos(ImVec2(x1 - Dp(116.0f), a.y + Dp(22.0f)));
+    const bool team = Button("##vidteam", Tr("팀 렌더"), icon::UsersThree, ButtonKind::Ghost, ImVec2(116, 34));
 
     // Settings area (scrolls when the window is short)
     const float top = a.y + Dp(80.0f), bottomBlock = Dp(160.0f);
@@ -589,6 +592,13 @@ void App::DrawVideoRenderDialog() {
     if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         videoDialogOpen_ = false;
         settings_.Save(settingsPath_);
+        return;
+    }
+    if (team && rangeValid) {
+        settings_.video.Clamp();
+        settings_.Save(settingsPath_);
+        videoDialogOpen_ = false;
+        OpenTeamDialog(renderStartSec, renderEndSec);
         return;
     }
     if (start) {
