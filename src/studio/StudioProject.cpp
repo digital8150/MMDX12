@@ -1,6 +1,7 @@
 // Studio project file (.mmdxproj) I/O: atomic file writes and UTF-8 JSON, independent of the App
 // and the renderer (see StudioProject.h for the format and the contracts of each function).
 #include "studio/StudioProject.h"
+#include "core/FileAccessLog.h"
 #include "core/TextUtil.h"
 #include "asset/SceneLightJson.h"
 #include <json.hpp>
@@ -502,6 +503,7 @@ bool SaveProject(const std::filesystem::path& file, const ProjectData& data, std
         // ---- remember which VMDs the previous version referenced, for the cleanup below ----
         std::vector<std::filesystem::path> oldFiles;
         if (std::filesystem::exists(file, ec)) {
+            FileAccessLog::Record(file);
             std::ifstream in(file, std::ios::binary);
             if (in) {
                 std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -847,6 +849,7 @@ bool SaveProject(const std::filesystem::path& file, const ProjectData& data, std
 
 bool LoadProject(const std::filesystem::path& file, ProjectData& out, std::string* error,
                  std::vector<std::string>* warnings) {
+    FileAccessLog::Record(file);
     out = ProjectData{};
     try {
         std::string text;

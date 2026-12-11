@@ -5,8 +5,25 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace mmdx::net {
+
+struct HttpRequest {
+    std::string method = "GET";
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    std::filesystem::path bodyFile;
+    std::filesystem::path responseFile;
+    uint64_t maxResponseBytes = 16u << 20;
+    int timeoutMs = 60000;
+};
+struct HttpResponse { int status = 0; std::string body; std::string error; };
+// `bytesDone` counts the uploaded bytes for a bodyFile request, the received body bytes otherwise.
+bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>* bytesDone = nullptr,
+              std::atomic<bool>* cancel = nullptr);
 
 // WINHTTP_OPTION_DECOMPRESSION for the request. None: as before (no gzip); AcceptGzip: transparently
 // decompresses a server response that is gzip-encoded (Content-Encoding: gzip). The delta updater

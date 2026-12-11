@@ -2,6 +2,7 @@
 // A tolerant scatter parser: .emd -> .fx -> #include chain, a shallow preprocessor (#define / #include / simple
 // #if over integer expressions) and a reader of the const float / float3 slot values. No rendering, no semantics.
 #include "asset/RayMaterial.h"
+#include "core/FileAccessLog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -688,6 +689,7 @@ bool IsRayMmdMainEffect(const std::filesystem::path& p) {
         }
         if (lowerWide(fx.extension().wstring()) != L".fx") return false;
     }
+    FileAccessLog::Record(fx);
     std::ifstream in(fx, std::ios::binary);
     if (!in) return false;
     std::string text(64 * 1024, '\0');

@@ -1,6 +1,7 @@
 #include "render/RenderPass.h"
 #include "core/Log.h"
 #include "core/TextUtil.h"
+#include "core/FileAccessLog.h"
 #include <d3dcompiler.h>
 #include <dxcapi.h>
 #include <algorithm>
@@ -160,6 +161,13 @@ uint64_t SourceHash(const std::filesystem::path& dir) {
         if (e.is_regular_file(ec) && (ext == L".hlsl" || ext == L".hlsli")) files.push_back(e.path());
     }
     std::sort(files.begin(), files.end());
+    // Cache hits skip byte reads, but user pack sources still belong in the job manifest. The app's
+    // executable shaders are runtime implementation files, not scene content.
+    const auto builtin = (ExecutableDir() / L"shaders").lexically_normal();
+    const auto underBuiltin = dir.lexically_normal().lexically_relative(builtin);
+    bool runtimeShader = !underBuiltin.empty() && !underBuiltin.is_absolute();
+    for (const auto& c : underBuiltin) if (c == L"..") runtimeShader = false;
+    if (!runtimeShader) for (const auto& f : files) FileAccessLog::Record(f);
     for (const auto& f : files) {
         const std::wstring name = f.filename().wstring();
         const uint64_t size = std::filesystem::file_size(f, ec);

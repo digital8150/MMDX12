@@ -2,6 +2,7 @@
 // localized-text / enum / glob helpers, semantic validation and binding-target resolution. See StageManifest.h and
 // docs/stage_format.md.
 #include "asset/StageManifest.h"
+#include "core/FileAccessLog.h"
 
 #include "core/I18n.h"
 #include "core/TextUtil.h"
@@ -1376,6 +1377,7 @@ bool ParseStageManifest(const std::string& json, const std::filesystem::path& di
 }
 
 bool LoadStageManifest(const std::filesystem::path& stageJson, StageManifest& out, std::string& error) {
+    FileAccessLog::Record(stageJson);
     std::ifstream in(stageJson, std::ios::binary);
     if (!in) {
         error = "cannot open " + PathToUtf8(stageJson);

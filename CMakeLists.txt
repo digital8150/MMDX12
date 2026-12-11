@@ -113,7 +113,7 @@ target_link_libraries(mmdx_render PUBLIC
 target_link_options(mmdx_render INTERFACE /DELAYLOAD:libxess.dll)
 
 # app: window, screens, audio, benchmark, leaderboard
-file(GLOB APP_SRC CONFIGURE_DEPENDS src/app/*.cpp src/audio/*.cpp src/studio/*.cpp)
+file(GLOB APP_SRC CONFIGURE_DEPENDS src/app/*.cpp src/audio/*.cpp src/studio/*.cpp src/team/*.cpp)
 # studio/SceneLight.* is pure data + math and lives in mmdx_core (the asset layer's StageManifest uses it): never
 # compile it twice.
 list(REMOVE_ITEM APP_SRC ${CMAKE_SOURCE_DIR}/src/studio/SceneLight.cpp)
@@ -348,6 +348,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tools/bake_test.cpp)
   target_include_directories(bake_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
   target_link_libraries(bake_test PRIVATE mmdx_core mmdx_anim)
 endif()
+add_executable(team_test tools/team_test.cpp)
+target_include_directories(team_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${EXT}/json)
+target_link_libraries(team_test PRIVATE mmdx_app)
 if(EXISTS ${CMAKE_SOURCE_DIR}/tools/mmdx12_mcp.cpp)
   add_executable(mmdx12_mcp tools/mmdx12_mcp.cpp)
   target_include_directories(mmdx12_mcp PRIVATE ${CMAKE_SOURCE_DIR}/src)

@@ -9,6 +9,7 @@
 
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "core/ContentRoot.h"
 #include "core/NetUtil.h"
 #include "core/TextUtil.h"
 
@@ -308,7 +309,7 @@ struct StageStore::PreviewJob {
 
 // ---- paths ----------------------------------------------------------------------------------------------------------
 
-fs::path StageStore::StagesRoot() { return ExecutableDir() / L"stages"; }
+fs::path StageStore::StagesRoot() { return ContentDir() / L"stages"; }
 fs::path StageStore::DownloadDir() { return ExecutableDir() / L"cache" / L"stage_downloads"; }
 fs::path StageStore::PreviewDir() { return ExecutableDir() / L"cache" / L"stage_previews"; }
 

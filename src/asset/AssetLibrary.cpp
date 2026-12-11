@@ -8,6 +8,7 @@
 #include "asset/VmdMotion.h"
 #include "core/AudioProbe.h"
 #include "core/Log.h"
+#include "core/ContentRoot.h"
 #include "core/StorageInfo.h"
 #include "core/TextUtil.h"
 
@@ -2283,7 +2284,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
     std::sort(result.characters.begin(), result.characters.end(), byLowerName);
     // Installed MMDX stages (`<exe>/stages`, prefix "stages:") join the stage list: their ids never collide.
     {
-        const std::vector<StageAsset> installed = ScanInstalledStages(ExecutableDir() / L"stages");
+        const std::vector<StageAsset> installed = ScanInstalledStages(ContentDir() / L"stages");
         result.stages.insert(result.stages.end(), installed.begin(), installed.end());
     }
     std::sort(result.stages.begin(), result.stages.end(), byLowerName);

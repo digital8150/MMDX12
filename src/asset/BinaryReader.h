@@ -4,6 +4,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "core/FileAccessLog.h"
 
 namespace mmdx {
 
@@ -72,6 +73,7 @@ private:
 // Reads the whole file into `out`. Returns false and fills *error on failure.
 inline bool ReadWholeFile(const std::filesystem::path& p, std::vector<uint8_t>& out,
                           std::string* error) {
+    FileAccessLog::Record(p);
     std::ifstream f(p, std::ios::binary | std::ios::ate);
     if (!f) {
         if (error) *error = "cannot open file";

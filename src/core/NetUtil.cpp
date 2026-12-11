@@ -163,6 +163,165 @@ std::string Sha256OfBytes(std::string_view bytes) {
 }
 
 
+// General streaming request used by Team Render.
+bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>* bytesDone, std::atomic<bool>* cancel) {
+    resp = {};
+    if (req.url.empty()) {
+        resp.error = "empty URL";
+        return false;
+    }
+    auto stopped = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    uc.dwSchemeLength = uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = (DWORD)-1;
+    const std::wstring url = Utf8ToWide(req.url);
+    if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &uc)) {
+        resp.error = "network error (WinHTTP " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+    const std::wstring path =
+        std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) + std::wstring(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    const bool secure = _wcsicmp(std::wstring(uc.lpszScheme, uc.dwSchemeLength).c_str(), L"https") == 0;
+    struct H {
+        HINTERNET h = nullptr;
+        ~H() {
+            if (h)
+                WinHttpCloseHandle(h);
+        }
+    };
+    H session{
+        WinHttpOpen(L"MMDX12", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    if (!session.h) {
+        resp.error = "network error";
+        return false;
+    }
+    const int timeout = std::max(1, req.timeoutMs);
+    WinHttpSetTimeouts(session.h, timeout, timeout, timeout, timeout);
+    H connection{WinHttpConnect(session.h, host.c_str(), uc.nPort, 0)};
+    if (!connection.h) {
+        resp.error = "network error";
+        return false;
+    }
+    H request{WinHttpOpenRequest(connection.h, Utf8ToWide(req.method).c_str(), path.c_str(), nullptr,
+                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0)};
+    if (!request.h) {
+        resp.error = "network error";
+        return false;
+    }
+    std::string hs;
+    for (const auto& [k, v] : req.headers)
+        hs += k + ": " + v + "\r\n";
+    std::ifstream in;
+    uint64_t size = req.body.size();
+    if (!req.bodyFile.empty()) {
+        std::error_code ec;
+        size = fs::file_size(req.bodyFile, ec);
+        if (ec) {
+            resp.error = "cannot stat upload file";
+            return false;
+        }
+        in.open(req.bodyFile, std::ios::binary);
+        if (!in) {
+            resp.error = "cannot open upload file";
+            return false;
+        }
+        hs += "Content-Length: " + std::to_string(size) + "\r\n";
+    }
+    const std::wstring wh = Utf8ToWide(hs);
+    const DWORD total = size > 0xffffffffULL ? WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH : (DWORD)size;
+    if (!WinHttpSendRequest(
+            request.h, hs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : wh.c_str(), hs.empty() ? 0 : (DWORD)-1,
+            req.bodyFile.empty() && !req.body.empty() ? (LPVOID)req.body.data() : WINHTTP_NO_REQUEST_DATA,
+            req.bodyFile.empty() ? (DWORD)req.body.size() : 0, total, 0)) {
+        resp.error = stopped() ? "cancelled" : "network send failed";
+        return false;
+    }
+    if (!req.bodyFile.empty()) {
+        char b[1 << 16];
+        uint64_t sent = 0;
+        while (sent < size) {
+            if (stopped()) {
+                resp.error = "cancelled";
+                return false;
+            }
+            size_t n = (size_t)std::min<uint64_t>(sizeof(b), size - sent);
+            in.read(b, (std::streamsize)n);
+            auto got = in.gcount();
+            if (got <= 0) {
+                resp.error = "short upload read";
+                return false;
+            }
+            DWORD wrote = 0;
+            if (!WinHttpWriteData(request.h, b, (DWORD)got, &wrote) || wrote != (DWORD)got) {
+                resp.error = "network write failed";
+                return false;
+            }
+            sent += wrote;
+            if (bytesDone)
+                bytesDone->fetch_add(wrote, std::memory_order_relaxed);
+        }
+    }
+    if (!WinHttpReceiveResponse(request.h, nullptr)) {
+        resp.error = stopped() ? "cancelled" : "network receive failed";
+        return false;
+    }
+    DWORD status = 0, nstatus = sizeof(status);
+    WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &status, &nstatus, WINHTTP_NO_HEADER_INDEX);
+    resp.status = (int)status;
+    const bool fileOut = !req.responseFile.empty() && status >= 200 && status < 300;
+    std::ofstream out;
+    if (fileOut) {
+        std::error_code ec;
+        fs::create_directories(req.responseFile.parent_path(), ec);
+        out.open(req.responseFile, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            resp.error = "cannot create response file";
+            return true;
+        }
+    }
+    char b[1 << 16];
+    uint64_t received = 0;
+    for (;;) {
+        if (stopped()) {
+            resp.error = "cancelled";
+            return false;
+        }
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &avail)) {
+            resp.error = "network read failed";
+            return false;
+        }
+        if (!avail)
+            break;
+        DWORD got = 0;
+        if (!WinHttpReadData(request.h, b, (DWORD)std::min<size_t>(sizeof(b), avail), &got)) {
+            resp.error = "network read failed";
+            return false;
+        }
+        if (!got)
+            break;
+        received += got;
+        if (bytesDone && req.bodyFile.empty())   // an upload reports the bytes sent, not the reply
+            bytesDone->fetch_add(got, std::memory_order_relaxed);
+        if (fileOut) {
+            out.write(b, got);
+            if (!out) {
+                resp.error = "response file write failed";
+                return true;
+            }
+        } else {
+            if (received > req.maxResponseBytes) {
+                resp.error = "response too large";
+                return true;
+            }
+            resp.body.append(b, got);
+        }
+    }
+    return true;
+}
+
 // --- version compare -----------------------------------------------------------------------
 
 int CompareVersions(const std::string& a, const std::string& b) {
