@@ -335,10 +335,13 @@ public:
     const TeamConfig& TeamSettings() const;
     void TeamSetRenderHere(bool on);
     void TeamStartRender(double startSeconds, double endSeconds);
+    void TeamStartRenderUnguarded(double startSeconds, double endSeconds);
+    void TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error);
     void TeamCancelRender();
     void TeamDismissRender();
     const TeamRenderStatus& TeamRenderState() const;
     void UpdateTeam();
+    void UpdateTeamUnguarded();
     void TeamCoordinatorSceneLoaded(bool ok, const std::string& error);
     void TeamCoordinatorStop();
     void TeamWorkerStart(const std::string& joinCode);

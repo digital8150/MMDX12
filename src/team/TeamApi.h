@@ -8,6 +8,24 @@
 #include <vector>
 
 namespace mmdx::team {
+
+// A field of a server response: `def` when the key is missing, null (the server sends null for "none": an idle
+// worker's jobId) or of another type. nlohmann's value() throws on null, and a throw on a background thread ends
+// the process.
+template <class T>
+T Get(const nlohmann::json& j, const char* key, T def) {
+    if (!j.is_object()) return def;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def;
+    try {
+        return it->template get<T>();
+    } catch (...) {
+        return def;
+    }
+}
+inline std::string Get(const nlohmann::json& j, const char* key, const char* def) {
+    return Get<std::string>(j, key, std::string(def));
+}
 struct Caps {
     bool dxr = false, dlss = false;
 };

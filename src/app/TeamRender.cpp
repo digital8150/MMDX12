@@ -1108,6 +1108,9 @@ static std::string CheckPackRegistry(const nlohmann::json& man) {
             if (!state.is_string()) continue;
             const std::string want = norm(state.get<std::string>());
             const auto it = mine.find(id);
+            // A stage-bundled pack registers when its stage loads (and the coordinator may still hold one of a stage
+            // an earlier scene used): absent here, it is not this scene's; present, it must match.
+            if (it == mine.end() && id.rfind("stage:", 0) == 0) continue;
             const std::string have = it == mine.end() ? std::string("missing") : norm(it->second);
             if (want == have) continue;
             LOG_ERROR("team segment: shader pack %s is %s here, %s on the coordinator", id.c_str(), have.c_str(),

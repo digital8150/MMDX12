@@ -25,7 +25,7 @@ bool parse(const std::string& s, json& j, std::string& e) {
     try {
         j = json::parse(s.empty() ? "{}" : s);
         if (j.is_object() && j.contains("error")) {
-            e = j.value("error", std::string("server_error"));
+            e = Get(j, "error", std::string("server_error"));
             return false;
         }
         return true;
@@ -75,7 +75,7 @@ bool TeamApi::CreateTeam(const std::string& n, TeamCreated& o, std::string& e) {
     if (!Send("POST", "/teams", json{{"name", n}}.dump(), r, e)) return false;
     json j;
     if (!parse(r, j, e)) return false;
-    o = {j.value("teamId", ""), j.value("joinCode", ""), j.value("ownerToken", "")};
+    o = {Get(j, "teamId", ""), Get(j, "joinCode", ""), Get(j, "ownerToken", "")};
     return true;
 }
 bool TeamApi::JoinTeam(const std::string& c, const std::string& n, const std::string& v, const std::string& g,
@@ -92,7 +92,7 @@ bool TeamApi::JoinTeam(const std::string& c, const std::string& n, const std::st
         return false;
     json j;
     if (!parse(r, j, e)) return false;
-    o = {j.value("teamId", ""), j.value("workerId", ""), j.value("workerToken", "")};
+    o = {Get(j, "teamId", ""), Get(j, "workerId", ""), Get(j, "workerToken", "")};
     return true;
 }
 bool TeamApi::GetTeam(const std::string& t, TeamSnapshot& o, std::string& e) {
@@ -100,11 +100,11 @@ bool TeamApi::GetTeam(const std::string& t, TeamSnapshot& o, std::string& e) {
     if (!Send("GET", "/teams/" + enc(t), {}, r, e)) return false;
     json j;
     if (!parse(r, j, e)) return false;
-    o.teamId = j.value("teamId", "");
-    o.name = j.value("name", "");
-    o.joinCode = j.value("joinCode", "");
-    o.workers = j.value("workers", json::array());
-    o.jobs = j.value("jobs", json::array());
+    o.teamId = Get(j, "teamId", "");
+    o.name = Get(j, "name", "");
+    o.joinCode = Get(j, "joinCode", "");
+    o.workers = Get(j, "workers", json::array());
+    o.jobs = Get(j, "jobs", json::array());
     return true;
 }
 bool TeamApi::RotateCode(const std::string& t, std::string& c, std::string& e) {
@@ -112,7 +112,7 @@ bool TeamApi::RotateCode(const std::string& t, std::string& c, std::string& e) {
     if (!Send("POST", "/teams/" + enc(t) + "/rotate-code", "{}", r, e)) return false;
     json j;
     if (!parse(r, j, e)) return false;
-    c = j.value("joinCode", "");
+    c = Get(j, "joinCode", "");
     return true;
 }
 bool TeamApi::RemoveWorker(const std::string& t, const std::string& w, std::string& e) {
@@ -133,7 +133,7 @@ bool TeamApi::Missing(const std::string& t, const std::vector<std::string>& h, s
     if (!Send("POST", "/teams/" + enc(t) + "/blobs/missing", json{{"hashes", h}}.dump(), r, e)) return false;
     json j;
     if (!parse(r, j, e)) return false;
-    m = j.value("missing", std::vector<std::string>{});
+    m = Get(j, "missing", std::vector<std::string>{});
     return true;
 }
 bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::filesystem::path& f,
@@ -159,7 +159,7 @@ bool TeamApi::CreateJob(const std::string& t, const std::string& m, const std::s
         return false;
     json j;
     if (!parse(r, j, e)) return false;
-    id = j.value("jobId", "");
+    id = Get(j, "jobId", "");
     return true;
 }
 bool TeamApi::GetJob(const std::string& t, const std::string& j, JobSnapshot& o, std::string& e) {
@@ -167,9 +167,9 @@ bool TeamApi::GetJob(const std::string& t, const std::string& j, JobSnapshot& o,
     if (!Send("GET", "/teams/" + enc(t) + "/jobs/" + enc(j), {}, r, e)) return false;
     json x;
     if (!parse(r, x, e)) return false;
-    o.jobId = x.value("jobId", "");
-    o.state = x.value("state", "");
-    o.segments = x.value("segments", json::array());
+    o.jobId = Get(x, "jobId", "");
+    o.state = Get(x, "state", "");
+    o.segments = Get(x, "segments", json::array());
     return true;
 }
 bool TeamApi::CancelJob(const std::string& t, const std::string& j, std::string& e) {
@@ -189,13 +189,13 @@ bool TeamApi::Claim(const std::string& t, ClaimedJob& o, std::string& e) {
     }
     json j;
     if (!parse(r, j, e)) return false;
-    o.jobId = j.value("jobId", "");
-    o.manifest = j.value("manifest", "");
-    o.appVersion = j.value("appVersion", "");
-    o.leaseId = j.value("leaseId", "");
+    o.jobId = Get(j, "jobId", "");
+    o.manifest = Get(j, "manifest", "");
+    o.appVersion = Get(j, "appVersion", "");
+    o.leaseId = Get(j, "leaseId", "");
     if (j.contains("segment")) {
         auto s = j["segment"];
-        o.segment = {s.value("index", 0), s.value("start", 0), s.value("end", 0), s.value("preroll", 0)};
+        o.segment = {Get(s, "index", 0), Get(s, "start", 0), Get(s, "end", 0), Get(s, "preroll", 0)};
         o.available = true;
     }
     return true;

@@ -265,6 +265,16 @@ void App::TeamRotateCode() {
 }
 
 void App::TeamStartRender(double startSeconds, double endSeconds) {
+    try {
+        TeamStartRenderUnguarded(startSeconds, endSeconds);
+    } catch (const std::exception& e) {
+        LOG_ERROR("team render: exception: %s", e.what());
+        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+    }
+}
+
+void App::TeamStartRenderUnguarded(double startSeconds, double endSeconds) {
+    LOG_INFO("team render: start %.2f-%.2f s", startSeconds, endSeconds);
     CoordinatorRuntime& state = Coordinator();
     if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
     if (state.status.phase != TeamRenderPhase::Idle && state.status.phase != TeamRenderPhase::Done &&
@@ -313,6 +323,16 @@ void App::TeamStartRender(double startSeconds, double endSeconds) {
 }
 
 void App::TeamCoordinatorSceneLoaded(bool ok, const std::string& error) {
+    try {
+        TeamCoordinatorSceneLoadedUnguarded(ok, error);
+    } catch (const std::exception& e) {
+        LOG_ERROR("team render: exception: %s", e.what());
+        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+    }
+}
+
+void App::TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error) {
+    LOG_INFO("team render: scene loaded (ok=%d)", ok ? 1 : 0);
     teamLoadingScene_ = false;
     if (!ok) {
         FinishFailure(error.empty() ? "장면을 불러올 수 없습니다." : error);
@@ -487,6 +507,16 @@ int App::TeamRunMergeCli() {
 }
 
 void App::UpdateTeam() {
+    // A team step must never take the app down: an exception (filesystem, JSON) fails the render with its message.
+    try {
+        UpdateTeamUnguarded();
+    } catch (const std::exception& e) {
+        LOG_ERROR("team render: exception: %s", e.what());
+        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+    }
+}
+
+void App::UpdateTeamUnguarded() {
     CoordinatorRuntime& state = Coordinator();
     if (state.snapshotThread.joinable() && state.snapshotFinished.load()) state.snapshotThread.join();
     {
@@ -540,14 +570,14 @@ void App::UpdateTeam() {
                 std::vector<TeamWorkerInfo> workers;
                 if (snapshot.workers.is_array()) {
                     for (const auto& worker : snapshot.workers) {
-                        const auto caps = worker.value("caps", nlohmann::json::object());
+                        const auto caps = team::Get(worker, "caps", nlohmann::json::object());
                         TeamWorkerInfo info;
-                        info.name = worker.value("name", std::string());
-                        info.gpu = worker.value("gpu", std::string());
-                        info.online = worker.value("state", std::string()) != "offline";
-                        info.busy = !worker.value("jobId", std::string()).empty();
-                        info.compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
-                            (!dxr || caps.value("dxr", false)) && (!dlss || caps.value("dlss", false));
+                        info.name = team::Get(worker, "name", std::string());
+                        info.gpu = team::Get(worker, "gpu", std::string());
+                        info.online = team::Get(worker, "state", std::string()) != "offline";
+                        info.busy = !team::Get(worker, "jobId", std::string()).empty();
+                        info.compatible = team::Get(worker, "appVersion", std::string()) == team::BuildId() &&
+                            (!dxr || team::Get(caps, "dxr", false)) && (!dlss || team::Get(caps, "dlss", false));
                         workers.push_back(std::move(info));
                     }
                 }
@@ -706,6 +736,7 @@ void App::UpdateTeam() {
                     std::atomic<bool>& finished;
                     ~CompletionFlag() { finished = true; }
                 } completion{runtime.backgroundFinished};
+                try {
                 team::TeamHashCache hashes;
                 std::string error;
                 if (!team::HashFiles(files, hashes, &runtime.bytesDone, &runtime.cancel, error)) {
@@ -820,10 +851,10 @@ void App::UpdateTeam() {
                 if (teamSnapshot.workers.is_array()) {
                     workers = 0;
                     for (const auto& worker : teamSnapshot.workers) {
-                        const auto caps = worker.value("caps", nlohmann::json::object());
-                        const bool online = worker.value("state", std::string()) != "offline";
-                        const bool compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
-                            (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
+                        const auto caps = team::Get(worker, "caps", nlohmann::json::object());
+                        const bool online = team::Get(worker, "state", std::string()) != "offline";
+                        const bool compatible = team::Get(worker, "appVersion", std::string()) == team::BuildId() &&
+                            (!requiresDxr || team::Get(caps, "dxr", false)) && (!requiresDlss || team::Get(caps, "dlss", false));
                         if (online && compatible) ++workers;
                     }
                     workers = std::max(1, workers);
@@ -866,31 +897,31 @@ void App::UpdateTeam() {
                     std::vector<TeamWorkerInfo> workerStates;
                     if (liveTeam.workers.is_array()) {
                         for (const auto& worker : liveTeam.workers) {
-                            const std::string id = worker.value("workerId", std::string());
-                            workerNames[id] = worker.value("name", std::string());
+                            const std::string id = team::Get(worker, "workerId", std::string());
+                            workerNames[id] = team::Get(worker, "name", std::string());
                             TeamWorkerInfo info;
-                            info.name = worker.value("name", std::string());
-                            info.gpu = worker.value("gpu", std::string());
-                            info.online = worker.value("state", std::string()) != "offline";
-                            info.busy = !worker.value("jobId", std::string()).empty();
-                            const auto caps = worker.value("caps", nlohmann::json::object());
-                            info.compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
-                                (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
+                            info.name = team::Get(worker, "name", std::string());
+                            info.gpu = team::Get(worker, "gpu", std::string());
+                            info.online = team::Get(worker, "state", std::string()) != "offline";
+                            info.busy = !team::Get(worker, "jobId", std::string()).empty();
+                            const auto caps = team::Get(worker, "caps", nlohmann::json::object());
+                            info.compatible = team::Get(worker, "appVersion", std::string()) == team::BuildId() &&
+                                (!requiresDxr || team::Get(caps, "dxr", false)) && (!requiresDlss || team::Get(caps, "dlss", false));
                             workerStates.push_back(std::move(info));
                         }
                     }
                     for (const auto& segment : job.segments) {
-                        const int index = segment.value("index", -1);
+                        const int index = team::Get(segment, "index", -1);
                         if (index < 0 || (size_t)index >= runtime.segmentFiles.size()) continue;
-                        const std::string phase = segment.value("state", std::string("pending"));
-                        const std::string workerId = segment.value("workerId", std::string());
+                        const std::string phase = team::Get(segment, "state", std::string("pending"));
+                        const std::string workerId = team::Get(segment, "workerId", std::string());
                         {
                             std::lock_guard lock(runtime.mutex);
                             runtime.status.workers = workerStates;
                             TeamSegmentStatus& status = runtime.status.segments[(size_t)index];
                             status.state = phase;
                             status.workerName = workerNames[workerId];
-                            status.progress = segment.value("progress", 0.0f);
+                            status.progress = team::Get(segment, "progress", 0.0f);
                             int complete = 0;
                             for (const auto& current : runtime.status.segments)
                                 if (current.state == "done") ++complete;
@@ -898,7 +929,7 @@ void App::UpdateTeam() {
                                 : (float)complete / (float)runtime.status.segments.size();
                         }
                         if (phase == "failed") {
-                            FinishFailure(segment.value("error", std::string("segment failed")));
+                            FinishFailure(team::Get(segment, "error", std::string("segment failed")));
                             return;
                         }
                         if (phase != "done") {
@@ -906,9 +937,9 @@ void App::UpdateTeam() {
                             continue;
                         }
                         if (!runtime.segmentFiles[(size_t)index].empty()) continue;
-                        const auto result = segment.value("result", nlohmann::json::object());
-                        const std::string sha = result.value("sha", std::string());
-                        const uint64_t size = result.value("size", uint64_t{0});
+                        const auto result = team::Get(segment, "result", nlohmann::json::object());
+                        const std::string sha = team::Get(result, "sha", std::string());
+                        const uint64_t size = team::Get(result, "size", uint64_t{0});
                         const auto resultPath = runtime.tempDir / L"segments" / Utf8ToPath(std::to_string(index) + ".mp4");
                         if (!blobCache.Fetch(api, sha, size, &runtime.bytesDone, &runtime.cancel, error)) {
                             FinishFailure(error);
@@ -967,6 +998,10 @@ void App::UpdateTeam() {
                     runtime.status.phase = TeamRenderPhase::Done;
                     runtime.status.progress = 1.0f;
                     runtime.status.output = runtime.output;
+                }
+                            } catch (const std::exception& e) {
+                    LOG_ERROR("team render: exception: %s", e.what());
+                    FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
                 }
             });
         }
