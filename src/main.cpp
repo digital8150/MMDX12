@@ -4,6 +4,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <string>
 
 #include <dbghelp.h>
 
@@ -96,6 +97,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     _set_invalid_parameter_handler(OnInvalidParameter);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i < argc; ++i)
+        if (std::wstring(argv[i]) == L"--team-segment") mmdx::LogSetFileName(L"mmdx12.segment.log");
     mmdx::AppOptions opt = mmdx::ParseCommandLine(argc, argv);
     LocalFree(argv);
     mmdx::App app;

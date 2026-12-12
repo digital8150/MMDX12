@@ -2,6 +2,9 @@
 #include "core/NetUtil.h"
 #include <json.hpp>
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <thread>
 
 namespace mmdx::team {
 using json = nlohmann::json;
@@ -138,8 +141,96 @@ bool TeamApi::Missing(const std::string& t, const std::vector<std::string>& h, s
 }
 bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::filesystem::path& f,
                       std::atomic<uint64_t>* p, std::atomic<bool>* c, std::string& e) {
-    std::string r;
-    return Send("PUT", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, f, {}, p, c);
+    // Proxies in front of the server end requests that run long (about 100 s), and home uploads are slow: a blob
+    // above kPartBytes goes up in parts the server appends (a cut costs one part), and every request is retried.
+    constexpr uint64_t kPartBytes = 8ull << 20;
+    constexpr int kAttempts = 6;
+    const auto stopped = [&] { return c && c->load(); };
+    const auto backoff = [&](int attempt) {
+        for (int i = 0; i < 10 * (1 << std::min(attempt, 4)) && !stopped(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    };
+    std::error_code ec;
+    const uint64_t size = std::filesystem::file_size(f, ec);
+    if (ec) {
+        e = "cannot stat upload file";
+        return false;
+    }
+    if (size <= kPartBytes) {
+        for (int attempt = 0;; ++attempt) {
+            const uint64_t before = p ? p->load() : 0;
+            std::string r;
+            e.clear();
+            if (Send("PUT", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, f, {}, p, c)) return true;
+            if (p) p->store(before);
+            // A server verdict on the bytes (hash, size, quota, disk, auth) does not change on a retry.
+            if (stopped() || attempt + 1 >= kAttempts || (e.rfind("network", 0) != 0 && e.rfind("http_5", 0) != 0))
+                return false;
+            backoff(attempt);
+        }
+    }
+    std::ifstream in(f, std::ios::binary);
+    if (!in) {
+        e = "cannot open upload file";
+        return false;
+    }
+    uint64_t offset = 0;
+    int failures = 0;
+    std::string chunk;
+    while (offset < size) {
+        if (stopped()) {
+            e = "cancelled";
+            return false;
+        }
+        const uint64_t n = std::min(kPartBytes, size - offset);
+        chunk.resize((size_t)n);
+        in.clear();
+        in.seekg((std::streamoff)offset);
+        in.read(chunk.data(), (std::streamsize)n);
+        if ((uint64_t)in.gcount() != n) {
+            e = "short upload read";
+            return false;
+        }
+        net::HttpRequest q;
+        q.method = "PUT";
+        q.url = base_ + "/teams/" + enc(t) + "/blobs/" + enc(s) + "/parts?offset=" + std::to_string(offset) +
+                "&total=" + std::to_string(size);
+        q.body = chunk;
+        q.timeoutMs = 60000;
+        q.headers.push_back({"Authorization", "Bearer " + token_});
+        q.headers.push_back({"Content-Type", "application/octet-stream"});
+        net::HttpResponse r;
+        const bool sent = net::HttpSend(q, r, nullptr, c);
+        json j;
+        std::string pe;
+        const bool parsed = sent && parse(r.body, j, pe);
+        const uint64_t have = Get(j, "have", (uint64_t)0);
+        const bool landed = sent && parsed && (r.status == 200 || r.status == 201 || r.status == 202) &&
+                            have > offset && have <= size;
+        // 409: the server holds `have` bytes (an earlier answer was lost, or an earlier run left a partial upload).
+        const bool resume = sent && r.status == 409 && j.is_object() && j.contains("have") && have <= size;
+        if (landed || resume) {
+            if (p) {
+                if (have >= offset) p->fetch_add(have - offset);
+                else p->fetch_sub(offset - have);
+            }
+            offset = have;
+            failures = 0;
+            if (r.status == 200 || r.status == 201) return true;
+            continue;
+        }
+        if (stopped()) {
+            e = "cancelled";
+            return false;
+        }
+        e = !sent ? r.error : !pe.empty() ? pe : "http_" + std::to_string(r.status);
+        if ((sent && r.status >= 400 && r.status < 500 && r.status != 408 && r.status != 429) ||
+            ++failures >= kAttempts)
+            return false;
+        backoff(failures);
+    }
+    e = "upload ended early";
+    return false;
 }
 bool TeamApi::GetBlob(const std::string& t, const std::string& s, const std::filesystem::path& f,
                       std::atomic<uint64_t>* p, std::atomic<bool>* c, std::string& e) {

@@ -388,6 +388,25 @@ written on the leg bones.
 Example (turn the head to the camera during the chorus, raise the right arm and blink):
 `{"name": "studio_motion_edit", "arguments": {"model": 0, "ops": [{"op": "look_at", "target": "camera", "bones": ["首", "頭"], "weights": [0.4, 0.6], "start": 300, "end": 420, "attack": 8, "release": 8}, {"op": "rotate", "bones": ["右腕"], "rotate_deg": [-25, 0, 0], "start": 300, "end": 330}, {"op": "morph", "morph": "まばたき", "frames": [330, 420], "peak": 1}]}}`
 
+### Team Render (several PCs render one video)
+Distributed rendering over a team server: one PC (the coordinator) splits the video into segments, other PCs that
+joined its team render them, and the coordinator merges the result. The tools wrap the 팀 렌더 dialogs.
+- `team_status`: this PC's team (`ready`, `join_code`, `render_here`, workers with `online` / `busy` / `compatible`),
+  the running team render (`phase`: idle, preparing, baking, hashing, verifying, uploading, rendering, merging, done,
+  failed, cancelled; `segments`, `error`, `output` = the merged MP4) and this PC's worker (`phase`, `segments_done`).
+- `team_setup`: creates this PC's team on first use (asynchronous: poll `team_status` until `team.ready`), then
+  answers the `join_code` to give to other PCs. `render_here` sets whether this PC also renders segments,
+  `rotate_code: true` issues a new code.
+- `team_join` `{code}`: this PC joins another PC's team as a worker and renders segments until `team_leave`.
+- `team_render`: starts a team render of the studio project or the lobby scene, with the same optional overrides as
+  `render_video` (`renderer`, `denoiser`, `quality` 0-3, `fps`, `bitrate`, `start` / `end`). The coordinator checks
+  the job first by rendering one frame from it alone (`verifying`), so a missing file fails before anything is sent.
+- `team_cancel`: cancels this PC's team render.
+
+Team tools that send or receive scene data need the user's consent to the data notice once: pass
+`accept_notice: true` only after the user agreed (the rejection text explains what is sent). Workers must run the
+same build as the coordinator (`compatible`).
+
 ### Input Simulation & Lifetime
 32. `ui_input`: Injects virtual UI mouse and keyboard events (`move`, `click`, `dblclick`, `down`, `up`, `wheel`, `key`, `text`, `mod`) the same commands as `--ui-script`. Events run one per frame unless they give `frame` (offset from now); clicks add their own press / release. Real mouse / keyboard input is ignored only while injected steps are pending.
 34. `ui_items`: The widgets of the last frame: `label` (visible text), `id` (the language-independent ImGui id string, e.g. `##play`), `window`, `rect` `[x, y, w, h]`. `query` matches label or id (case-insensitive substring); Korean source text also matches its translation in the current UI language, so one script drives every language. Clipped widgets and widgets covered by another window (a modal, a popup) are left out unless `include_hidden`. Besides ImGui items it lists drawn-only elements: timeline row headers (`##tlrow`) and visible keys (`##tlkey:<row>:<frame>`); shader pack cards carry `p:<id>:...` / `r:<id>:<version>`.

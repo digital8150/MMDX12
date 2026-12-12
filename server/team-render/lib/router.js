@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { authorize, hashToken, newJoinCode, newToken, normalizeJoinCode } from './auth.js';
 import { fail, readJson, sendJson } from './json.js';
-import { validSha, blobPath, receiveBlob, installBlob, serveBlob } from './blobs.js';
+import { validSha, blobPath, receiveBlob, installBlob, serveBlob, kMaxPartBytes, partPath, partSize, appendPart, hashFile } from './blobs.js';
 import { transaction } from './db.js';
 
 const idOk = s => /^[A-Za-z0-9_-]{1,80}$/.test(s || '');
@@ -22,6 +22,7 @@ function routeTemplate(pathname) {
   if(r[0]==='teams'&&r[1]&&r[2]==='workers'&&r.length===4) return '/api/team/v1/teams/:team/workers/:worker';
   if(r[0]==='teams'&&r[1]&&r[2]==='blobs'&&r[3]==='missing') return '/api/team/v1/teams/:team/blobs/missing';
   if(r[0]==='teams'&&r[1]&&r[2]==='blobs'&&r.length===4) return '/api/team/v1/teams/:team/blobs/:sha';
+  if(r[0]==='teams'&&r[1]&&r[2]==='blobs'&&r[4]==='parts') return '/api/team/v1/teams/:team/blobs/:sha/parts';
   if(r[0]==='teams'&&r[1]&&r[2]==='claim') return '/api/team/v1/teams/:team/claim';
   if(r[0]==='teams'&&r[1]&&r[2]==='jobs'&&r.length===3) return '/api/team/v1/teams/:team/jobs';
   if(r[0]==='teams'&&r[1]&&r[2]==='jobs'&&r[4]==='cancel') return '/api/team/v1/teams/:team/jobs/:job/cancel';
@@ -99,20 +100,37 @@ export function createRouter(config, db, rates, now = () => Date.now()) {
         return sendJson(res,200,{missing});
       }
       if (parts[2] === 'blobs' && parts.length === 4 && parts[3] !== 'missing' && !validSha(parts[3])) bad('invalid_sha');
-      if (parts[2] === 'blobs' && parts.length === 4 && validSha(parts[3]) && req.method === 'PUT') {
-        const sha=parts[3]; let uploaded;
-        try { uploaded=await receiveBlob(req,config.dataDir,sha,config.maxBlobBytes,config.minFreeBytes); }
-        catch(e) { if (e.status) throw e; throw e; }
+      // Installs a received, verified blob file as this team's member (quota checked); true when it already was one.
+      const install=(tmp,size,sha)=>{
         let existed=false;
         try { transaction(db,()=>{
           const old=db.prepare('SELECT * FROM memberships WHERE team_id=? AND sha=?').get(teamId,sha); existed=!!old;
           const used=db.prepare('SELECT COALESCE(SUM(size),0) n FROM memberships WHERE team_id=?').get(teamId).n;
-          if (!old && used + uploaded.size > config.quotaBytes) fail(507,'quota');
-          installBlob(uploaded.tmp,config.dataDir,sha);
+          if (!old && used + size > config.quotaBytes) fail(507,'quota');
+          installBlob(tmp,config.dataDir,sha);
           db.prepare(`INSERT INTO memberships(team_id,sha,size,last_access,result,job_id) VALUES(?,?,?,?,0,NULL)
-            ON CONFLICT(team_id,sha) DO UPDATE SET last_access=excluded.last_access`).run(teamId,sha,uploaded.size,now());
-        }); } catch(e) { try { fs.unlinkSync(uploaded.tmp); } catch {} throw e; }
-        return sendJson(res,existed?200:201,{ok:true});
+            ON CONFLICT(team_id,sha) DO UPDATE SET last_access=excluded.last_access`).run(teamId,sha,size,now());
+        }); } catch(e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+        return existed;
+      };
+      if (parts[2] === 'blobs' && parts.length === 5 && parts[4] === 'parts' && validSha(parts[3]) && req.method === 'PUT') {
+        const sha=parts[3], offset=Number(url.searchParams.get('offset')), total=Number(url.searchParams.get('total'));
+        if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(total)||total<=0||offset>=total) bad('invalid_part');
+        if (total>config.maxBlobBytes) fail(413,'too_large');
+        const n=Number(req.headers['content-length']);
+        if (!Number.isSafeInteger(n)||n<=0||n>kMaxPartBytes||offset+n>total) bad('invalid_part');
+        const file=partPath(config.dataDir,teamId,sha,total), have=partSize(file);
+        if (offset!==have) { req.resume(); return sendJson(res,409,{error:'offset',have}); }
+        if (have===0) { const st=fs.statfsSync(config.dataDir); if (st.bavail*st.bsize<config.minFreeBytes+total) fail(507,'disk_full'); }
+        const size=await appendPart(req,file,have,n);
+        if (size<total) return sendJson(res,202,{have:size});
+        if (await hashFile(file)!==sha) { try { fs.unlinkSync(file); } catch {} bad('hash_mismatch'); }
+        return sendJson(res,install(file,total,sha)?200:201,{ok:true,have:total});
+      }
+      if (parts[2] === 'blobs' && parts.length === 4 && validSha(parts[3]) && req.method === 'PUT') {
+        const sha=parts[3];
+        const uploaded=await receiveBlob(req,config.dataDir,sha,config.maxBlobBytes,config.minFreeBytes);
+        return sendJson(res,install(uploaded.tmp,uploaded.size,sha)?200:201,{ok:true});
       }
       if (parts[2] === 'blobs' && parts.length === 4 && validSha(parts[3]) && req.method === 'GET') {
         const sha=parts[3], member=db.prepare('SELECT 1 FROM memberships WHERE team_id=? AND sha=?').get(teamId,sha);

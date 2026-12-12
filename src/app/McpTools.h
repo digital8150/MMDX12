@@ -969,6 +969,110 @@ R"json({
  "name": "render_cancel"
 })json",
 R"json({
+ "description": "Team Render state: this PC's team (join code, workers), the running team render (phase, segments, output) and this PC's worker",
+ "inputSchema": {
+  "properties": {},
+  "type": "object"
+ },
+ "name": "team_status"
+})json",
+R"json({
+ "description": "Set up this PC's Team Render team (created on first call; poll team_status for team.ready and join_code). Needs the user's consent to the data notice: accept_notice true",
+ "inputSchema": {
+  "properties": {
+   "accept_notice": {
+    "description": "The user agreed to send scene files to the team server (only needed once)",
+    "type": "boolean"
+   },
+   "render_here": {
+    "description": "Also render segments on this PC during this PC's team renders",
+    "type": "boolean"
+   },
+   "rotate_code": {
+    "description": "Issue a new join code (the old one stops working; joined workers stay)",
+    "type": "boolean"
+   }
+  },
+  "type": "object"
+ },
+ "name": "team_setup"
+})json",
+R"json({
+ "description": "Join another PC's team as a Team Render worker with its join code; the PC then renders segments until team_leave",
+ "inputSchema": {
+  "properties": {
+   "accept_notice": {
+    "description": "The user agreed to the Team Render data notice (only needed once)",
+    "type": "boolean"
+   },
+   "code": {
+    "description": "The team's join code (XXXX-XXXX-XXXX)",
+    "type": "string"
+   }
+  },
+  "required": ["code"],
+  "type": "object"
+ },
+ "name": "team_join"
+})json",
+R"json({
+ "description": "Stop working for the team this PC joined (a segment in progress is given back)",
+ "inputSchema": {
+  "properties": {},
+  "type": "object"
+ },
+ "name": "team_leave"
+})json",
+R"json({
+ "description": "Start a Team Render of the studio project or the lobby scene with this PC's team; poll team_status (render.output is the merged MP4 when render.phase is done)",
+ "inputSchema": {
+  "properties": {
+   "accept_notice": {
+    "description": "The user agreed to the Team Render data notice (only needed once)",
+    "type": "boolean"
+   },
+   "bitrate": {
+    "description": "Final video bitrate in Mbps",
+    "type": "integer"
+   },
+   "denoiser": {
+    "description": "off, dlaa or rr (DLSS native AA / Ray Reconstruction for rt and pt)",
+    "type": "string"
+   },
+   "end": {
+    "description": "Range end: seconds or HH:MM:SS (default: the end)",
+    "type": ["number", "string"]
+   },
+   "fps": {
+    "description": "24, 30 or 60",
+    "type": "integer"
+   },
+   "quality": {
+    "description": "0 draft, 1 standard, 2 high, 3 best",
+    "type": "integer"
+   },
+   "renderer": {
+    "description": "raster, rt, pt or gi",
+    "type": "string"
+   },
+   "start": {
+    "description": "Range start: seconds or HH:MM:SS (default: 0)",
+    "type": ["number", "string"]
+   }
+  },
+  "type": "object"
+ },
+ "name": "team_render"
+})json",
+R"json({
+ "description": "Cancel this PC's running team render",
+ "inputSchema": {
+  "properties": {},
+  "type": "object"
+ },
+ "name": "team_cancel"
+})json",
+R"json({
  "description": "Inject UI input events (move, click, dblclick, down, up, wheel, key, text, mod)",
  "inputSchema": {
   "properties": {

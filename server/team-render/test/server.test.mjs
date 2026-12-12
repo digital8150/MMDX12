@@ -99,3 +99,22 @@ test('capability/version filtering, quota and injected-clock sweep', async t=>{
   assert.equal((await f.req(`/teams/${team.teamId}/blobs/${oneHash}`,{token:team.ownerToken})).r.status,404);
   assert.ok(job&&capJob);
 });
+
+test('resumable blob parts: append in order, resume after a lost answer, verify the hash', async t=>{
+  const f=await fixture(); t.after(f.close);
+  const a=await f.team();
+  const content=Buffer.alloc(300000,7); content.write('parts',100); const hash=sha(content), total=content.length;
+  const put=(offset,len)=>f.req(`/teams/${a.teamId}/blobs/${hash}/parts?offset=${offset}&total=${total}`,{method:'PUT',token:a.ownerToken,body:content.subarray(offset,offset+len),headers:{'Content-Length':String(len)}});
+  let x=await put(0,100000); assert.equal(x.r.status,202); assert.equal(x.data.have,100000);
+  x=await put(0,100000); assert.equal(x.r.status,409); assert.equal(x.data.have,100000);   // the answer was lost: resume
+  x=await put(100000,150000); assert.equal(x.r.status,202);
+  assert.deepEqual((await f.req(`/teams/${a.teamId}/blobs/missing`,{method:'POST',token:a.ownerToken,json:{hashes:[hash]}})).data,{missing:[hash]});
+  x=await put(250000,50000); assert.equal(x.r.status,201);
+  assert.deepEqual((await f.req(`/teams/${a.teamId}/blobs/missing`,{method:'POST',token:a.ownerToken,json:{hashes:[hash]}})).data,{missing:[]});
+  assert.deepEqual((await f.req(`/teams/${a.teamId}/blobs/${hash}`,{token:a.ownerToken})).data,content);
+  const wrong=Buffer.alloc(10,1), wrongHash=sha(Buffer.alloc(10,2));
+  x=await f.req(`/teams/${a.teamId}/blobs/${wrongHash}/parts?offset=0&total=10`,{method:'PUT',token:a.ownerToken,body:wrong,headers:{'Content-Length':'10'}});
+  assert.equal(x.r.status,400);
+  x=await f.req(`/teams/${a.teamId}/blobs/${hash}/parts?offset=0&total=${2e7}`,{method:'PUT',token:a.ownerToken,body:wrong,headers:{'Content-Length':'10'}});
+  assert.equal(x.r.status,413);
+});

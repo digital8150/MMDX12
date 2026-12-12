@@ -18,10 +18,11 @@ std::mutex g_logMutex;
 std::deque<std::string> g_ring;
 FILE* g_logFile = nullptr;
 bool g_logAppend = false;
+std::wstring g_logName = L"mmdx12.log";
 
 void WriteFileLocked(const std::string& line) {
     if (!g_logFile) {
-        g_logFile = _wfopen((ExecutableDir() / L"mmdx12.log").c_str(), g_logAppend ? L"ab" : L"wb");
+        g_logFile = _wfopen((ExecutableDir() / g_logName).c_str(), g_logAppend ? L"ab" : L"wb");
         if (!g_logFile) return;
     }
     fputs(line.c_str(), g_logFile);
@@ -30,6 +31,13 @@ void WriteFileLocked(const std::string& line) {
 }
 
 } // namespace
+
+void LogSetFileName(const wchar_t* name) {
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    if (g_logFile) fclose(g_logFile);
+    g_logFile = nullptr;
+    g_logName = name;
+}
 
 void LogAppendToExisting() {
     std::lock_guard<std::mutex> lock(g_logMutex);

@@ -23,6 +23,9 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
   the child runs, uploads the segment MP4 and reports `complete`. The coordinator may also run a worker for itself.
   `MMDX12.exe --team-join <code>` joins as a worker at startup (render nodes; the flag counts as accepting the data
   notice).
+  `--team-render` starts a team render of the CLI scene (`--project`, or `--character/--song --autoplay`) and quits
+  when it ends. MCP: `team_status`, `team_setup`, `team_join`, `team_leave`, `team_render`, `team_cancel`
+  (`src/app/AppMcpTeam.cpp`, docs/mcp.md).
 
 ## Determinism rules (why segments join without a seam)
 1. Same app build: a job carries `appVersion` = the **build id** (`team::BuildId()`, `src/team/TeamBuildId.h`):
@@ -70,6 +73,7 @@ with 400/401/403/404/409/413/429/507.
 | `DELETE /teams/:t` | owner | deletes the team, its jobs and its blob memberships |
 | `POST /teams/:t/blobs/missing` | owner, worker | `{hashes:[sha...]}` (<= 5000) -> `{missing:[sha...]}`; present ones get their access time refreshed |
 | `PUT /teams/:t/blobs/:sha` | owner, worker | raw body, `Content-Length` required, <= 8 GiB; server verifies SHA-256 -> 201 (stored) / 200 (already a member); 400 `hash_mismatch` |
+| `PUT /teams/:t/blobs/:sha/parts?offset=&total=` | owner, worker | raw part (<= 64 MiB) appended to a resumable upload of a `total`-byte blob -> 202 `{have}`; 409 `{error:"offset", have}` when `offset` is not the bytes held (resume from `have`); on the last part the server verifies SHA-256 and answers 201 / 200 like the whole-blob PUT. Unfinished uploads are swept after a day. The app sends blobs above 8 MiB this way (proxies end requests at about 100 s), and retries every blob request with backoff |
 | `GET /teams/:t/blobs/:sha` | owner, worker | raw bytes, `Range` supported (206), 404 when not a member of this team |
 | `POST /teams/:t/jobs` | owner | `{manifest:sha, appVersion, requires:{dxr,dlss}, segments:[{index,start,end,preroll}]}` (manifest must be a member blob) -> `{jobId}` |
 | `GET /teams/:t/jobs/:j` | owner | `{jobId,state,segments:[{index,start,end,preroll,state,workerId,progress,attempts,error,result:{sha,size,frames,renderSeconds}}]}` |
@@ -151,6 +155,8 @@ without ever writing `mmdx12.ini`, uses `root/library` as the library and `root/
 the scene, replays the physics tracks, renders frames `[start - preroll, end)`, encodes `[start, end)` (no audio,
 H.264 at `intermediateMbps`), writes `resultFile` `{ ok, frames, renderSeconds, error, missingFiles[] }` and quits.
 A file the scene opens that is not in the manifest is reported in `missingFiles` and fails the segment.
+The child logs to `<exe>/mmdx12.segment.log` (not `mmdx12.log`: the coordinator's preflight child and a worker's
+children share the exe folder with the app that started them).
 
 ## Screens (`src/app/UiTeam.cpp`)
 - The data notice comes first, before a PC sends or receives anything. It lists what is sent, where, who can read it,

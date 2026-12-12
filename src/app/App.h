@@ -1025,6 +1025,9 @@ private:
     nlohmann::json McpFrameCheck(int frame, const CameraPose& pose);
     // AI lighting tools (AppMcpLight.cpp); true when it handled the tool.
     bool ExecuteMcpLight(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
+    // Team Render tools (AppMcpTeam.cpp); true when it handled the tool.
+    bool ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
+    void McpTeamRestoreOptions();   // a team_render's overrides go back once it has ended
     // Perception tools (AppMcpPerception.cpp): contact sheet + singing analysis.
     bool ExecuteMcpPerception(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
     void AdvanceMcpContactSheet();  // one rendered frame of a running contact sheet (PumpMcp)
@@ -1801,6 +1804,7 @@ private:
     std::filesystem::path mcpOfflineOutput_;  // render_still / render_video output for the job about to start
     double mcpRange_[2] = {0.0, 0.0};          // render_video's parsed range for the job about to start
     bool mcpRangeSet_ = false;
+    std::unique_ptr<AppOptions> mcpTeamOptionsRestore_;  // the run's options before a team_render's overrides
     std::unique_ptr<AppOptions> mcpOptionsRestore_;  // the run's options before an MCP render's overrides
 
     struct PendingMcpWait {

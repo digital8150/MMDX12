@@ -1,4 +1,5 @@
 #include "team/TeamBlobCache.h"
+#include <thread>
 #include "core/NetUtil.h"
 #include "core/TextUtil.h"
 #include <algorithm>
@@ -145,10 +146,17 @@ bool TeamBlobCache::Fetch(TeamApi& api, const std::string& sha, uint64_t size, s
     fs::create_directories(dst.parent_path(), ec);
     fs::path tmp = dst;
     tmp += L".download";
-    fs::remove(tmp, ec);
-    if (!api.GetBlob(sha, tmp, bytesDone, cancel, error)) {
+    // A dropped connection (proxies, Wi-Fi) is retried with backoff; a server verdict (404, 403) is not.
+    for (int attempt = 0;; ++attempt) {
         fs::remove(tmp, ec);
-        return false;
+        const uint64_t before = bytesDone ? bytesDone->load() : 0;
+        error.clear();
+        if (api.GetBlob(sha, tmp, bytesDone, cancel, error)) break;
+        fs::remove(tmp, ec);
+        if (bytesDone) bytesDone->store(before);
+        if ((cancel && cancel->load()) || attempt >= 4 || error.rfind("network", 0) != 0) return false;
+        for (int i = 0; i < 10 * (1 << attempt) && !(cancel && cancel->load()); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     const uint64_t got = fs::file_size(tmp, ec);
     if (ec || got != size || net::Sha256OfFile(tmp, nullptr) != sha) {

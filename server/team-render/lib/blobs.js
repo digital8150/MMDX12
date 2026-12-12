@@ -55,3 +55,34 @@ export function serveBlob(req, res, file) {
   if (req.method === 'HEAD') return res.end();
   pipeline(fs.createReadStream(file, { start, end }), res).catch(() => res.destroy());
 }
+
+// Resumable uploads (PUT .../blobs/:sha/parts?offset=&total=): parts append to one file per team + blob + size, so a
+// connection cut (proxies end long requests) costs one part, not the blob. Returns the bytes now held.
+export const kMaxPartBytes = 64 * 1024 * 1024;
+export const partPath = (dir, teamId, sha, total) => path.join(dir, 'uploads', `${teamId}_${sha}_${total}.part`);
+export const partSize = file => { try { return fs.statSync(file).size; } catch { return 0; } };
+
+export async function appendPart(req, file, have, n) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const sink = createWriteStream(file, { flags: 'a' }); let count = 0;
+  try {
+    for await (const chunk of req) {
+      count += chunk.length;
+      if (count > n) fail(400, 'size_mismatch');
+      if (!sink.write(chunk)) await new Promise((resolve, reject) => { sink.once('drain', resolve); sink.once('error', reject); });
+    }
+    await new Promise((resolve, reject) => sink.end(e => e ? reject(e) : resolve()));
+    if (count !== n) fail(400, 'size_mismatch');
+    return have + n;
+  } catch (e) {
+    sink.destroy();
+    try { fs.truncateSync(file, have); } catch {}   // keep only whole parts
+    throw e;
+  }
+}
+
+export async function hashFile(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
