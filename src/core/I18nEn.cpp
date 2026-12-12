@@ -1730,6 +1730,8 @@ const Entry kEnglish[] = {
     {"팀 렌더에 실패했습니다", "Team Render failed"},
     {"팀 렌더를 취소했습니다", "Team Render cancelled"},
     {"팀 렌더 참여", "Join Team Render"},
+    {"팀 렌더 참여 중", "In Team Render"},
+    {"다른 팀에 참여", "Join another team"},
     {"참여", "Join"},
     {"팀에 참여하고 있습니다", "Joining the team"},
     {"구간을 기다리고 있습니다", "Waiting for a segment"},

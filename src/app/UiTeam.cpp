@@ -251,6 +251,13 @@ void App::DrawTeamDialog() {
         if (Switch("##teamhere", Tr("이 PC에서도 렌더"), &here)) TeamSetRenderHere(here);
         ImGui::EndChild();
 
+        // The other role: join someone else's team as a worker instead of hosting this one.
+        ImGui::SetCursorScreenPos(ImVec2(x0 - Dp(12.0f), footerY));
+        if (Button("##teamtojoin", Tr("다른 팀에 참여"), icon::UsersThree, ButtonKind::Ghost, ImVec2(0.0f, 40.0f))) {
+            teamDialogOpen_ = false;
+            OpenTeamJoinDialog();
+        }
+
         const bool canStart = !tc.joinCode.empty() && (ready > 0 || tc.renderHere);
         const float startW = Dp(156.0f), cancelW = Dp(96.0f);
         ImGui::SetCursorScreenPos(ImVec2(x1 - startW - Dp(10.0f) - cancelW, footerY));
@@ -369,16 +376,30 @@ void App::DrawTeamDialog() {
     if (close) teamDialogOpen_ = false;
 }
 
+void App::OpenTeamJoinDialog() {
+    teamJoinDialogOpen_ = true;
+    if (teamCodeBuf_[0] == '\0') {
+        const std::string code = FormatJoinCode(TeamSettings().workerJoinCode);
+        std::snprintf(teamCodeBuf_, sizeof(teamCodeBuf_), "%s", code.c_str());
+    }
+}
+
+// The lobby app bar's entry for joining someone else's team: a labelled button (an icon alone went unnoticed),
+// bordered and "참여 중" while this PC is a worker.
+const char* App::TeamJoinButtonLabel() const {
+    return TeamWorkerState().phase != TeamWorkerPhase::Off ? Tr("팀 렌더 참여 중") : Tr("팀 렌더 참여");
+}
+
+float App::TeamJoinButtonWidth() const {
+    return Dp(32.0f + 18.0f + 8.0f) + TextSize(Font::Semibold, size::Body, TeamJoinButtonLabel()).x;
+}
+
 void App::DrawTeamJoinButton(ImVec2 pos) {
     ImGui::SetCursorScreenPos(pos);
     const bool active = TeamWorkerState().phase != TeamWorkerPhase::Off;
-    if (IconButton("##teamjoin", icon::UsersThree, Tr("팀 렌더 참여"), active)) {
-        teamJoinDialogOpen_ = true;
-        if (teamCodeBuf_[0] == '\0') {
-            const std::string code = FormatJoinCode(TeamSettings().workerJoinCode);
-            std::snprintf(teamCodeBuf_, sizeof(teamCodeBuf_), "%s", code.c_str());
-        }
-    }
+    if (Button("##teamjoin", TeamJoinButtonLabel(), icon::UsersThree, active ? ButtonKind::Secondary : ButtonKind::Ghost,
+               ImVec2(TeamJoinButtonWidth() / Dpi(), 36.0f)))
+        OpenTeamJoinDialog();
 }
 
 void App::DrawTeamJoinDialog() {

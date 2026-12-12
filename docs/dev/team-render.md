@@ -118,7 +118,7 @@ A file the scene opens that is not in the manifest is reported in `missingFiles`
   settings. Idle shows the team code (`##teamcopy`, `##teamrotate`), the workers, `##teamhere`, `##teamstart`. While
   running it shows the phase, a progress bar, a segment strip and the workers; `##teamabort` cancels. Done offers
   `##teamreveal`.
-- Worker: the lobby top bar button `##teamjoin` (accent while active) opens `##teamjoindialog`: the code field
+- Worker: the lobby top bar button `##teamjoin` ("팀 렌더 참여", labelled; "팀 렌더 참여 중" with a border while active) or the host dialog's `##teamtojoin` ("다른 팀에 참여", closes the host dialog) opens `##teamjoindialog`: the code field
   `##teamcode` and `##teamjoinstart`, then the worker status and `##teamjoinstop`. Closing the dialog keeps the worker
   running.
 - The screens only read `TeamRenderStatus` / `TeamWorkerStatus` (`app/TeamSession.h`) and call the `App::Team*` entry

@@ -348,6 +348,9 @@ public:
     void DrawTeamDialog();
     void DrawTeamJoinDialog();
     void DrawTeamJoinButton(ImVec2 pos);
+    void OpenTeamJoinDialog();
+    const char* TeamJoinButtonLabel() const;
+    float TeamJoinButtonWidth() const;
     bool teamDialogOpen_ = false;
     bool teamJoinDialogOpen_ = false;
     double teamRange_[2] = {0.0, 0.0};
