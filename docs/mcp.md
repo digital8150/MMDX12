@@ -394,7 +394,9 @@ joined its team render them, and the coordinator merges the result. The tools wr
 - `team_status`: this PC's team (`ready`, `join_code`, `render_here`, workers with `online` / `busy` / `compatible`),
   the running team render (`phase`: idle, preparing, baking, hashing, confirming, verifying, uploading, rendering,
   merging, done, failed, cancelled; `bytes_done` / `bytes_total` and `files_done` / `files_total` of the current
-  transfer, `send` = what the render sends and what the server already holds, `segments`, `error`, `output` = the
+  transfer, `send` = what the render sends and what the server already holds, with `send.items` per item (`kind`:
+  character, prop, effect, stage, pack, motion, camera, audio, project, settings, physics, other; `name`, `files`, `bytes`,
+  `send_bytes`), `segments`, `error`, `output` = the
   merged MP4) and this PC's worker (`phase`, `segments_done`). A render started in the app waits in `confirming`
   until the user presses send in the dialog; `team_render` itself does not wait there.
 - `team_setup`: creates this PC's team on first use (asynchronous: poll `team_status` until `team.ready`), then

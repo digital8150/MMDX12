@@ -53,8 +53,10 @@ std::string Gigabytes(uint64_t bytes) {
     char buf[32];
     if (bytes >= (1ull << 30))
         std::snprintf(buf, sizeof(buf), "%.1f GB", (double)bytes / (double)(1ull << 30));
-    else
+    else if (bytes >= (1ull << 20) || bytes == 0)
         std::snprintf(buf, sizeof(buf), "%.0f MB", (double)bytes / (double)(1ull << 20));
+    else
+        std::snprintf(buf, sizeof(buf), "%.0f KB", std::max(1.0, (double)bytes / 1024.0));
     return buf;
 }
 
@@ -236,7 +238,9 @@ void App::DrawTeamDialogs() {
 
 void App::DrawTeamDialog() {
     ImVec2 a, b;
-    BeginDialogHost("##teamdialog", 520.0f, 640.0f, a, b);
+    // The send list gets the room it needs (BeginDialogHost clamps to the window).
+    BeginDialogHost("##teamdialog", 520.0f, TeamRenderState().phase == TeamRenderPhase::Confirming ? 860.0f : 640.0f,
+                    a, b);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const Palette& p = P();
     const TeamConfig& tc = TeamSettings();
@@ -328,37 +332,114 @@ void App::DrawTeamDialog() {
         close = Button("##teamcancel", Tr("취소"), nullptr, ButtonKind::Secondary, ImVec2(96, 40));
         ImGui::SameLine(0.0f, Dp(10.0f));
         ImGui::BeginDisabled(!canStart);
-        if (Button("##teamstart", Tr("팀 렌더 시작"), icon::UsersThree, ButtonKind::Primary, ImVec2(156, 40)))
+        if (Button("##teamstart", Tr("팀 렌더 시작"), icon::UsersThree, ButtonKind::Primary, ImVec2(156, 40))) {
             teamAutoConfirm_ = false;   // the dialog asks before sending
             TeamStartRender(teamRange_[0], teamRange_[1]);
+        }
         ImGui::EndDisabled();
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
     } else if (st.phase == TeamRenderPhase::Confirming) {
-        // Before anything leaves this PC: what this render sends, where, and for how long.
+        // Before anything leaves this PC: what this render sends, item by item, where, and for how long.
         Text(dl, Font::Semibold, size::Title, ImVec2(x0, y), p.ink, PhaseLabel(st.phase));
-        y += Dp(40.0f);
-        const std::string big = std::to_string(st.send.files) + Tr("개 파일 · ") + Gigabytes(st.send.bytes);
+        y += Dp(36.0f);
+        const std::string big = Gigabytes(st.send.bytes) + Tr(" 보냄");
         Text(dl, Font::Bold, size::Heading, ImVec2(x0, y), p.ink, big.c_str());
+        {
+            char subBuf[160];
+            std::snprintf(subBuf, sizeof(subBuf), Tr("항목 %d개"), (int)st.items.size());
+            std::string sub = subBuf;
+            if (st.send.skipBytes > 0) {
+                std::snprintf(subBuf, sizeof(subBuf), Tr(" · 서버에 이미 있는 %s 제외"), Gigabytes(st.send.skipBytes).c_str());
+                sub += subBuf;
+            }
+            const ImVec2 bs = TextSize(Font::Bold, size::Heading, big.c_str());
+            Text(dl, Font::Regular, size::Small, ImVec2(x0 + bs.x + Dp(12.0f), y + Dp(9.0f)), p.ink3, sub.c_str());
+        }
         y += Dp(40.0f);
+
+        // The list: one row per item, scrolls when long.
+        const float listBottom = footerY - Dp(132.0f);
+        dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), p.line, Dp(1.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x0, y + Dp(1.0f)));
+        ImGui::BeginChild("##teamsenditems", ImVec2(x1 - x0, std::max(Dp(80.0f), listBottom - y - Dp(2.0f))),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        {
+            ImDrawList* ldl = ImGui::GetWindowDrawList();
+            const float rowH = Dp(46.0f);
+            const float lx0 = ImGui::GetCursorScreenPos().x;
+            const float lx1 = lx0 + ImGui::GetContentRegionAvail().x;
+            const auto kindIcon = [](const std::string& k) {
+                if (k == "character") return icon::User;
+                if (k == "prop") return icon::Cube;
+                if (k == "effect") return icon::Sparkle;
+                if (k == "stage") return icon::Mountains;
+                if (k == "pack") return icon::Palette;
+                if (k == "motion") return icon::FilmStrip;
+                if (k == "camera") return icon::VideoCamera;
+                if (k == "audio") return icon::MusicNotes;
+                if (k == "physics") return icon::Atom;
+                if (k == "settings") return icon::Sliders;
+                return icon::FolderSimple;
+            };
+            const auto kindLabel = [](const std::string& k) -> const char* {
+                if (k == "character") return Tr("캐릭터");
+                if (k == "prop") return Tr("소품");
+                if (k == "effect") return Tr("이펙트 오브젝트");
+                if (k == "stage") return Tr("스테이지");
+                if (k == "pack") return Tr("셰이더 팩");
+                if (k == "motion") return Tr("모션");
+                if (k == "camera") return Tr("카메라");
+                if (k == "audio") return Tr("음악");
+                if (k == "project") return Tr("프로젝트");
+                if (k == "physics") return Tr("물리 기록");
+                if (k == "settings") return Tr("렌더 설정");
+                return Tr("기타 파일");
+            };
+            for (const TeamRenderStatus::SendItem& item : st.items) {
+                const ImVec2 r0 = ImGui::GetCursorScreenPos();
+                const float cy = r0.y + rowH * 0.5f;
+                Icon(ldl, kindIcon(item.kind), Dp(18.0f), ImVec2(r0.x + Dp(12.0f), cy), p.ink2);
+                const char* label = kindLabel(item.kind);
+                const std::string& title = item.name.empty() ? std::string(label) : item.name;
+                const std::string size = Gigabytes(item.bytes);
+                const ImVec2 ss = TextSize(Font::Regular, size::Body, size.c_str());
+                const bool onServer = item.sendBytes == 0;
+                // Only what the server already holds is marked: everything else in the list is sent.
+                const char* state = onServer ? Tr("서버에 있음") : item.sendBytes < item.bytes ? Tr("일부 서버에 있음") : "";
+                const ImVec2 sts = TextSize(Font::Regular, size::Caption, state);
+                const float rightW = std::max(ss.x, sts.x);
+                TextEllipsis(ldl, Font::Semibold, size::Body, ImVec2(r0.x + Dp(32.0f), cy - Dp(19.0f)),
+                             lx1 - rightW - Dp(16.0f), p.ink, title.c_str());
+                std::string meta = item.name.empty() ? std::string() : std::string(label) + " · ";
+                char filesBuf[64];
+                std::snprintf(filesBuf, sizeof(filesBuf), Tr("파일 %d개"), item.files);
+                meta += filesBuf;
+                Text(ldl, Font::Regular, size::Caption, ImVec2(r0.x + Dp(32.0f), cy + Dp(2.0f)), p.ink3, meta.c_str());
+                Text(ldl, Font::Regular, size::Body, ImVec2(lx1 - Dp(4.0f) - ss.x, cy - Dp(19.0f)),
+                     onServer ? p.ink3 : p.ink, size.c_str());
+                Text(ldl, Font::Regular, size::Caption, ImVec2(lx1 - Dp(4.0f) - sts.x, cy + Dp(2.0f)),
+                     onServer ? p.ink3 : p.accentInk, state);
+                ldl->AddLine(ImVec2(lx0, r0.y + rowH - Dp(0.5f)), ImVec2(lx1, r0.y + rowH - Dp(0.5f)), p.line,
+                             Dp(1.0f));
+                ImGui::Dummy(ImVec2(lx1 - lx0, rowH));
+            }
+        }
+        ImGui::EndChild();
+        y = listBottom + Dp(14.0f);
+
         char line[512];
         std::snprintf(line, sizeof(line), Tr("이 장면의 파일을 팀 렌더 서버(%s)로 보냅니다."),
                       ServerHost(tc.server).c_str());
-        std::string skip;
-        if (st.send.skipFiles > 0)
-            skip = Tr("서버에 이미 있는 ") + std::to_string(st.send.skipFiles) + Tr("개 파일(") +
-                   Gigabytes(st.send.skipBytes) + Tr(")은 다시 보내지 않습니다.");
         const char* lines[] = {
             line,
-            skip.c_str(),
             Tr("보낸 파일은 같은 팀 코드로 참여한 PC만 받을 수 있습니다. 마지막으로 쓴 날부터 30일 뒤에 지웁니다."),
             Tr("모델, 모션, 음악을 다른 PC로 보내도 되는지는 각 파일의 이용 조건을 확인해야 합니다."),
         };
         for (const char* l : lines) {
-            if (!l[0]) continue;
-            dl->AddCircleFilled(ImVec2(x0 + Dp(4.0f), y + Dp(9.5f)), Dp(2.0f), p.ink3);
+            dl->AddCircleFilled(ImVec2(x0 + Dp(4.0f), y + Dp(8.5f)), Dp(2.0f), p.ink3);
             ImGui::SetCursorScreenPos(ImVec2(x0 + Dp(14.0f), y));
-            Paragraph(l, x1 - x0 - Dp(14.0f), p.ink2, size::Body);
-            y = ImGui::GetCursorScreenPos().y + Dp(10.0f);
+            Paragraph(l, x1 - x0 - Dp(14.0f), p.ink3, size::Small);
+            y = ImGui::GetCursorScreenPos().y + Dp(6.0f);
         }
         const float sendW = Dp(156.0f);
         ImGui::SetCursorScreenPos(ImVec2(x1 - sendW - Dp(10.0f) - Dp(96.0f), footerY));

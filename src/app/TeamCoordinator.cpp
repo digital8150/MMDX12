@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -727,6 +728,28 @@ void App::UpdateTeamUnguarded() {
             // loaded stages bundle (all of a stage's packs are wired to its materials / sockets / screens).
             std::set<std::string> usedPacks;
             std::set<std::string> usedStages;
+            // What the host sees in the send list: folders (or single files) that make one item each. A file goes
+            // to the deepest root holding it (a stage's pack shows as the pack, not the stage).
+            struct ItemRoot {
+                std::string path;   // lower-case, normalized
+                TeamRenderStatus::SendItem item;
+            };
+            std::vector<ItemRoot> itemRoots;
+            const std::string projectName = studio_ ? PathToUtf8(studio_->projectPath.stem()) : std::string();
+            const auto addRoot = [&](const std::filesystem::path& path, const char* kind, const std::string& name) {
+                if (path.empty()) return;
+                std::error_code rootEc;
+                const std::filesystem::path abs = std::filesystem::absolute(path, rootEc).lexically_normal();
+                std::string key = ToLowerAscii(PathToUtf8(abs));
+                while (!key.empty() && (key.back() == '\\' || key.back() == '/')) key.pop_back();
+                // A model straight in the library root would claim the whole library.
+                const std::string lib = ToLowerAscii(PathToUtf8(ResolveLibraryPath().lexically_normal()));
+                if (key.empty() || key == lib || key.size() <= 3) return;
+                TeamRenderStatus::SendItem item;
+                item.kind = kind;
+                item.name = name.empty() ? PathToUtf8(abs.filename()) : name;
+                itemRoots.push_back({std::move(key), std::move(item)});
+            };
             const auto usePack = [&](const std::string& id) {
                 if (!id.empty()) usedPacks.insert(id);
             };
@@ -762,6 +785,7 @@ void App::UpdateTeamUnguarded() {
                 packStates[pack.id] = statusName(pack.status);
                 if (pack.source != PackSource::BuiltIn) {
                     named.push_back(pack.dir);
+                    addRoot(pack.dir, "pack", pack.name.Get(PackLanguage()));
                     ++sentPacks;
                 }
             }
@@ -772,10 +796,29 @@ void App::UpdateTeamUnguarded() {
                 }
                 packStates[pack.id] = statusName(pack.status);
                 named.push_back(pack.dir);
+                addRoot(pack.dir, "pack", pack.name.Get(PackLanguage()));
                 ++sentPacks;
             }
             LOG_INFO("team render: %zu shader packs used by the scene go with the job, %zu unused ones stay here",
                      sentPacks, skippedPacks);
+            if (studio_) {
+                for (const auto& m : studio_->models) {
+                    if (!m || m->path.empty()) continue;
+                    if (m->kind == studio::ModelKind::Stage || m->stageUid != 0) {
+                        if (m->stageUid == 0) addRoot(m->path.parent_path(), "stage", m->name);
+                        continue;   // a stage's parts show as the stage
+                    }
+                    const char* kind = m->kind == studio::ModelKind::Prop     ? "prop"
+                                       : m->kind == studio::ModelKind::Effect ? "effect"
+                                                                              : "character";
+                    addRoot(m->path.parent_path(), kind, m->name);
+                }
+                for (const studio::StudioStage& st : studio_->stages)
+                    if (st.manifest)
+                        addRoot(st.manifestPath.parent_path(), "stage",
+                                st.manifest->name.Empty() ? st.manifest->id : st.manifest->name.Get(PackLanguage()));
+                addRoot(studio_->audioPath, "audio", PathToUtf8(studio_->audioPath.stem()));
+            }
             for (const ColorLutEntry& lut : luts_)
                 if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
             // Folders go whole; a worker treats a file absent inside one as absent here too.
@@ -879,7 +922,7 @@ void App::UpdateTeamUnguarded() {
             state.backgroundFinished = false;
             state.thread = std::thread([this, files = std::move(files), cfg, serverUrl, ownerTeamId, ownerToken,
                                         runWorkerHere, requiresDlss, requiresDxr, exportDir,
-                                        autoConfirm]() mutable {
+                                        autoConfirm, itemRoots = std::move(itemRoots), projectName]() mutable {
                 CoordinatorRuntime& runtime = Coordinator();
                 struct CompletionFlag {
                     std::atomic<bool>& finished;
@@ -988,10 +1031,65 @@ void App::UpdateTeamUnguarded() {
                         ++send.skipFiles;
                         send.skipBytes += f.size;
                     }
+                    // By item: the deepest root holding the file, else the snapshot's own names, else its folder.
+                    std::vector<TeamRenderStatus::SendItem> items;
+                    std::map<std::pair<std::string, std::string>, size_t> itemIndex;
+                    std::set<std::string> countedSend;
+                    for (const auto& f : files) {
+                        TeamRenderStatus::SendItem key;
+                        const std::string abs = ToLowerAscii(PathToUtf8(f.abs.lexically_normal()));
+                        size_t best = 0;
+                        for (const ItemRoot& r : itemRoots) {
+                            const bool inside = abs == r.path || (abs.size() > r.path.size() &&
+                                                                  abs.compare(0, r.path.size(), r.path) == 0 &&
+                                                                  (abs[r.path.size()] == '\\' || abs[r.path.size()] == '/'));
+                            if (inside && r.path.size() > best) {
+                                best = r.path.size();
+                                key = r.item;
+                            }
+                        }
+                        if (key.kind.empty()) {
+                            const std::string file = PathToUtf8(f.abs.filename());
+                            const std::string stem = PathToUtf8(f.abs.stem());
+                            if (f.jobPath.rfind("physics/", 0) == 0) {
+                                key.kind = "physics";
+                            } else if (f.jobPath == "settings.ini") {
+                                key.kind = "settings";
+                            } else if (f.jobPath.rfind("scene/", 0) == 0 && f.abs.extension() == L".mmdxproj") {
+                                key.kind = "project";
+                                key.name = projectName;
+                            } else if (f.jobPath.rfind("scene/", 0) == 0 && stem.rfind("scene - ", 0) == 0) {
+                                key.name = stem.substr(8);
+                                key.kind = key.name == "camera" ? "camera" : "motion";
+                                if (key.kind == "camera") key.name.clear();
+                            } else {
+                                key.kind = "other";
+                                key.name = PathToUtf8(f.abs.parent_path().filename());
+                            }
+                        }
+                        auto [it, added] = itemIndex.try_emplace({key.kind, key.name}, items.size());
+                        if (added) items.push_back(key);
+                        TeamRenderStatus::SendItem& item = items[it->second];
+                        ++item.files;
+                        item.bytes += f.size;
+                        if (needed.count(f.sha) && countedSend.insert(f.sha).second) item.sendBytes += f.size;
+                    }
+                    static const char* kOrder[] = {"character", "prop", "effect", "stage", "pack", "motion",
+                                                   "camera", "audio", "project", "settings", "physics", "other"};
+                    const auto rank = [](const std::string& kind) {
+                        for (int i = 0; i < (int)std::size(kOrder); ++i)
+                            if (kind == kOrder[i]) return i;
+                        return (int)std::size(kOrder);
+                    };
+                    std::stable_sort(items.begin(), items.end(), [&](const auto& x, const auto& y) {
+                        if (rank(x.kind) != rank(y.kind)) return rank(x.kind) < rank(y.kind);
+                        return x.bytes > y.bytes;
+                    });
                     runtime.sendConfirmed = false;
                     {
                         std::lock_guard lock(runtime.mutex);
                         runtime.status.send = send;
+                        runtime.status.items = std::move(items);
                     }
                     SetPhase(TeamRenderPhase::Confirming);
                     while (!runtime.cancel.load() && !runtime.sendConfirmed.load())

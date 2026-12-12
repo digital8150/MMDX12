@@ -67,6 +67,14 @@ struct TeamRenderStatus {
     int filesDone = 0, filesTotal = 0;   // Hashing / Uploading: files hashed / blobs sent
     // Confirming: what this render sends to the team server, and what the server already holds
     struct Send { int files = 0, skipFiles = 0; uint64_t bytes = 0, skipBytes = 0; } send;
+    // Confirming: the same, by item (a character, the stage, a pack, a motion, the song, the physics recording ...).
+    // kind: character | prop | effect | stage | pack | motion | camera | audio | project | settings | physics | other.
+    struct SendItem {
+        std::string kind, name;
+        int files = 0;
+        uint64_t bytes = 0, sendBytes = 0;   // all of the item / the part the server does not hold yet
+    };
+    std::vector<SendItem> items;
     std::vector<TeamSegmentStatus> segments;
     std::vector<TeamWorkerInfo> workers;   // the team's workers (refreshed every few seconds while active)
     double elapsedSeconds = 0.0;

@@ -85,6 +85,11 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
                                  {"elapsed_seconds", st.phase == TeamRenderPhase::Idle ? 0.0 : st.elapsedSeconds},
                                  {"error", st.error},
                                  {"output", PathToUtf8(st.output)}};
+        nlohmann::json items = nlohmann::json::array();
+        for (const TeamRenderStatus::SendItem& it : st.items)
+            items.push_back({{"kind", it.kind}, {"name", it.name}, {"files", it.files}, {"bytes", it.bytes},
+                             {"send_bytes", it.sendBytes}});
+        render["send"]["items"] = std::move(items);
         nlohmann::json segments = nlohmann::json::array();
         for (const TeamSegmentStatus& s : st.segments)
             segments.push_back({{"index", s.index}, {"start", s.start}, {"end", s.end}, {"state", s.state},
