@@ -1733,6 +1733,8 @@ const Entry kEnglish[] = {
     {"팀 렌더 참여 중", "In Team Render"},
     {"다른 팀에 참여", "Join another team"},
     {"구간 ", "Segment "},
+    {"꺼진 워커 ", "Hidden: "},
+    {"대는 목록에서 뺐습니다", " offline workers"},
     {"참여 중단", "Leave team"},
     {"작업 파일을 받고 있습니다", "Downloading the job files"},
     {"완성한 구간을 보내고 있습니다", "Sending the finished segment"},

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "app/Icons.h"
 #include "app/TeamSession.h"
@@ -148,12 +149,13 @@ float WorkerRow(ImDrawList* dl, float x0, float x1, float y, const TeamWorkerInf
     const bool dim = !wk.online || !wk.compatible;
     const ImU32 ink = dim ? p.ink3 : p.ink;
     Icon(dl, icon::DesktopTower, 18.0f, ImVec2(x0 + Dp(10.0f), y + Dp(18.0f)), dim ? p.ink3 : p.ink2);
+    // an offline worker is just off, whatever build it last ran (each restart joins as a new worker)
     const char* state = stateOverride       ? stateOverride
-                        : !wk.compatible ? Tr("버전이 다릅니다")
                         : !wk.online     ? Tr("꺼짐")
+                        : !wk.compatible ? Tr("버전이 다릅니다")
                         : wk.busy        ? Tr("렌더 중")
                                          : Tr("대기");
-    const ImU32 stateCol = !wk.compatible ? p.warn : (wk.online && wk.busy) ? p.accentInk : p.ink3;
+    const ImU32 stateCol = !wk.online ? p.ink3 : !wk.compatible ? p.warn : wk.busy ? p.accentInk : p.ink3;
     const ImVec2 ss = TextSize(Font::Regular, size::Small, state);
     Text(dl, Font::Regular, size::Small, ImVec2(x1 - ss.x, y + Dp(10.0f)), stateCol, state);
     const float textMax = x1 - ss.x - Dp(16.0f);
@@ -161,6 +163,17 @@ float WorkerRow(ImDrawList* dl, float x0, float x1, float y, const TeamWorkerInf
     TextEllipsis(dl, Font::Regular, size::Caption, ImVec2(x0 + Dp(30.0f), y + Dp(21.0f)), textMax, p.ink3,
                  wk.gpu.c_str());
     return Dp(42.0f);
+}
+
+// Workers that are off are left out of the list (every restart of a worker joins as a new worker, so old entries pile
+// up): one line counts them. Returns the line's height.
+float OfflineWorkersLine(ImDrawList* dl, float x0, float y, const std::vector<TeamWorkerInfo>& workers) {
+    int off = 0;
+    for (const TeamWorkerInfo& wk : workers) off += !wk.online;
+    if (off == 0) return 0.0f;
+    const std::string line = Tr("꺼진 워커 ") + std::to_string(off) + Tr("대는 목록에서 뺐습니다");
+    Text(dl, ui::Font::Regular, ui::size::Caption, ImVec2(x0 + Dp(10.0f), y + Dp(6.0f)), P().ink3, line.c_str());
+    return Dp(28.0f);
 }
 
 }  // namespace
@@ -235,15 +248,20 @@ void App::DrawTeamDialog() {
         SectionLabel(Tr("워커"));
         y = ImGui::GetCursorScreenPos().y + Dp(2.0f);
         const float listBottom = footerY - Dp(64.0f);
-        if (st.workers.empty()) {
+        bool anyOnline = false;
+        for (const TeamWorkerInfo& wk : st.workers) anyOnline |= wk.online;
+        if (!anyOnline) {
             ImGui::SetCursorScreenPos(ImVec2(x0, y + Dp(4.0f)));
             Paragraph(Tr("다른 PC에서 팀 코드로 참여하면 여기에 나타납니다."), x1 - x0, p.ink3);
+            y = ImGui::GetCursorScreenPos().y;
         } else {
             for (const TeamWorkerInfo& wk : st.workers) {
+                if (!wk.online) continue;
                 if (y + Dp(42.0f) > listBottom) break;
                 y += WorkerRow(dl, x0, x1, y, wk, nullptr);
             }
         }
+        if (y + Dp(28.0f) <= listBottom) OfflineWorkersLine(dl, x0, y, st.workers);
 
         ImGui::SetCursorScreenPos(ImVec2(x0, footerY - Dp(52.0f)));
         // Switch spans the content region: a child as wide as the panel keeps it inside (the host covers the window)
@@ -324,6 +342,7 @@ void App::DrawTeamDialog() {
             SectionLabel(Tr("워커"));
             y = ImGui::GetCursorScreenPos().y + Dp(2.0f);
             for (const TeamWorkerInfo& wk : st.workers) {
+                if (!wk.online) continue;
                 if (y + Dp(42.0f) > footerY - Dp(16.0f)) break;
                 // the segment this worker holds: its progress replaces the generic state
                 char seg[48] = {};

@@ -9,7 +9,8 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
 - **Coordinator** = the PC that starts the render (lobby render dialog or studio render dialog, "팀 렌더" on).
   1. Loads the scene as for a normal video render.
   2. **Bakes physics** over the job's whole frame range on the CPU (same pose path, same frame times, same reset at the
-     first frame as a single-PC render) into physics tracks.
+     first frame as a single-PC render) into physics tracks. The bake owns the models while it runs: the frame loop
+     neither updates nor draws the scene (it would step physics between bake frames), and the bake gets ~80 ms a frame.
   3. **Collects the scene's inputs** (see "Render inputs"), hashes them (path+size+mtime hash cache), then
      **preflights**: lays the job out as a worker would and renders its first frame in an isolated
      `--team-segment` child (phase "Verifying"), so a job that would fail on a worker fails here, before any upload.
@@ -33,7 +34,8 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
    git-listed files under `src/`, `shaders/`, `external/`, `cmake/` and `CMakeLists.txt`, line endings ignored) and
    the runtime shader files under `<exe>/shaders`. The server only gives a job's segments to workers that joined with
    the same id, and the child refuses a manifest with another one. Two builds of the same version from different
-   commits, or a locally edited runtime shader, no longer pass as equal.
+   commits, or a locally edited runtime shader, no longer pass as equal. The build mirrors `shaders/` into
+   `<exe>/shaders` (`tools/mirror_dir.py`): a plain copy kept files later commits deleted, and those changed the id.
 2. Physics is never simulated on a worker. `ModelInstance` replays the coordinator's recorded `PhysicsWorld` results
    per frame (the exact `BoneResult` list Bullet produced), so hair/skirts are identical across segment boundaries.
 3. Same inputs: identical files (by hash), the coordinator's settings snapshot (`mmdx12.ini` text, applied read-only in

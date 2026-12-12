@@ -146,9 +146,17 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/main.cpp)
   add_executable(MMDX12 WIN32 src/main.cpp)
   # dbghelp: the crash handler in main.cpp (SymInitialize / StackWalk64 / SymFromAddr).
   target_link_libraries(MMDX12 PRIVATE mmdx_app dbghelp)
-  # Shaders are compiled at runtime; keep the copy next to the exe in sync on every build.
-  add_custom_target(copy_shaders ALL
-    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/shaders ${CMAKE_BINARY_DIR}/bin/shaders)
+  # Shaders are compiled at runtime; keep the copy next to the exe in sync on every build. A mirror, not a copy: a file
+  # left over from an older commit would change the Team Render build id (team/TeamBuildId.cpp hashes this folder).
+  if(Python3_Interpreter_FOUND)
+    add_custom_target(copy_shaders ALL
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/mirror_dir.py ${CMAKE_SOURCE_DIR}/shaders
+              ${CMAKE_BINARY_DIR}/bin/shaders
+      VERBATIM)
+  else()
+    add_custom_target(copy_shaders ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/shaders ${CMAKE_BINARY_DIR}/bin/shaders)
+  endif()
   add_custom_target(copy_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets ${CMAKE_BINARY_DIR}/bin/assets)
   add_dependencies(MMDX12 copy_shaders copy_assets)

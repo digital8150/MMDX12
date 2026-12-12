@@ -1324,6 +1324,11 @@ void App::RenderFrame() {
     } else if (offline_.background && scene_ && screen_ == Screen::Select) {
         RecordOfflineFrame(cmd);          // the sample render behind the dialog: nothing is presented
         renderer_.ClearBackBuffer(cmd);   // the UI draws on a clean surface as usual
+    } else if (teamBake_.active) {
+        // Team Render physics bake: the bake owns the models' poses and physics (TeamBakeStep). Updating the scene
+        // here would step their physics between bake frames (the recording would depend on frame timing), and
+        // drawing it only takes time from the bake. The team dialog shows the progress.
+        renderer_.ClearBackBuffer(cmd);
     } else {
         bool studioGi = false;
         if (screen_ == Screen::Studio && studio_) {

@@ -588,7 +588,8 @@ void App::UpdateTeamUnguarded() {
         });
     }
     if (state.status.phase == TeamRenderPhase::Baking) {
-        if (TeamBakeStep(0.006)) {
+        // Most of the frame: the scene is not drawn during the bake (RenderFrame), the dialog stays responsive.
+        if (TeamBakeStep(0.08)) {
             SetPhase(TeamRenderPhase::Hashing);
             const VideoRenderConfig cfg = ActiveVideoConfig();
             auto toJobPath = [&](const std::filesystem::path& path) {
