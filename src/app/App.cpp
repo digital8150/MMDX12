@@ -561,6 +561,10 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.teamSegment = next();
         } else if (arg == L"--team-export-job") {
             opt.teamExportJob = next();
+        } else if (arg == L"--team-render") {
+            opt.teamRender = true;
+        } else if (arg == L"--team-join") {
+            opt.teamJoin = WideToUtf8(next());
         } else if (arg == L"--team-merge") {
             opt.teamMerge = next();
         } else if (arg == L"--team-physics-selftest") {
@@ -787,6 +791,11 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     nicknameEdit_[sizeof(nicknameEdit_) - 1] = '\0';
     std::filesystem::path libPath = ResolveLibraryPath();
     RefreshColorLuts();
+    if (!options_.teamJoin.empty() && options_.teamSegment.empty() && rendererOk) {
+        // Passing the code on the command line is the same consent as pressing 참여 after the data notice.
+        TeamAcceptNotice();
+        TeamWorkerStart(options_.teamJoin);
+    }
     std::string libUtf8 = PathToUtf8(libPath);
     std::strncpy(libraryPathEdit_, libUtf8.c_str(), sizeof(libraryPathEdit_) - 1);
     libraryPathEdit_[sizeof(libraryPathEdit_) - 1] = '\0';
@@ -907,7 +916,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
 
     ctx_.Shutdown();
     if (hwnd_) DestroyWindow(hwnd_);
-    return (teamSeg_.active || options_.teamPhysicsSelftest || !options_.teamExportJob.empty()) ? teamExitCode_ : 0;
+    return (teamSeg_.active || options_.teamPhysicsSelftest || !options_.teamExportJob.empty() || options_.teamRender) ? teamExitCode_ : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1622,7 +1631,7 @@ void App::ApplyStartScreen() {
 
     // One-shot command line auto-actions.
     if (options_.autoplay && selCharacter_ >= 0 && selSong_ >= 0) {
-        if (!options_.teamExportJob.empty()) {
+        if (!options_.teamExportJob.empty() || options_.teamRender) {
             TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
         } else {
             StartLobbyLoad(LoadTarget::Play, false);
@@ -2028,7 +2037,7 @@ void App::PollLoad() {
             loadError_ = Tr("GPU 리소스 생성 실패");
         }
         studioPackage_.reset();
-        if (ok && !options_.teamExportJob.empty()) {
+        if (ok && (!options_.teamExportJob.empty() || options_.teamRender)) {
             TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
             return;
         }

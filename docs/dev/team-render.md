@@ -21,6 +21,8 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
   its local blob cache, materializes a job folder, and runs a **child process**
   `MMDX12.exe --team-segment <jobdir>\segment.json` that renders one segment and exits. The worker heartbeats while
   the child runs, uploads the segment MP4 and reports `complete`. The coordinator may also run a worker for itself.
+  `MMDX12.exe --team-join <code>` joins as a worker at startup (render nodes; the flag counts as accepting the data
+  notice).
 
 ## Determinism rules (why segments join without a seam)
 1. Same app build: a job carries `appVersion` = the **build id** (`team::BuildId()`, `src/team/TeamBuildId.h`):

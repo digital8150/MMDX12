@@ -276,6 +276,9 @@ struct AppOptions {
     int mcp = -1;                     // --mcp (1), --no-mcp (0), auto (-1)
     std::filesystem::path teamSegment;      // --team-segment <segment.json>: Team Render worker child mode
     std::filesystem::path teamExportJob;    // --team-export-job <dir>
+    bool teamRender = false;                // --team-render: start a Team Render of the scene (--character/--song
+                                            // --autoplay, or --project) with this PC's team, quit when it is done
+    std::string teamJoin;                   // --team-join <code>: join that team as a worker at startup (render nodes)
     std::filesystem::path teamMerge;        // --team-merge <dir>
     bool teamPhysicsSelftest = false;       // --team-physics-selftest: hidden physics record/replay verification
     std::filesystem::path teamMergeSelftest; // --team-merge-selftest <json>: hidden merge verification

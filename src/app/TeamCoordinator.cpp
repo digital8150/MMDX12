@@ -1000,11 +1000,15 @@ void App::UpdateTeam() {
         std::filesystem::remove(state.output, ec);
         std::filesystem::remove_all(state.tempDir, ec);
     }
-    if (!options_.teamExportJob.empty() && state.status.phase == TeamRenderPhase::Failed) {
+    const bool cliRun = !options_.teamExportJob.empty() || options_.teamRender;
+    if (cliRun && (state.status.phase == TeamRenderPhase::Failed || state.status.phase == TeamRenderPhase::Cancelled)) {
+        if (state.status.phase == TeamRenderPhase::Failed)
+            LOG_ERROR("team render failed: %s", state.status.error.c_str());
         teamExitCode_ = 1;
         running_ = false;
     }
-    if (!options_.teamExportJob.empty() && state.status.phase == TeamRenderPhase::Done) {
+    if (cliRun && state.status.phase == TeamRenderPhase::Done) {
+        LOG_INFO("team render done: %s", PathToUtf8(state.status.output).c_str());
         teamExitCode_ = 0;
         running_ = false;
     }
