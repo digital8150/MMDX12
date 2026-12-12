@@ -122,6 +122,24 @@ if(NOT APP_SRC)
 endif()
 add_library(mmdx_app STATIC ${APP_SRC})
 target_include_directories(mmdx_app PUBLIC ${EXT}/miniaudio)
+# Team Render build identity (team/TeamBuildId.cpp): a hash of the sources that decide a frame, the same on every PC
+# that builds the same tree (tools/source_id.py). Regenerated on every build; the header only changes with the id.
+find_package(Python3 COMPONENTS Interpreter)
+set(MMDX_GEN_DIR ${CMAKE_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${MMDX_GEN_DIR})
+if(Python3_Interpreter_FOUND)
+  add_custom_target(source_id ALL
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/source_id.py --root ${CMAKE_SOURCE_DIR}
+            --out ${MMDX_GEN_DIR}/MmdxSourceId.h
+    BYPRODUCTS ${MMDX_GEN_DIR}/MmdxSourceId.h
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    VERBATIM)
+  add_dependencies(mmdx_app source_id)
+else()
+  message(STATUS "Python 3 not found: Team Render build id falls back to the version alone")
+  file(WRITE ${MMDX_GEN_DIR}/MmdxSourceId.h "#pragma once\n#define MMDX12_SOURCE_ID \"unknown\"\n")
+endif()
+target_include_directories(mmdx_app PRIVATE ${MMDX_GEN_DIR})
 target_link_libraries(mmdx_app PUBLIC mmdx_core mmdx_anim mmdx_render imgui winhttp mfplat mfreadwrite mfuuid)
 
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/main.cpp)

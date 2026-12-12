@@ -450,6 +450,9 @@ void ParseFile(const std::filesystem::path& file, int depth, const std::filesyst
 // Parsed-fx cache: parsing an .fx chain once per material is wasteful; validate with (size, mtime).
 struct CacheEntry {
     ParsedFx parsed;
+    // The files the parse read (FileAccessLog), recorded again on every cache hit: Team Render collects a scene's
+    // inputs from the log, and a hit reads nothing (docs/dev/team-render.md "Render inputs").
+    std::vector<std::filesystem::path> files;
     uintmax_t size = 0;
     std::filesystem::file_time_type mtime{};
     bool valid = false;
@@ -469,10 +472,14 @@ const ParsedFx* ParseFxCached(const std::filesystem::path& fx) {
     if (!e.valid || e.size != size || e.mtime != mtime) {
         e.parsed = ParsedFx{};
         std::set<std::string> visited;
+        const uint64_t mark = FileAccessLog::Mark();
         ParseFile(fx, 1, fx.parent_path(), e.parsed, visited);
+        e.files = FileAccessLog::Since(mark);
         e.size = size;
         e.mtime = mtime;
         e.valid = true;
+    } else {
+        for (const auto& f : e.files) FileAccessLog::Record(f);
     }
     return &e.parsed;
 }

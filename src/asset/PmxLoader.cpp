@@ -1,4 +1,5 @@
 #include "asset/PmxModel.h"
+#include "core/FileAccessLog.h"
 #include "asset/BinaryReader.h"
 #include "core/Log.h"
 #include "core/TextUtil.h"
@@ -938,6 +939,9 @@ std::filesystem::path PmxModel::ResolveTexturePath(int32_t index) const {
             }
         }
     }
+    // A miss is recorded too: Team Render tells a texture the coordinator also lacked (the manifest's "absent") from
+    // one it had and did not send, and a worker can only check a probe it can see (docs/dev/team-render.md).
+    FileAccessLog::Record(p);
     return {};
 }
 

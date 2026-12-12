@@ -12,8 +12,11 @@
 #include "core/FileAccessLog.h"
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "core/NetUtil.h"
 #include "core/TextUtil.h"
 #include "studio/StudioProject.h"
+#include "render/ShaderPack.h"
+#include "team/TeamBuildId.h"
 
 #include <mfapi.h>
 #include <mferror.h>
@@ -27,6 +30,8 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 
 namespace mmdx {
@@ -70,18 +75,24 @@ bool IsJobRelativePath(const std::string& s) {
     return starts("library/") || starts("content/") || starts("ext/");
 }
 
-// Rewrites an absolute or project-relative path field in a saved .mmdxproj JSON with `toJobPath`.
-void RewriteJsonPathField(nlohmann::json& obj, const char* key, const std::filesystem::path& origProjectDir,
-                          const std::function<std::string(const std::filesystem::path&)>& toJobPath) {
-    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return;
+// Rewrites an absolute or project-relative path field in a saved .mmdxproj JSON with `toJobPath` and lists the
+// absolute path in `referenced` (the job sends it: a file, or a folder whole). False when the path cannot be mapped:
+// the project would keep a path that exists only on this PC.
+bool RewriteJsonPathField(nlohmann::json& obj, const char* key, const std::filesystem::path& origProjectDir,
+                          const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+                          std::vector<std::filesystem::path>& referenced) {
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return true;
     const std::string raw = obj[key].get<std::string>();
-    if (raw.empty()) return;
+    if (raw.empty() || raw == "-") return true;
     std::filesystem::path p = Utf8ToPath(raw);
     if (p.is_relative() && !origProjectDir.empty()) p = origProjectDir / p;
     std::error_code ec;
     p = std::filesystem::absolute(p, ec).lexically_normal();
     const std::string mapped = toJobPath(p);
-    if (!mapped.empty()) obj[key] = mapped;
+    if (mapped.empty()) return false;
+    obj[key] = mapped;
+    referenced.push_back(p);
+    return true;
 }
 
 // Resolves a job-relative path ("library/...", "content/...", "ext/...") in a .mmdxproj JSON against `rootDir`.
@@ -498,12 +509,22 @@ bool App::TeamDescribeScene(const std::function<std::string(const std::filesyste
         } catch (...) {
             return false;
         }
+        std::vector<std::filesystem::path> referenced;
+        std::string unmapped;
         VisitProjectJsonPaths(pj, [&](nlohmann::json& obj, const char* key) {
-            RewriteJsonPathField(obj, key, tmpDir, toJobPath);
+            if (!RewriteJsonPathField(obj, key, tmpDir, toJobPath, referenced) && unmapped.empty())
+                unmapped = obj[key].get<std::string>();
         });
+        if (!unmapped.empty()) {
+            LOG_ERROR("TeamDescribeScene: project path cannot go into the job: %s", unmapped.c_str());
+            return false;
+        }
         if (!studio::WriteFileAtomic(projFile, pj.dump(2), &err)) return false;
 
         extraFiles.push_back(projFile);
+        // Every file / folder the project names goes whole (texture folders, gobos, sky maps: read by the scene at
+        // any time, some only when a frame needs them).
+        for (const auto& path : referenced) extraFiles.push_back(path);
         for (const auto& entry : std::filesystem::directory_iterator(tmpDir, ec)) {
             if (entry.is_regular_file() && entry.path() != projFile) extraFiles.push_back(entry.path());
         }
@@ -590,6 +611,64 @@ bool App::TeamDescribeScene(const std::function<std::string(const std::filesyste
     return true;
 }
 
+nlohmann::json App::TeamResolvedLobbyAssets(
+    const nlohmann::json& scene, const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+    const std::set<std::string>& shipped) const {
+    // A path as a shipped job path, or "" (never read by the coordinator's scene, so not an input).
+    const auto job = [&](const std::filesystem::path& p) -> std::string {
+        if (p.empty()) return {};
+        std::string j = ToLowerAscii(toJobPath(p));
+        return shipped.count(j) ? j : std::string();
+    };
+    const auto jobList = [&](const std::vector<std::filesystem::path>& list) {
+        std::set<std::string> out;
+        for (const auto& p : list)
+            if (std::string j = job(p); !j.empty()) out.insert(std::move(j));
+        return nlohmann::json(std::vector<std::string>(out.begin(), out.end()));
+    };
+    const auto find = [](const auto& vec, const std::string& id) -> int {
+        const std::string needle = ToLowerAscii(id);
+        for (size_t i = 0; i < vec.size(); ++i)
+            if (ToLowerAscii(vec[i].id) == needle) return (int)i;
+        return -1;
+    };
+    nlohmann::json out = nlohmann::json::object();
+    std::set<std::string> charIds;
+    charIds.insert(scene.value("characterId", ""));
+    if (scene.contains("formation") && scene["formation"].is_array())
+        for (const auto& f : scene["formation"]) charIds.insert(f.value("characterId", ""));
+    nlohmann::json chars = nlohmann::json::object();
+    for (const std::string& id : charIds) {
+        if (id.empty()) continue;
+        const int i = find(library_.characters, id);
+        chars[ToLowerAscii(id)] = i < 0 ? std::string("?") : job(library_.characters[(size_t)i].modelPath);
+    }
+    out["characters"] = std::move(chars);
+    if (const int i = find(library_.songs, scene.value("songId", "")); i >= 0) {
+        const SongAsset& s = library_.songs[(size_t)i];
+        nlohmann::json parts = nlohmann::json::array();
+        for (const SongPart& part : s.parts) {
+            const std::string dance = job(part.danceVmd);
+            if (dance.empty()) continue;
+            parts.push_back({{"dance", dance}, {"extras", jobList(part.extraVmds)}});
+        }
+        out["song"] = {{"dance", job(s.danceVmd)},      {"extras", jobList(s.extraVmds)},
+                       {"camera", job(s.cameraVmd)},     {"audio", job(s.audioPath)},
+                       {"stageMotion", job(s.stageVmd)}, {"overlay", job(s.overlayVideo)},
+                       {"background", job(s.backgroundVideo)}, {"parts", std::move(parts)},
+                       {"motionFps", s.motionFps}};
+    } else {
+        out["song"] = "?";
+    }
+    if (const std::string stageId = scene.value("stageId", ""); !stageId.empty()) {
+        const int i = find(library_.stages, stageId);
+        out["stage"] = i < 0 ? nlohmann::json("?")
+                             : nlohmann::json{{"parts", jobList(library_.stages[(size_t)i].parts)},
+                                              {"manifest", job(library_.stages[(size_t)i].manifestPath)}};
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Worker child mode: --team-segment <segment.json>
 // ---------------------------------------------------------------------------
@@ -655,6 +734,23 @@ bool App::TeamSegmentInitEarly() {
         return earlyFail(Tr("매니페스트에 장면 정보가 없습니다"));
     }
     teamSeg_.sceneJson = man["scene"];
+    teamSeg_.manifestJson = man;
+    // The same build (team/TeamBuildId.h) and the same runtime DLLs the job's frames depend on, or no frame at all.
+    if (man.value("appVersion", std::string()) != team::BuildId()) {
+        LOG_ERROR("team segment: build %s, job %s", team::BuildId().c_str(),
+                  man.value("appVersion", std::string()).c_str());
+        return earlyFail(Tr("이 PC의 MMDX12 빌드가 작업을 만든 PC와 다릅니다"));
+    }
+    if (man.contains("components") && man["components"].is_object()) {
+        for (const auto& [name, sha] : man["components"].items()) {
+            const std::string mine = net::Sha256OfFile(ExecutableDir() / Utf8ToPath(name), nullptr);
+            if (!sha.is_string() || mine != sha.get<std::string>()) {
+                LOG_ERROR("team segment: %s differs (job %s, here %s)", name.c_str(), sha.dump().c_str(),
+                          mine.empty() ? "missing" : mine.c_str());
+                return earlyFail(Tr("이 PC의 업스케일러 파일이 작업을 만든 PC와 다릅니다") + std::string(": ") + name);
+            }
+        }
+    }
     teamSeg_.jobStartSeconds = man.value("startSeconds", 0.0);
     teamSeg_.fps = man.value("fps", 60);
     teamSeg_.jobFrameCount = man.value("frameCount", 0);
@@ -719,9 +815,16 @@ bool App::TeamSegmentInitEarly() {
     return true;
 }
 
+static std::string CheckPackRegistry(const nlohmann::json& man);
+
 void App::TeamSegmentOnLibraryReady() {
     if (!teamSeg_.active || teamSeg_.started) return;
     teamSeg_.started = true;
+    // Shader packs load at startup: a job whose packs do not come out as on the coordinator fails before any frame.
+    if (const std::string packs = CheckPackRegistry(teamSeg_.manifestJson); !packs.empty()) {
+        TeamSegmentFinish(false, 0, packs);
+        return;
+    }
 
     const nlohmann::json& sc = teamSeg_.sceneJson;
     if (teamSeg_.kind == "studio") {
@@ -806,6 +909,32 @@ void App::TeamSegmentOnLibraryReady() {
         freeCam_.distance = jc.value("distance", freeCam_.distance);
     }
 
+    // The library this PC scanned (the job's copy) must resolve the ids to the coordinator's files: a heuristic that
+    // looks at neighbouring files could pick another camera / audio / stage motion from a partial copy.
+    if (teamSeg_.manifestJson.contains("resolved") && teamSeg_.manifestJson["resolved"].is_object() &&
+        !teamSeg_.manifestJson["resolved"].empty()) {
+        std::set<std::string> shipped;
+        if (teamSeg_.manifestJson.contains("files") && teamSeg_.manifestJson["files"].is_array())
+            for (const auto& f : teamSeg_.manifestJson["files"]) shipped.insert(ToLowerAscii(f.value("path", "")));
+        const std::filesystem::path root = teamSeg_.rootDir;
+        const auto childJobPath = [&](const std::filesystem::path& p) -> std::string {
+            std::error_code ec;
+            const std::filesystem::path rel = std::filesystem::absolute(p, ec).lexically_normal().lexically_relative(
+                std::filesystem::absolute(root, ec).lexically_normal());
+            if (rel.empty() || *rel.begin() == L"..") return {};
+            std::string out = PathToUtf8(rel);
+            std::replace(out.begin(), out.end(), '\\', '/');
+            return out;
+        };
+        const nlohmann::json mine = TeamResolvedLobbyAssets(sc, childJobPath, shipped);
+        if (mine != teamSeg_.manifestJson["resolved"]) {
+            LOG_ERROR("team segment: library resolved other assets\n  job:  %s\n  here: %s",
+                      teamSeg_.manifestJson["resolved"].dump().c_str(), mine.dump().c_str());
+            TeamSegmentFinish(false, 0, Tr("이 PC가 라이브러리를 작업을 만든 PC와 다르게 분류했습니다"));
+            return;
+        }
+    }
+
     const SongAsset& song = library_.songs[(size_t)selSong_];
     const StageAsset* st = selStage_ >= 0 ? &library_.stages[(size_t)selStage_] : nullptr;
     const CharacterAsset& ch = library_.characters[(size_t)selCharacter_];
@@ -846,6 +975,15 @@ void App::TeamSegmentOnSceneLoaded(bool ok, const std::string& err) {
     if (!ok) {
         TeamSegmentFinish(false, 0, err.empty() ? Tr("장면을 불러올 수 없습니다") : err);
         return;
+    }
+    // The scene's files are all read now: a job missing one fails before the first frame (checked again at the end
+    // for what the render itself reads, such as effect textures).
+    {
+        std::vector<std::string> missing;
+        if (!TeamSegmentCheckInputs(missing).empty()) {
+            TeamSegmentFinish(false, 0, {});
+            return;
+        }
     }
 
     if (teamSeg_.kind == "lobby" && scene_) {
@@ -944,6 +1082,107 @@ void App::TeamSegmentClearPhysics() {
     }
 }
 
+// The shader-pack registry of this process against the coordinator's (manifest "packs"); "" = the same.
+static std::string CheckPackRegistry(const nlohmann::json& man) {
+    // 2. Shader packs: the registry must come out the same as on the coordinator (every pack ships whole), so a pack
+    //    that loaded there and is invalid, missing or failing to compile here means the job is not what it rendered.
+    //    Ready and Compiled are the same state (compiled = already used once).
+    if (man.contains("packs") && man["packs"].is_object()) {
+        const auto norm = [](const std::string& st) { return st == "compiled" ? std::string("ready") : st; };
+        const auto statusName = [](PackStatus st) -> std::string {
+            switch (st) {
+            case PackStatus::Ready: return "ready";
+            case PackStatus::Compiled: return "compiled";
+            case PackStatus::CompileError: return "compileError";
+            case PackStatus::Incompatible: return "incompatible";
+            case PackStatus::InvalidManifest: return "invalidManifest";
+            case PackStatus::Duplicate: return "duplicate";
+            case PackStatus::Revoked: return "revoked";
+            }
+            return "unknown";
+        };
+        std::map<std::string, std::string> mine;
+        for (const ShaderPack& pack : ShaderPacks().Packs()) mine[pack.id] = statusName(pack.status);
+        for (const ShaderPack& pack : ShaderPacks().StagePacks()) mine[pack.id] = statusName(pack.status);
+        for (const auto& [id, state] : man["packs"].items()) {
+            if (!state.is_string()) continue;
+            const std::string want = norm(state.get<std::string>());
+            const auto it = mine.find(id);
+            const std::string have = it == mine.end() ? std::string("missing") : norm(it->second);
+            if (want == have) continue;
+            LOG_ERROR("team segment: shader pack %s is %s here, %s on the coordinator", id.c_str(), have.c_str(),
+                      want.c_str());
+            if (want == "ready")
+                return (have == "compileError" ? Tr("이 PC에서만 셰이더 팩을 컴파일할 수 없습니다")
+                                               : Tr("작업에 있는 셰이더 팩이 이 PC에 없습니다")) +
+                       std::string(": ") + id;
+        }
+    }
+    return {};
+}
+
+std::string App::TeamSegmentCheckInputs(std::vector<std::string>& missing) {
+    const nlohmann::json& man = teamSeg_.manifestJson;
+    const std::string normRoot = NormalizeForPrefix(teamSeg_.rootDir);
+    const std::string normExe = NormalizeForPrefix(ExecutableDir());
+    const std::string normShaders = NormalizeForPrefix(ExecutableDir() / L"shaders");
+    const std::string normResolvedShaders =
+        teamSeg_.shaderDir.empty() ? std::string() : NormalizeForPrefix(teamSeg_.shaderDir);
+    const std::string normAssets = NormalizeForPrefix(ExecutableDir() / L"assets");
+    const std::string normCache = NormalizeForPrefix(ExecutableDir() / L"cache");
+    // %LOCALAPPDATA%\MMDX12: per-user UI caches (thumbnails), never scene input.
+    std::string normUserCache;
+    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"))
+        normUserCache = NormalizeForPrefix(std::filesystem::path(local) / L"MMDX12");
+
+    std::set<std::string> absent;
+    if (man.contains("absent") && man["absent"].is_array())
+        for (const auto& a : man["absent"])
+            if (a.is_string()) absent.insert(ToLowerAscii(a.get<std::string>()));
+    std::vector<std::string> wholeDirs;
+    if (man.contains("wholeDirs") && man["wholeDirs"].is_array())
+        for (const auto& d : man["wholeDirs"])
+            if (d.is_string()) wholeDirs.push_back(ToLowerAscii(d.get<std::string>()) + "/");
+
+    // 1. Files. Read from outside the job root and the app's own folders: the coordinator did not send it, so this PC
+    //    rendered something of its own. Probed inside the root and absent: unless the coordinator found it absent too
+    //    (or it lies in a folder that came whole), the coordinator had a file it did not send.
+    std::set<std::string> seen;
+    bool unsent = false;
+    for (const std::filesystem::path& p : FileAccessLog::Since(0)) {
+        const std::string np = NormalizeForPrefix(p);
+        if (!seen.insert(np).second) continue;
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(p, ec) && !ec;
+        if (IsUnderDir(np, normRoot)) {
+            if (exists) continue;
+            std::string rel = PathToUtf8(p.lexically_normal().lexically_relative(teamSeg_.rootDir.lexically_normal()));
+            std::replace(rel.begin(), rel.end(), '\\', '/');
+            rel = ToLowerAscii(rel);
+            if (absent.count(rel)) continue;
+            if (std::any_of(wholeDirs.begin(), wholeDirs.end(),
+                            [&](const std::string& d) { return rel.rfind(d, 0) == 0; }))
+                continue;
+            if (rel.rfind("physics/", 0) == 0) continue;
+            missing.push_back(rel);
+            unsent = true;
+            continue;
+        }
+        const bool inApp = IsUnderDir(np, normShaders) ||
+                           (!normResolvedShaders.empty() && IsUnderDir(np, normResolvedShaders)) ||
+                           IsUnderDir(np, normAssets) || IsUnderDir(np, normCache) ||
+                           (IsUnderDir(np, normExe) && ToLowerAscii(PathToUtf8(p.extension())) == ".dll");
+        const bool userCache = !normUserCache.empty() && IsUnderDir(np, normUserCache);
+        if (exists && !inApp && !userCache) missing.push_back(PathToUtf8(p));
+    }
+    if (!missing.empty())
+        return unsent ? Tr("작업을 만든 PC가 보내지 않은 파일이 있습니다") : Tr("매니페스트에 없는 파일에 접근했습니다");
+
+    // 2. Shader packs (checked before rendering too; a pack can still fail when first compiled during the render).
+    if (std::string packs = CheckPackRegistry(man); !packs.empty()) return packs;
+    return {};
+}
+
 void App::TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error) {
     if (teamSeg_.finished) return;
     teamSeg_.finished = true;
@@ -955,42 +1194,14 @@ void App::TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error
             std::chrono::duration<double>(std::chrono::steady_clock::now() - teamSeg_.renderClockStart).count();
     }
 
-    // Check FileAccessLog::Since(0) for any path outside root and app-owned folders, or missing on disk.
-    const std::string normRoot = NormalizeForPrefix(teamSeg_.rootDir);
-    const std::string normExe = NormalizeForPrefix(ExecutableDir());
-    const std::string normShaders = NormalizeForPrefix(ExecutableDir() / L"shaders");
-    const std::string normResolvedShaders =
-        teamSeg_.shaderDir.empty() ? std::string() : NormalizeForPrefix(teamSeg_.shaderDir);
-    const std::string normAssets = NormalizeForPrefix(ExecutableDir() / L"assets");
-    const std::string normCache = NormalizeForPrefix(ExecutableDir() / L"cache");
-
-    // %LOCALAPPDATA%\MMDX12: per-user UI caches (thumbnails), never scene input.
-    std::string normUserCache;
-    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"))
-        normUserCache = NormalizeForPrefix(std::filesystem::path(local) / L"MMDX12");
     std::vector<std::string> missingFiles;
-    for (const std::filesystem::path& p : FileAccessLog::Since(0)) {
-        std::error_code ec;
-        const bool exists = std::filesystem::exists(p, ec) && !ec;
-        const std::string np = NormalizeForPrefix(p);
-        const bool inRoot = IsUnderDir(np, normRoot);
-        const bool inApp = IsUnderDir(np, normShaders) ||
-                           (!normResolvedShaders.empty() && IsUnderDir(np, normResolvedShaders)) ||
-                           IsUnderDir(np, normAssets) || IsUnderDir(np, normCache) ||
-                           (IsUnderDir(np, normExe) && ToLowerAscii(PathToUtf8(p.extension())) == ".dll");
-        // A path the scene probed that exists nowhere (optional pack files) is no input. A file read from outside the
-        // job root and the app's own folders is: the coordinator did not send it, so this PC rendered something else.
-        const bool userCache = !normUserCache.empty() && IsUnderDir(np, normUserCache);
-        if (exists && !inRoot && !inApp && !userCache) {
-            missingFiles.push_back(PathToUtf8(p));
-        }
-    }
-
     std::string finalError = error;
-    if (!missingFiles.empty()) {
+    const std::string inputProblem = TeamSegmentCheckInputs(missingFiles);
+    if (!inputProblem.empty()) {
         ok = false;
-        if (finalError.empty()) finalError = Tr("매니페스트에 없는 파일에 접근했습니다");
-        LOG_ERROR("team segment: %zu missing/outside files recorded", missingFiles.size());
+        if (finalError.empty()) finalError = inputProblem;
+        LOG_ERROR("team segment: %s (%zu files)", inputProblem.c_str(), missingFiles.size());
+        for (size_t i = 0; i < missingFiles.size() && i < 40; ++i) LOG_ERROR("  %s", missingFiles[i].c_str());
     }
 
     if (!teamSeg_.resolvedProjectPath.empty()) {

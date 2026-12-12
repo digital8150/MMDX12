@@ -22,6 +22,11 @@ std::string ToJson(const TeamManifest& m) {
     json physics = json::array();
     for (const PhysicsChunk& p : m.physics) physics.push_back({{"start", p.start}, {"end", p.end}, {"sha", p.sha}});
     j["physics"] = std::move(physics);
+    j["wholeDirs"] = m.wholeDirs;
+    j["absent"] = m.absent;
+    j["packs"] = m.packs;
+    j["components"] = m.components;
+    j["resolved"] = m.resolved;
     return j.dump();
 }
 
@@ -47,6 +52,11 @@ bool FromJson(std::string_view text, TeamManifest& out, std::string& error) {
                                f.at("size").get<uint64_t>()});
         for (const json& p : j.at("physics"))
             m.physics.push_back({p.at("start").get<int>(), p.at("end").get<int>(), p.at("sha").get<std::string>()});
+        if (j.contains("wholeDirs")) m.wholeDirs = j.at("wholeDirs").get<std::vector<std::string>>();
+        if (j.contains("absent")) m.absent = j.at("absent").get<std::vector<std::string>>();
+        if (j.contains("packs") && j["packs"].is_object()) m.packs = j["packs"];
+        if (j.contains("components") && j["components"].is_object()) m.components = j["components"];
+        if (j.contains("resolved") && j["resolved"].is_object()) m.resolved = j["resolved"];
         if (m.fps <= 0 || m.frameCount <= 0) {
             error = "invalid manifest frame range";
             return false;
@@ -113,6 +123,40 @@ std::string JobPathFor(const fs::path& abs, const fs::path& libraryRoot, const f
     return "ext/" + PathToUtf8(drive) + "/" + Generic(n.relative_path());
 }
 
+namespace {
+// The app's own files come with the app (the same build on every worker: team/TeamBuildId.h).
+bool IsAppFile(const fs::path& abs, const fs::path& libraryRoot, const fs::path& appDir) {
+    fs::path rel;
+    if (RelativeInside(abs, libraryRoot, rel) || !RelativeInside(abs, appDir, rel) || rel.empty()) return false;
+    const std::wstring first = Lower(rel.begin()->wstring());
+    const std::wstring ext = Lower(abs.extension().wstring());
+    const std::wstring name = Lower(abs.filename().wstring());
+    if (first == L"shaders" || first == L"assets" || first == L"cache" || first == L"fonts") return true;
+    return ext == L".exe" || ext == L".dll" || ext == L".pdb" || ext == L".log" || name == L"mmdx12.ini";
+}
+} // namespace
+
+std::vector<std::string> AbsentJobPaths(const std::vector<fs::path>& accessed, const fs::path& libraryRoot,
+                                        const fs::path& contentRoot, const fs::path& appDir) {
+    std::set<std::string> out;
+    for (const fs::path& p : accessed) {
+        std::error_code ec;
+        const fs::path abs = fs::absolute(p, ec).lexically_normal();
+        if (ec || fs::exists(abs, ec) || IsAppFile(abs, libraryRoot, appDir)) continue;
+        const std::string job = JobPathFor(abs, libraryRoot, contentRoot);
+        if (!job.empty()) out.insert(ToLowerAscii(job));
+    }
+    return {out.begin(), out.end()};
+}
+
+void AddFolderFiles(const fs::path& dir, std::vector<fs::path>& out) {
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) out.push_back(it->path());
+    }
+}
+
 std::vector<FileEntry> CollectFiles(const std::vector<fs::path>& accessed, const std::vector<fs::path>& extra,
                                     const fs::path& libraryRoot, const fs::path& contentRoot, const fs::path& appDir) {
     std::vector<FileEntry> out;
@@ -122,15 +166,7 @@ std::vector<FileEntry> CollectFiles(const std::vector<fs::path>& accessed, const
         const fs::path abs = fs::absolute(p, ec).lexically_normal();
         if (ec || !fs::is_regular_file(abs, ec)) return;
         if (!seen.insert(Lower(abs.wstring())).second) return;
-        fs::path rel;
-        if (!RelativeInside(abs, libraryRoot, rel) && RelativeInside(abs, appDir, rel)) {
-            // The app's own files come with the app (same version on every worker).
-            const std::wstring first = Lower(rel.begin()->wstring());
-            const std::wstring ext = Lower(abs.extension().wstring());
-            const std::wstring name = Lower(abs.filename().wstring());
-            if (first == L"shaders" || first == L"assets" || first == L"cache" || first == L"fonts") return;
-            if (ext == L".exe" || ext == L".dll" || ext == L".pdb" || ext == L".log" || name == L"mmdx12.ini") return;
-        }
+        if (IsAppFile(abs, libraryRoot, appDir)) return;
         const std::string job = JobPathFor(abs, libraryRoot, contentRoot);
         if (job.empty()) return;
         out.push_back({abs, job, {}, 0});

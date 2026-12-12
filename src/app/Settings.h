@@ -229,7 +229,12 @@ struct AppSettings {
 
     bool Load(const std::filesystem::path& file);   // false if missing/unreadable (defaults kept)
     bool Save(const std::filesystem::path& file) const;
-    std::string SnapshotForTeam(const std::function<std::string(const std::filesystem::path&)>& toJobPath) const;
+    // Every absolute path in any value (a '|' part) is rewritten to "@job/<job path>" and listed in `referenced` (the
+    // coordinator sends those files / folders). A path that cannot be mapped fails the snapshot (empty, `error` says
+    // which key): a setting must never silently drop out of a job.
+    std::string SnapshotForTeam(const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+                                std::vector<std::filesystem::path>* referenced = nullptr,
+                                std::string* error = nullptr) const;
     static void SetJobRoot(const std::filesystem::path& root);
     TeamConfig team;
 };

@@ -128,6 +128,7 @@ const char* PhaseLabel(TeamRenderPhase ph) {
     case TeamRenderPhase::Preparing: return Tr("장면을 준비하고 있습니다");
     case TeamRenderPhase::Baking: return Tr("물리를 굽고 있습니다");
     case TeamRenderPhase::Hashing: return Tr("보낼 파일을 확인하고 있습니다");
+    case TeamRenderPhase::Verifying: return Tr("이 PC에서 작업을 먼저 렌더해 보고 있습니다");
     case TeamRenderPhase::Uploading: return Tr("파일을 올리고 있습니다");
     case TeamRenderPhase::Rendering: return Tr("구간을 렌더하고 있습니다");
     case TeamRenderPhase::Merging: return Tr("영상을 합치고 있습니다");

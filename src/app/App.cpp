@@ -1,5 +1,6 @@
 #include <future>
 #include <chrono>
+#include "core/ContentRoot.h"
 #include "core/I18n.h"
 #include "app/App.h"
 #include "asset/ImageLoader.h"
@@ -1911,7 +1912,7 @@ void App::ApplyRenderSettings() {
 }
 
 void App::RefreshColorLuts() {
-    luts_ = ListColorLuts({ExecutableDir() / L"luts", ResolveLibraryPath() / L"luts"});
+    luts_ = ListColorLuts({ContentDir() / L"luts", ResolveLibraryPath() / L"luts"});   // user content: a team job brings its own
     if (!options_.lut.empty()) {
         if (ToLowerAscii(options_.lut) == "none") {
             settings_.colorLut.clear();

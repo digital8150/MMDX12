@@ -938,7 +938,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
 }
 
 std::string AppSettings::SnapshotForTeam(
-    const std::function<std::string(const std::filesystem::path&)>& toJobPath) const {
+    const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+    std::vector<std::filesystem::path>* referenced, std::string* error) const {
     static std::atomic<uint64_t> serial{0};
     const std::filesystem::path temp = std::filesystem::temp_directory_path() /
         (L"mmdx12_team_settings_" + std::to_wstring(serial.fetch_add(1)) + L".ini");
@@ -975,15 +976,24 @@ std::string AppSettings::SnapshotForTeam(
             if (bar == std::string::npos) break;
             pos = bar + 1;
         }
-        size_t pathPart = std::string::npos;
-        if (key == "characterShaderTextures") pathPart = 0;
-        else if (key == "characterShaderMemo" && parts.size() >= 4) pathPart = 2;
-        else if (key == "packTextureFolder" && parts.size() >= 2) pathPart = 1;
-        else if ((key == "effect" || key == "world") && parts.size() >= 4) pathPart = 3;
-        else if ((key == "characterMme" || key == "stageMme" || key == "characterMaterial") && parts.size() >= 3)
-            pathPart = 1;
-        else if (key == "mmeEffect" && parts.size() >= 2) pathPart = 1;
-        if (pathPart < parts.size() && !RewriteSnapshotPath(parts[pathPart], toJobPath)) continue;
+        // Any absolute path, in any key (not a list of known keys: a new path setting is covered the day it lands).
+        bool mapped = true;
+        for (std::string& part : parts) {
+            const std::filesystem::path path = Utf8ToPath(part);
+            if (part.empty() || part == "-" || !path.is_absolute()) continue;
+            if (!RewriteSnapshotPath(part, toJobPath)) {
+                if (error) *error = "settings " + key + ": " + PathToUtf8(path);
+                mapped = false;
+                break;
+            }
+            if (referenced) referenced->push_back(path);
+        }
+        if (!mapped) {
+            input.close();
+            std::error_code rec;
+            std::filesystem::remove(temp, rec);
+            return {};
+        }
         value.clear();
         for (size_t part = 0; part < parts.size(); ++part) {
             if (part) value += '|';

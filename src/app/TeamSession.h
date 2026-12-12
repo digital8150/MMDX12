@@ -36,6 +36,7 @@ enum class TeamRenderPhase {
     Preparing,     // creating / checking the team, loading the scene (lobby)
     Baking,        // physics bake (progress = frames)
     Hashing,       // hashing scene files (progress = bytes)
+    Verifying,     // one frame rendered from the job alone in an isolated child, before uploading (preflight)
     Uploading,     // uploading files the server lacks (bytesDone / bytesTotal)
     Rendering,     // segments out on workers (segments[])
     Merging,       // final encode with audio

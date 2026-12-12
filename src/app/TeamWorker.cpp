@@ -5,6 +5,7 @@
 #include "core/TextUtil.h"
 #include "team/TeamApi.h"
 #include "team/TeamBlobCache.h"
+#include "team/TeamBuildId.h"
 #include "team/TeamManifest.h"
 
 #include <windows.h>
@@ -337,7 +338,7 @@ void App::TeamWorkerStart(const std::string& joinCode) {
     const std::string name = WideToUtf8(computer);
     const std::string gpu = ctx_.Caps().adapterName;
     const std::string server = settings_.team.server;
-    const std::string version = MMDX12_VERSION;
+    const std::string version = team::BuildId();
     team::Caps caps;
     caps.dxr = renderer_.RayTracingSupported();
     caps.dlss = renderer_.UpscalerAvailable(UpscalerKind::DLSS) && renderer_.RayReconstructionAvailable();

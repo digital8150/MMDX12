@@ -39,6 +39,12 @@ struct TeamManifest {
     int fps = 30;
     int frameCount = 0;
     std::vector<PhysicsChunk> physics;
+    // Render-input checks (docs/dev/team-render.md "Render inputs"); all optional in the JSON.
+    std::vector<std::string> wholeDirs;   // job dirs sent complete (packs, texture folders): an absent file there is absent
+    std::vector<std::string> absent;      // job paths the coordinator's scene probed that did not exist on it
+    nlohmann::json packs = nlohmann::json::object();       // pack id -> status name, every pack the registry lists
+    nlohmann::json components = nlohmann::json::object(); // runtime DLL name -> sha256 (upscalers the job uses)
+    nlohmann::json resolved = nlohmann::json::object();   // lobby: the assets the library resolved (job paths)
 };
 
 std::string ToJson(const TeamManifest& m);
@@ -65,6 +71,15 @@ std::vector<FileEntry> CollectFiles(const std::vector<std::filesystem::path>& ac
                                     const std::vector<std::filesystem::path>& extra,
                                     const std::filesystem::path& libraryRoot, const std::filesystem::path& contentRoot,
                                     const std::filesystem::path& appDir);
+
+// The job paths (lower case, sorted) of `accessed` paths that do not exist: what the coordinator's scene probed and
+// did not find (a missing texture), so a worker that finds the same paths absent knows it is not missing a file.
+std::vector<std::string> AbsentJobPaths(const std::vector<std::filesystem::path>& accessed,
+                                        const std::filesystem::path& libraryRoot,
+                                        const std::filesystem::path& contentRoot, const std::filesystem::path& appDir);
+
+// Appends every regular file under `dir` (recursive).
+void AddFolderFiles(const std::filesystem::path& dir, std::vector<std::filesystem::path>& out);
 
 // Fills sha and size (hash cache first). `bytesDone` grows as files are hashed. False on cancel / unreadable file.
 bool HashFiles(std::vector<FileEntry>& files, TeamHashCache& cache, std::atomic<uint64_t>* bytesDone,

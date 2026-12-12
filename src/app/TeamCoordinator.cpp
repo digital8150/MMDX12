@@ -8,7 +8,11 @@
 #include "core/NetUtil.h"
 #include "team/TeamApi.h"
 #include "team/TeamBlobCache.h"
+#include "team/TeamBuildId.h"
 #include "team/TeamManifest.h"
+#include "render/ShaderPack.h"
+
+#include <set>
 
 #include <algorithm>
 #include <chrono>
@@ -94,6 +98,95 @@ bool WriteText(const std::filesystem::path& path, const std::string& value) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(value.data(), (std::streamsize)value.size());
     return (bool)out;
+}
+
+
+// Preflight (docs/dev/team-render.md "Render inputs"): lays the job out exactly as a worker would (only the job's
+// files, hard links where possible) and renders its first frame in an isolated child (--team-segment). The child runs
+// every worker check: a scene input this PC did not put into the job, a pack that does not compile from the job, a
+// library that resolves other assets. Nothing has been uploaded yet, so a problem costs one frame, not a team's time.
+bool PreflightJob(const team::TeamManifest& manifest, const std::vector<team::FileEntry>& files,
+                  const std::filesystem::path& dir, std::atomic<bool>& cancel, std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const fs::path root = dir / L"root";
+    fs::create_directories(root / L"physics", ec);
+    const auto place = [&](const fs::path& src, const fs::path& dest) {
+        std::error_code e;
+        fs::create_directories(dest.parent_path(), e);
+        fs::create_hard_link(src, dest, e);
+        if (e) {
+            e.clear();
+            fs::copy_file(src, dest, fs::copy_options::overwrite_existing, e);
+        }
+        return !e;
+    };
+    for (const team::FileEntry& f : files) {
+        fs::path dest;
+        if (f.jobPath == "settings.ini") dest = dir / L"settings.ini";
+        else if (f.jobPath.rfind("physics/", 0) == 0) dest = root / L"physics" / Utf8ToPath(f.sha + ".bin");
+        else dest = root / Utf8ToPath(f.jobPath);
+        if (!place(f.abs, dest)) {
+            error = "preflight: cannot place " + f.jobPath;
+            return false;
+        }
+    }
+    const fs::path manifestFile = dir / L"manifest.json";
+    const fs::path resultFile = dir / L"result.json";
+    const nlohmann::json seg = {{"manifest", PathToUtf8(manifestFile)}, {"root", PathToUtf8(root)},
+                                {"settings", PathToUtf8(dir / L"settings.ini")}, {"start", 0},
+                                {"end", std::min(1, manifest.frameCount)}, {"preroll", 0},
+                                {"output", PathToUtf8(dir / L"out.mp4")}, {"resultFile", PathToUtf8(resultFile)}};
+    if (!WriteText(manifestFile, team::ToJson(manifest)) || !WriteText(dir / L"segment.json", seg.dump(2))) {
+        error = "preflight: cannot write the job";
+        return false;
+    }
+    const fs::path exe = ExecutableDir() / L"MMDX12.exe";
+    std::wstring command = L"\"" + exe.native() + L"\" --team-segment \"" + (dir / L"segment.json").native() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                        ExecutableDir().c_str(), &si, &pi)) {
+        error = "preflight: cannot start the check render";
+        return false;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    bool timedOut = false;
+    while (WaitForSingleObject(pi.hProcess, 250) == WAIT_TIMEOUT) {
+        if (cancel.load()) break;
+        if (std::chrono::steady_clock::now() - started > std::chrono::minutes(20)) {
+            timedOut = true;
+            break;
+        }
+    }
+    if (cancel.load() || timedOut) TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (cancel.load()) {
+        error = "cancelled";
+        return false;
+    }
+    nlohmann::json result = nlohmann::json::object();
+    {
+        std::ifstream in(resultFile, std::ios::binary);
+        try {
+            in >> result;
+        } catch (...) {
+        }
+    }
+    if (!result.value("ok", false)) {
+        error = timedOut ? std::string("preflight timed out") : result.value("error", std::string("preflight failed"));
+        const auto missing = result.value("missingFiles", std::vector<std::string>{});
+        for (size_t i = 0; i < missing.size() && i < 3; ++i) error += (i ? ", " : ": ") + missing[i];
+        if (missing.size() > 3) error += " (+" + std::to_string(missing.size() - 3) + ")";
+        LOG_ERROR("team render preflight: %s", error.c_str());
+        return false;
+    }
+    fs::remove_all(dir, ec);
+    return true;
 }
 
 } // namespace
@@ -250,7 +343,7 @@ void App::TeamCoordinatorSceneLoaded(bool ok, const std::string& error) {
         return;
     }
     state.manifest = {};
-    state.manifest.appVersion = MMDX12_VERSION;
+    state.manifest.appVersion = team::BuildId();
     state.manifest.kind = studio ? "studio" : "lobby";
     state.manifest.startSeconds = start;
     state.manifest.fps = fps;
@@ -453,7 +546,7 @@ void App::UpdateTeam() {
                         info.gpu = worker.value("gpu", std::string());
                         info.online = worker.value("state", std::string()) != "offline";
                         info.busy = !worker.value("jobId", std::string()).empty();
-                        info.compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                        info.compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
                             (!dxr || caps.value("dxr", false)) && (!dlss || caps.value("dlss", false));
                         workers.push_back(std::move(info));
                     }
@@ -483,7 +576,77 @@ void App::UpdateTeam() {
             const uint32_t h = state.mergeDesc.height;
             const int intermediateMbps = std::clamp(2 * cfg.bitrateMbps, 40, 200);
             state.manifest.video = SerializeTeamVideoConfig(cfg, w, h, intermediateMbps);
-            std::vector<team::FileEntry> files = team::CollectFiles(FileAccessLog::Since(teamFileAccessMark_), extra,
+            // Render inputs (docs/dev/team-render.md "Render inputs"). Three sources, because the access log alone
+            // misses what this PC loaded before the scene did and keeps (a compiled pack shader is never read again):
+            // 1. what the scene read since it started loading (FileAccessLog),
+            // 2. every path the scene / settings name (studio project fields, ini values), folders sent whole,
+            // 3. state this PC keeps across scenes: every installed and stage-bundled shader pack, whole (its
+            //    registry is then the same on every worker), and the selected color LUT.
+            const std::vector<std::filesystem::path> accessed = FileAccessLog::Since(teamFileAccessMark_);
+            std::vector<std::filesystem::path> named = std::move(extra);
+            std::vector<std::filesystem::path> referenced;
+            std::string snapshotError;
+            const std::string snapshot = settings_.SnapshotForTeam(toJobPath, &referenced, &snapshotError);
+            if (snapshot.empty()) {
+                LOG_ERROR("team render: %s", snapshotError.c_str());
+                FinishFailure("이 PC에만 있는 경로를 쓰는 설정이 있습니다: " + snapshotError);
+                return;
+            }
+            for (auto& path : referenced) named.push_back(std::move(path));
+            nlohmann::json packStates = nlohmann::json::object();
+            const auto statusName = [](PackStatus st) {
+                switch (st) {
+                case PackStatus::Ready: return "ready";
+                case PackStatus::Compiled: return "compiled";
+                case PackStatus::CompileError: return "compileError";
+                case PackStatus::Incompatible: return "incompatible";
+                case PackStatus::InvalidManifest: return "invalidManifest";
+                case PackStatus::Duplicate: return "duplicate";
+                case PackStatus::Revoked: return "revoked";
+                }
+                return "unknown";
+            };
+            for (const ShaderPack& pack : ShaderPacks().Packs()) {
+                packStates[pack.id] = statusName(pack.status);
+                if (pack.source != PackSource::BuiltIn) named.push_back(pack.dir);
+            }
+            for (const ShaderPack& pack : ShaderPacks().StagePacks()) {
+                packStates[pack.id] = statusName(pack.status);
+                named.push_back(pack.dir);
+            }
+            for (const ColorLutEntry& lut : luts_)
+                if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
+            // Folders go whole; a worker treats a file absent inside one as absent here too.
+            std::vector<std::filesystem::path> inputs;
+            state.manifest.wholeDirs.clear();
+            for (const auto& path : named) {
+                std::error_code dirEc;
+                if (std::filesystem::is_directory(path, dirEc)) {
+                    team::AddFolderFiles(path, inputs);
+                    const std::string job = toJobPath(std::filesystem::absolute(path, dirEc).lexically_normal());
+                    if (!job.empty()) state.manifest.wholeDirs.push_back(job);
+                } else {
+                    inputs.push_back(path);
+                }
+            }
+            state.manifest.packs = std::move(packStates);
+            state.manifest.absent =
+                team::AbsentJobPaths(accessed, ResolveLibraryPath(), ContentDir(), ExecutableDir());
+            state.manifest.components = nlohmann::json::object();
+            {
+                // Runtime DLLs that shape the frame: a worker with another build of them would render differently.
+                // DXC compiles every shader (copied from the local Windows SDK at build time, so it can differ per
+                // PC); the DLSS runtime the video uses denoises / resolves every frame.
+                std::vector<const wchar_t*> dlls = {L"dxcompiler.dll", L"dxil.dll"};
+                const int dlss = EffectiveVideoDlss(cfg);
+                if (dlss == 1) dlls.push_back(L"nvngx_dlss.dll");
+                if (dlss == 2) dlls.push_back(L"nvngx_dlssd.dll");
+                for (const wchar_t* dll : dlls) {
+                    const std::string sha = net::Sha256OfFile(ExecutableDir() / dll, nullptr);
+                    if (!sha.empty()) state.manifest.components[PathToUtf8(dll)] = sha;
+                }
+            }
+            std::vector<team::FileEntry> files = team::CollectFiles(accessed, inputs,
                 ResolveLibraryPath(), ContentDir(), ExecutableDir());
             // The app's per-user caches (%LOCALAPPDATA%\MMDX12: thumbnails...) are UI data, never scene input: they
             // would also put a local user path into the job.
@@ -493,6 +656,12 @@ void App::UpdateTeam() {
                 std::erase_if(files, [&](const team::FileEntry& f) {
                     return ToLowerAscii(PathToUtf8(f.abs.lexically_normal())).rfind(cacheDir, 0) == 0;
                 });
+            }
+            state.manifest.resolved = nlohmann::json::object();
+            if (teamRenderFromLobby_) {
+                std::set<std::string> shipped;
+                for (const auto& f : files) shipped.insert(ToLowerAscii(f.jobPath));
+                state.manifest.resolved = TeamResolvedLobbyAssets(state.manifest.scene, toJobPath, shipped);
             }
             std::error_code ec;
             std::filesystem::create_directories(state.tempDir / L"physics", ec);
@@ -510,9 +679,8 @@ void App::UpdateTeam() {
                 state.manifest.physics.push_back({track.start, track.end, {}});
                 files.push_back({path, "physics/" + std::to_string(track.start) + ".bin", {}, (uint64_t)bytes.size()});
             }
-            const std::string snapshot = settings_.SnapshotForTeam(toJobPath);
             const auto settingsFile = state.tempDir / L"settings.ini";
-            if (snapshot.empty() || !WriteText(settingsFile, snapshot)) {
+            if (!WriteText(settingsFile, snapshot)) {
                 FinishFailure("팀 렌더 설정을 저장할 수 없습니다.");
                 return;
             }
@@ -618,6 +786,12 @@ void App::UpdateTeam() {
                     teamExitCode_ = 0;
                     return;
                 }
+                SetPhase(TeamRenderPhase::Verifying);
+                if (!PreflightJob(runtime.manifest, files, runtime.tempDir / L"preflight", runtime.cancel, error)) {
+                    if (!runtime.cancel.load()) FinishFailure("이 PC에서 작업을 확인하지 못했습니다: " + error);
+                    return;
+                }
+                SetPhase(TeamRenderPhase::Uploading);
                 const std::string teamId = ownerTeamId;
                 team::TeamApi api(serverUrl, ownerToken);
                 api.SetTeamId(teamId);
@@ -648,7 +822,7 @@ void App::UpdateTeam() {
                     for (const auto& worker : teamSnapshot.workers) {
                         const auto caps = worker.value("caps", nlohmann::json::object());
                         const bool online = worker.value("state", std::string()) != "offline";
-                        const bool compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                        const bool compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
                             (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
                         if (online && compatible) ++workers;
                     }
@@ -661,7 +835,7 @@ void App::UpdateTeam() {
                 team::Caps required;
                 required.dxr = requiresDxr;
                 required.dlss = requiresDlss;
-                if (!api.CreateJob(teamId, manifestSha, MMDX12_VERSION, required, segments, runtime.jobId, error)) {
+                if (!api.CreateJob(teamId, manifestSha, team::BuildId(), required, segments, runtime.jobId, error)) {
                     FinishFailure(error);
                     return;
                 }
@@ -700,7 +874,7 @@ void App::UpdateTeam() {
                             info.online = worker.value("state", std::string()) != "offline";
                             info.busy = !worker.value("jobId", std::string()).empty();
                             const auto caps = worker.value("caps", nlohmann::json::object());
-                            info.compatible = worker.value("appVersion", std::string()) == MMDX12_VERSION &&
+                            info.compatible = worker.value("appVersion", std::string()) == team::BuildId() &&
                                 (!requiresDxr || caps.value("dxr", false)) && (!requiresDlss || caps.value("dlss", false));
                             workerStates.push_back(std::move(info));
                         }

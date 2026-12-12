@@ -1847,6 +1847,16 @@ private:
     void TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error);
     // The coordinator's library kind overrides carried in the job's scene JSON (the worker's scan must classify alike).
     LibraryOverrides TeamLibraryOverrides() const;
+    // The assets a lobby job's library ids resolve to (character models, the song's dance / camera / audio / stage
+    // motion / videos, the stage's files) as job paths, keeping only files in `shipped` (lower-case job paths): the
+    // coordinator's and a worker's must be equal, or the worker's scan classified its copy of the library differently
+    // (docs/dev/team-render.md "Render inputs"). `toJobPath` empty = not a job file.
+    nlohmann::json TeamResolvedLobbyAssets(const nlohmann::json& scene,
+                                           const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+                                           const std::set<std::string>& shipped) const;
+    // Segment child: the render-input checks at the end of a segment (missing / unexpected files, packs that failed
+    // only here, lobby asset resolution, runtime DLLs). Returns the first problem (empty = none); `missing` lists files.
+    std::string TeamSegmentCheckInputs(std::vector<std::string>& missing);
     void TeamRunPhysicsSelftest();
     int TeamRunMergeSelftest();
     int TeamRunMergeCli();
@@ -1889,6 +1899,8 @@ private:
         int jobFrameCount = 0;
         std::string kind;   // "lobby" | "studio"
         nlohmann::json sceneJson;
+        nlohmann::json manifestJson;      // the whole job manifest (render-input checks)
+        std::string resolvedMismatch;     // lobby: set when the library resolved other assets than the coordinator's
         VideoRenderConfig videoConfig;
         uint32_t videoWidth = 0;
         uint32_t videoHeight = 0;
