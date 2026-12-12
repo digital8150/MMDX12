@@ -1,5 +1,6 @@
 // Offline ("non-real-time") GI render UI and job logic: high-quality stills and videos.
 #include "app/App.h"
+#include "studio/StudioProject.h"
 
 #include <ShlObj.h>
 #include <shellapi.h>
@@ -997,6 +998,28 @@ void App::EncodeOfflineImage(ImageRGBA8&& img, double renderSeconds) {
         offline_.previewH = img.Height();
         renderer_.SetOfflinePreviewImage(img);
     }
+    // Team Render segment child: the worker app that started it shows this preview (every 5th frame, at most twice a
+    // second) in its render screen (DrawTeamWorkerOverlay). Downscaled PNG, replaced atomically.
+    if (offline_.teamSegment && (encodeIndex == 0 || encodeIndex % 5 == 0) && !img.Empty()) {
+        static auto lastPreview = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (encodeIndex == 0 || std::chrono::duration<double>(now - lastPreview).count() >= 0.5) {
+            lastPreview = now;
+            uint32_t pw = 0, ph = 0;
+            const std::vector<uint8_t> thumb =
+                DownscaleRgba8(img.Width(), img.Height(), img.mips[0].pixels.data(), 1280, pw, ph);
+            std::vector<uint8_t> png;
+            if (EncodePngRGBA8(pw, ph, thumb.data(), pw * 4, png)) {
+                const std::filesystem::path dir = teamSeg_.outputPath.parent_path().parent_path();
+                std::string bytes(png.begin(), png.end());
+                std::string err;
+                if (studio::WriteFileAtomic(dir / L"preview.png", bytes, &err)) {
+                    const nlohmann::json pj = {{"frame", encodeIndex}, {"width", img.Width()}, {"height", img.Height()}};
+                    studio::WriteFileAtomic(dir / L"preview.json", pj.dump(), &err);
+                }
+            }
+        }
+    }
     const bool added = offline_.sink && offline_.sink->Push(std::move(img), encodeIndex);
     const auto acceptedAt = std::chrono::steady_clock::now();   // after the sink's back-pressure
     const double encodeSecs = offline_.sink ? offline_.sink->AverageEncodeSeconds() : 0.0;
@@ -1046,11 +1069,20 @@ void App::EncodeOfflineImage(ImageRGBA8&& img, double renderSeconds) {
             std::chrono::duration<double>(now - lastProgressWrite).count() >= 1.0) {
             const std::filesystem::path progressPath = teamSeg_.outputPath.parent_path().parent_path() / L"progress.txt";
             std::ofstream progress(progressPath, std::ios::trunc);
-            if (progress) {
-                const int total = std::max(1, teamSeg_.end - teamSeg_.start);
-                const int encoded = std::clamp(offline_.frame - offline_.skipEncodeFrames, 0, total);
-                progress << static_cast<float>(encoded) / static_cast<float>(total);
-            }
+            const int total = std::max(1, teamSeg_.end - teamSeg_.start);
+            const int encoded = std::clamp(offline_.frame - offline_.skipEncodeFrames, 0, total);
+            if (progress) progress << static_cast<float>(encoded) / static_cast<float>(total);
+            // The worker's render screen: frames, preroll and the measured frame time.
+            const double elapsed = std::chrono::duration<double>(now - teamSeg_.renderClockStart).count();
+            const nlohmann::json pj = {{"encoded", encoded},
+                                       {"total", total},
+                                       {"preroll", offline_.skipEncodeFrames},
+                                       {"rendered", offline_.frame},
+                                       {"elapsed", elapsed},
+                                       {"avgFrameSeconds", offline_.avgImageSeconds},
+                                       {"renderer", offline_.video.renderer}};
+            std::string err;
+            studio::WriteFileAtomic(progressPath.parent_path() / L"progress.json", pj.dump(), &err);
             lastProgressWrite = now;
         }
     }

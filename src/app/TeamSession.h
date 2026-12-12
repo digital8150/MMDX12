@@ -87,6 +87,14 @@ struct TeamWorkerStatus {
     uint64_t bytesDone = 0, bytesTotal = 0;
     int segmentsDone = 0;                 // this session
     std::string error;
+    // the segment in hand (Downloading .. Uploading), for the worker's render screen (DrawTeamWorkerOverlay)
+    int segmentIndex = -1, segmentStart = 0, segmentEnd = 0;
+    int encoded = 0, total = 0, preroll = 0, rendered = 0;   // the child's progress.json
+    double childSeconds = 0.0, avgFrameSeconds = 0.0;
+    int renderer = -1;                    // VideoRenderer of the job (-1: not known yet)
+    int previewFrame = -1;                // the frame of jobDir/preview.png (-1: none yet)
+    uint32_t videoWidth = 0, videoHeight = 0;
+    std::filesystem::path jobDir;
 };
 
 } // namespace mmdx

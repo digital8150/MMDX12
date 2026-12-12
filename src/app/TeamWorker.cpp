@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <json.hpp>
 #include <iterator>
 #include <mutex>
 #include <thread>
@@ -133,6 +134,25 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             continue;
         }
         SetWorkerPhase(TeamWorkerPhase::Downloading);
+        {
+            uint32_t vw = 0, vh = 0;
+            VideoRenderConfig vcfg;
+            int vmbps = 0;
+            std::string verr;
+            App::DeserializeTeamVideoConfig(manifest.video, vcfg, vw, vh, vmbps, verr);
+            std::lock_guard lock(runtime.mutex);
+            runtime.status.segmentIndex = claim.segment.index;
+            runtime.status.segmentStart = claim.segment.start;
+            runtime.status.segmentEnd = claim.segment.end;
+            runtime.status.encoded = runtime.status.rendered = runtime.status.preroll = 0;
+            runtime.status.total = claim.segment.end - claim.segment.start;
+            runtime.status.childSeconds = runtime.status.avgFrameSeconds = 0.0;
+            runtime.status.previewFrame = -1;
+            runtime.status.renderer = vcfg.renderer;
+            runtime.status.videoWidth = vw;
+            runtime.status.videoHeight = vh;
+            runtime.status.jobDir = jobDir;
+        }
         std::atomic<uint64_t> bytesDone{0};
         std::atomic<uint64_t> bytesTotal{0};
         for (const auto& file : manifest.files) bytesTotal.fetch_add(file.size);
@@ -222,6 +242,25 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         while (!runtime.stop.load()) {
             const DWORD wait = WaitForSingleObject(pi.hProcess, 500);
             if (wait == WAIT_OBJECT_0) break;
+            {
+                // The child's progress and latest preview, for this PC's render screen.
+                nlohmann::json pj, vj;
+                std::ifstream pin(jobDir / L"progress.json", std::ios::binary), vin(jobDir / L"preview.json", std::ios::binary);
+                try { if (pin) pin >> pj; } catch (...) { pj = nullptr; }
+                try { if (vin) vin >> vj; } catch (...) { vj = nullptr; }
+                std::lock_guard lock(runtime.mutex);
+                if (pj.is_object()) {
+                    runtime.status.encoded = team::Get(pj, "encoded", 0);
+                    runtime.status.total = team::Get(pj, "total", runtime.status.total);
+                    runtime.status.preroll = team::Get(pj, "preroll", 0);
+                    runtime.status.rendered = team::Get(pj, "rendered", 0);
+                    runtime.status.childSeconds = team::Get(pj, "elapsed", 0.0);
+                    runtime.status.avgFrameSeconds = team::Get(pj, "avgFrameSeconds", 0.0);
+                    if (runtime.status.total > 0)
+                        runtime.status.progress = (float)runtime.status.encoded / (float)runtime.status.total;
+                }
+                if (vj.is_object()) runtime.status.previewFrame = team::Get(vj, "frame", -1);
+            }
             const auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration<double>(now - lastHeartbeat).count() >= 20.0) {
                 float progress = 0.0f;
@@ -303,6 +342,12 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             }
         }
         std::filesystem::remove_all(jobDir, ec);
+        {
+            std::lock_guard lock(runtime.mutex);
+            runtime.status.segmentIndex = -1;
+            runtime.status.previewFrame = -1;
+            runtime.status.jobDir.clear();
+        }
         SetWorkerPhase(TeamWorkerPhase::Waiting);
     }
 }

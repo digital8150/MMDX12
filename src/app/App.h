@@ -354,6 +354,10 @@ public:
     void DrawTeamDialog();
     void DrawTeamJoinDialog();
     void DrawTeamJoinButton(ImVec2 pos);
+    void DrawTeamWorkerOverlay();   // the worker's render screen while it renders a segment (UiTeam.cpp)
+    int teamWorkerPreviewShown_ = -1;
+    uint32_t teamWorkerPreviewW_ = 0, teamWorkerPreviewH_ = 0;
+    std::filesystem::path teamWorkerPreviewDir_;
     void OpenTeamJoinDialog();
     const char* TeamJoinButtonLabel() const;
     float TeamJoinButtonWidth() const;

@@ -1305,6 +1305,7 @@ void App::RenderFrame() {
         DrawRayMmeConfirm();
         break;
     }
+    DrawTeamWorkerOverlay();   // this PC renders a segment of another PC's team render
     DrawTeamDialogs();   // Team Render dialogs over any screen (a render keeps running behind them)
     DrawShutdownCountdown();
 

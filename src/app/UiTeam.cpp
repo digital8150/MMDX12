@@ -12,6 +12,7 @@
 #include "app/TeamSession.h"
 #include "app/UiHelpers.h"
 #include "app/UiKit.h"
+#include "asset/ImageLoader.h"
 #include "core/I18n.h"
 #include "core/TextUtil.h"
 #include "imgui.h"
@@ -503,3 +504,141 @@ void App::DrawTeamJoinDialog() {
 }
 
 }  // namespace mmdx
+
+namespace mmdx {
+
+// The worker's render screen: while this PC renders a segment of someone's team render, it shows what a local video
+// render shows (the latest frame every 5 frames, frame counts, time left), read from the segment child's
+// progress.json / preview.png (UiOffline.cpp writes them). Not shown while this PC coordinates (the team dialog has
+// that render) or renders a video of its own.
+void App::DrawTeamWorkerOverlay() {
+    using namespace ui;
+    const TeamWorkerStatus ws = TeamWorkerState();
+    const bool active = ws.phase == TeamWorkerPhase::Downloading || ws.phase == TeamWorkerPhase::Rendering ||
+                        ws.phase == TeamWorkerPhase::Uploading;
+    if (!active || screen_ == Screen::Offline || PhaseRunning(TeamRenderState().phase)) {
+        teamWorkerPreviewShown_ = -1;
+        return;
+    }
+    // the latest preview frame of the child, uploaded once per new frame
+    if (ws.previewFrame >= 0 && (ws.previewFrame != teamWorkerPreviewShown_ || ws.jobDir != teamWorkerPreviewDir_)) {
+        ImageRGBA8 img;
+        if (LoadImageRGBA8(ws.jobDir / L"preview.png", img) && !img.Empty()) {
+            renderer_.SetOfflinePreviewImage(img);
+            teamWorkerPreviewW_ = img.Width();
+            teamWorkerPreviewH_ = img.Height();
+            teamWorkerPreviewShown_ = ws.previewFrame;
+            teamWorkerPreviewDir_ = ws.jobDir;
+        }
+    }
+    const auto hms = [](double s) {
+        const int t = (int)std::max(0.0, s);
+        char b[32];
+        if (t >= 3600) std::snprintf(b, sizeof(b), "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60);
+        else std::snprintf(b, sizeof(b), "%d:%02d", t / 60, t % 60);
+        return std::string(b);
+    };
+
+    ImGuiIO& io = ImGui::GetIO();
+    const Palette& p = P();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("##teamworkeroverlay", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 ds = io.DisplaySize;
+    dl->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(0, 0, 0, 255));
+    const bool hasPreview = teamWorkerPreviewShown_ >= 0 && teamWorkerPreviewDir_ == ws.jobDir && teamWorkerPreviewW_ > 0;
+    if (hasPreview) {
+        if (const uint64_t tex = renderer_.OfflinePreviewTexture()) {
+            const float availW = ds.x - Dp(40.0f), availH = ds.y - Dp(40.0f);
+            const float scale = std::min(availW / (float)teamWorkerPreviewW_, availH / (float)teamWorkerPreviewH_);
+            const float iw = (float)teamWorkerPreviewW_ * scale, ih = (float)teamWorkerPreviewH_ * scale;
+            const ImVec2 p0((ds.x - iw) * 0.5f, (ds.y - ih) * 0.5f), p1(p0.x + iw, p0.y + ih);
+            dl->AddImage((ImTextureID)tex, p0, p1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+            const std::string caption = Tr("미리보기 · 프레임 ") + std::to_string(ws.previewFrame + 1) + " / " +
+                                        std::to_string(std::max(ws.total, 1));
+            const ImVec2 ts = TextSize(Font::Semibold, size::Caption, caption.c_str());
+            const ImVec2 c1(p1.x - Dp(12.0f), p0.y + Dp(12.0f) + ts.y + Dp(10.0f)),
+                c0(c1.x - ts.x - Dp(20.0f), p0.y + Dp(12.0f));
+            dl->AddRectFilled(c0, c1, IM_COL32(0, 0, 0, 170), Dp(8.0f));
+            Text(dl, Font::Semibold, size::Caption, ImVec2(c0.x + Dp(10.0f), c0.y + Dp(5.0f)),
+                 IM_COL32(255, 255, 255, 235), caption.c_str());
+        }
+    }
+
+    // bottom-centred panel, the local video render's layout
+    const float w = std::min(ds.x - Dp(40.0f), Dp(720.0f)), h = Dp(168.0f);
+    const ImVec2 a((ds.x - w) * 0.5f, ds.y - Dp(24.0f) - h), b(a.x + w, a.y + h);
+    const float rect0[4] = {0, 0, 0, 0};
+    FrostedPanel(dl, a, b, Dp(20.0f), (ImTextureID)0, rect0);
+    const float x0 = a.x + Dp(20.0f), x1 = b.x - Dp(20.0f), y = a.y;
+    {
+        const float stopW = Dp(32.0f + 18.0f + 8.0f) + TextSize(Font::Semibold, size::Body, Tr("참여 중단")).x;
+        ImGui::SetCursorScreenPos(ImVec2(x1 - stopW, y + Dp(14.0f)));
+        if (Button("##teamworkerstop", Tr("참여 중단"), icon::X, ButtonKind::Secondary, ImVec2(0, 34))) TeamWorkerStop();
+        Icon(dl, icon::UsersThree, Dp(20.0f), ImVec2(x0 + Dp(10.0f), y + Dp(28.0f)), p.accent);
+        Text(dl, Font::Semibold, size::Title, ImVec2(x0 + Dp(30.0f), y + Dp(18.0f)), p.ink,
+             Tr("팀 렌더 · 구간 렌더링"));
+    }
+    std::string status;
+    float bar = ws.progress;
+    if (ws.phase == TeamWorkerPhase::Downloading) {
+        status = Tr("작업 파일을 받고 있습니다");
+        if (ws.bytesTotal > 0) bar = (float)((double)ws.bytesDone / (double)ws.bytesTotal);
+    } else if (ws.phase == TeamWorkerPhase::Uploading) {
+        status = Tr("완성한 구간을 보내고 있습니다");
+        bar = 1.0f;
+    } else if (ws.rendered == 0) {
+        status = Tr("장면 준비 중…");
+        bar = 0.0f;
+    } else if (ws.rendered < ws.preroll) {
+        status = Tr("앞 프레임으로 화면을 안정시키는 중 ") + std::to_string(ws.rendered) + " / " +
+                 std::to_string(ws.preroll);
+        bar = ws.preroll > 0 ? (float)ws.rendered / (float)ws.preroll : 0.0f;
+    } else {
+        status = Tr("프레임 렌더링 중");
+    }
+    Text(dl, Font::Regular, size::Body, ImVec2(x0, y + Dp(56.0f)), p.ink2, status.c_str());
+    if (ws.phase == TeamWorkerPhase::Downloading && ws.bytesTotal > 0) {
+        char t[64];
+        std::snprintf(t, sizeof(t), "%.2f / %.2f GB", ws.bytesDone / 1e9, ws.bytesTotal / 1e9);
+        const ImVec2 ts = TextSize(Font::Regular, size::Caption, t);
+        Text(dl, Font::Regular, size::Caption, ImVec2(x1 - ts.x, y + Dp(57.0f)), p.ink3, t);
+    }
+    ProgressBar(dl, ImVec2(x0, y + Dp(84.0f)), ImVec2(x1, y + Dp(90.0f)), std::clamp(bar, 0.0f, 1.0f));
+    {
+        const std::string left = Tr("프레임 ") + std::to_string(std::min(ws.encoded + 1, std::max(ws.total, 1))) +
+                                 " / " + std::to_string(std::max(ws.total, 1));
+        Text(dl, Font::Semibold, size::Body, ImVec2(x0, y + Dp(102.0f)), p.ink, left.c_str());
+        const double eta = ws.avgFrameSeconds * (double)std::max(0, ws.total - ws.encoded);
+        const std::string right = Tr("경과 ") + hms(ws.childSeconds) + Tr(" · 남은 시간 ") +
+                                  (ws.encoded >= 1 && ws.avgFrameSeconds > 0 ? Tr("약 ") + hms(eta) : Tr("계산 중"));
+        const ImVec2 ts = TextSize(Font::Regular, size::Caption, right.c_str());
+        Text(dl, Font::Regular, size::Caption, ImVec2(x1 - ts.x, y + Dp(104.0f)), p.ink3, right.c_str());
+        ProgressBar(dl, ImVec2(x0, y + Dp(128.0f)), ImVec2(x1, y + Dp(134.0f)),
+                    ws.total > 0 ? std::clamp((float)ws.encoded / (float)ws.total, 0.0f, 1.0f) : 0.0f);
+    }
+    {
+        std::string line;
+        if (ws.videoWidth > 0) line = std::to_string(ws.videoWidth) + "×" + std::to_string(ws.videoHeight) + " · ";
+        if (ws.renderer >= 0 && ws.renderer < kVideoRendererCount) line += std::string(Tr(kVideoRenderers[ws.renderer].label)) + " · ";
+        line += Tr("구간 ") + std::to_string(ws.segmentIndex + 1) + " · " + Tr("이번 참여에서 완성 ") +
+                std::to_string(ws.segmentsDone);
+        const ImVec2 ts = TextSize(Font::Regular, size::Caption, line.c_str());
+        Text(dl, Font::Regular, size::Caption, ImVec2((a.x + b.x - ts.x) * 0.5f, b.y - Dp(26.0f)), p.ink3,
+             line.c_str());
+    }
+    {
+        const char* label = Tr("다른 PC의 팀 렌더에 참여 중");
+        const ImVec2 ts = TextSize(Font::Semibold, size::Caption, label);
+        const float pw = ts.x + Dp(28.0f), ph = Dp(30.0f);
+        const ImVec2 pa(Dp(20.0f), Dp(20.0f)), pb(pa.x + pw, pa.y + ph);
+        FrostedPanel(dl, pa, pb, ph * 0.5f, (ImTextureID)0, rect0);
+        Text(dl, Font::Semibold, size::Caption, ImVec2(pa.x + Dp(14.0f), pa.y + (ph - ts.y) * 0.5f), p.ink2, label);
+    }
+    ImGui::End();
+}
+
+} // namespace mmdx
