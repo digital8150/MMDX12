@@ -244,10 +244,12 @@ void App::DrawTeamDialog() {
         }
 
         ImGui::SetCursorScreenPos(ImVec2(x0, footerY - Dp(52.0f)));
-        ImGui::PushItemWidth(x1 - x0);
+        // Switch spans the content region: a child as wide as the panel keeps it inside (the host covers the window)
+        ImGui::BeginChild("##teamherebox", ImVec2(x1 - x0, Dp(34.0f)), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         bool here = tc.renderHere;
         if (Switch("##teamhere", Tr("이 PC에서도 렌더"), &here)) TeamSetRenderHere(here);
-        ImGui::PopItemWidth();
+        ImGui::EndChild();
 
         const bool canStart = !tc.joinCode.empty() && (ready > 0 || tc.renderHere);
         const float startW = Dp(156.0f), cancelW = Dp(96.0f);
