@@ -10,7 +10,9 @@
 #include "team/TeamBlobCache.h"
 #include "team/TeamBuildId.h"
 #include "team/TeamManifest.h"
+#include "render/GpuModel.h"
 #include "render/ShaderPack.h"
+#include "studio/StudioDoc.h"
 
 #include <set>
 
@@ -41,6 +43,8 @@ struct CoordinatorRuntime {
     std::atomic<bool> backgroundFinished{false};
     std::atomic<uint64_t> bytesDone{0};
     std::atomic<uint64_t> bytesTotal{0};
+    std::atomic<int> filesDone{0}, filesTotal{0};
+    std::atomic<bool> sendConfirmed{false};   // phase Confirming: the host pressed send (TeamConfirmSend)
     std::atomic<float> mergeProgress{0.0f};
     std::string createdTeamId, createdOwnerToken, createdJoinCode;
     std::string rotatedCode;
@@ -190,6 +194,67 @@ bool PreflightJob(const team::TeamManifest& manifest, const std::vector<team::Fi
 }
 
 } // namespace
+
+bool App::TeamChildRendering() const {
+    if (!options_.teamSegment.empty()) return false;   // the child itself
+    const TeamWorkerPhase wp = TeamWorkerState().phase;
+    return wp == TeamWorkerPhase::Rendering || TeamRenderState().phase == TeamRenderPhase::Verifying;
+}
+
+void App::TeamSuspendScene(bool suspend) {
+    if (suspend == teamSceneSuspended_) return;
+    ID3D12Device* device = ctx_.Device();
+    if (suspend) {
+        // Nothing in flight may still use what is evicted.
+        ctx_.WaitForGpu();
+        std::vector<ID3D12Resource*> all;
+        const auto collect = [&](const GpuModel* g) {
+            if (g) g->CollectStaticResources(all);
+        };
+        if (scene_) {
+            collect(scene_->characterGpu.get());
+            for (const auto& g : scene_->stageGpu) collect(g.get());
+            for (const auto& e : scene_->effectObjects) collect(e.mesh.get());
+            for (const auto& c : scene_->controllers) collect(c.gpu.get());
+            for (const auto& x : scene_->extras) collect(x.gpu.get());
+        }
+        if (studio_) {
+            for (const auto& m : studio_->models) collect(m ? m->gpu.get() : nullptr);
+        }
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        teamEvicted_.assign(all.begin(), all.end());   // held: a model freed meanwhile must not free them
+        std::vector<ID3D12Pageable*> pages(all.begin(), all.end());
+        uint64_t bytes = 0;
+        for (ID3D12Resource* r : all) {
+            const D3D12_RESOURCE_DESC d = r->GetDesc();
+            bytes += device->GetResourceAllocationInfo(0, 1, &d).SizeInBytes;
+        }
+        const HRESULT hr = pages.empty() ? S_OK : device->Evict((UINT)pages.size(), pages.data());
+        LOG_INFO("team render: this PC renders in a child: scene hidden, %zu resources (%.0f MB) evicted (hr 0x%08x)",
+                 pages.size(), bytes / 1048576.0, (unsigned)hr);
+    } else {
+        std::vector<ID3D12Pageable*> pages;
+        for (const auto& r : teamEvicted_) pages.push_back(r.Get());
+        const HRESULT hr = pages.empty() ? S_OK : device->MakeResident((UINT)pages.size(), pages.data());
+        if (FAILED(hr)) LOG_ERROR("team render: scene resources could not be made resident (hr 0x%08x)", (unsigned)hr);
+        else LOG_INFO("team render: child done: %zu scene resources resident again", pages.size());
+        teamEvicted_.clear();
+    }
+    teamSceneSuspended_ = suspend;
+}
+
+std::string App::TeamJobPath(const std::filesystem::path& path) const {
+    if (!teamSnapshotDir_.empty()) {
+        const std::filesystem::path rel = path.lexically_normal().lexically_relative(teamSnapshotDir_.lexically_normal());
+        if (!rel.empty() && *rel.begin() != L"..") return "scene/" + PathToUtf8(rel.generic_wstring());
+    }
+    return team::JobPathFor(path, ResolveLibraryPath(), ContentDir());
+}
+
+void App::TeamConfirmSend() {
+    Coordinator().sendConfirmed = true;
+}
 
 bool App::TeamNoticeAccepted() const {
     return settings_.team.noticeAccepted == kTeamNoticeVersion;
@@ -592,9 +657,8 @@ void App::UpdateTeamUnguarded() {
         if (TeamBakeStep(0.08)) {
             SetPhase(TeamRenderPhase::Hashing);
             const VideoRenderConfig cfg = ActiveVideoConfig();
-            auto toJobPath = [&](const std::filesystem::path& path) {
-                return team::JobPathFor(path, ResolveLibraryPath(), ContentDir());
-            };
+            teamSnapshotDir_.clear();
+            auto toJobPath = [&](const std::filesystem::path& path) { return TeamJobPath(path); };
             nlohmann::json scene;
             std::vector<std::filesystem::path> extra;
             if (!TeamDescribeScene(toJobPath, scene, extra)) {
@@ -613,7 +677,28 @@ void App::UpdateTeamUnguarded() {
             // 2. every path the scene / settings name (studio project fields, ini values), folders sent whole,
             // 3. state this PC keeps across scenes: every installed and stage-bundled shader pack, whole (its
             //    registry is then the same on every worker), and the selected color LUT.
-            const std::vector<std::filesystem::path> accessed = FileAccessLog::Since(teamFileAccessMark_);
+            std::vector<std::filesystem::path> accessed = FileAccessLog::Since(teamFileAccessMark_);
+            // Studio: the worker opens the snapshot (scene/scene.mmdxproj + its motions, written from what is open
+            // now), never the project file the studio loaded or the motion files next to it. Those were read at load
+            // time, so the access log has them: leave them out (they doubled every motion in the job).
+            if (!teamSnapshotDir_.empty() && studio_ && !studio_->projectPath.empty()) {
+                const std::filesystem::path proj = studio_->projectPath;
+                const std::wstring stem = proj.stem().wstring();
+                std::set<std::filesystem::path> replaced{proj.lexically_normal()};
+                std::error_code dirError;
+                for (const auto& entry : std::filesystem::directory_iterator(teamSnapshotDir_, dirError)) {
+                    const std::wstring name = entry.path().filename().wstring();
+                    if (name.rfind(L"scene", 0) == 0)
+                        replaced.insert((proj.parent_path() / (stem + name.substr(5))).lexically_normal());
+                }
+                const size_t before = accessed.size();
+                accessed.erase(std::remove_if(accessed.begin(), accessed.end(),
+                                              [&](const std::filesystem::path& p) {
+                                                  return replaced.count(p.lexically_normal()) != 0;
+                                              }),
+                               accessed.end());
+                LOG_INFO("team render: %zu project files replaced by the snapshot left out", before - accessed.size());
+            }
             std::vector<std::filesystem::path> named = std::move(extra);
             std::vector<std::filesystem::path> referenced;
             std::string snapshotError;
@@ -637,14 +722,60 @@ void App::UpdateTeamUnguarded() {
                 }
                 return "unknown";
             };
+            // Only the packs this scene uses travel (and are checked on the worker): its effect and world stacks
+            // (every entry of the timeline, keyed on or off), the surface packs of its models, and the packs the
+            // loaded stages bundle (all of a stage's packs are wired to its materials / sockets / screens).
+            std::set<std::string> usedPacks;
+            std::set<std::string> usedStages;
+            const auto usePack = [&](const std::string& id) {
+                if (!id.empty()) usedPacks.insert(id);
+            };
+            if (studio_) {
+                for (const studio::StudioEffect& e : studio_->effects) usePack(e.entry.pack);
+                for (const studio::StudioWorld& w : studio_->worlds) usePack(w.fx.entry.pack);
+                for (const auto& m : studio_->models) {
+                    if (!m) continue;
+                    usePack(m->shader.pack);
+                    if (m->gpu) usePack(m->gpu->ShaderPackId());
+                }
+                for (const studio::StudioStage& st : studio_->stages)
+                    if (st.manifest) usedStages.insert(st.manifest->id);
+            } else {
+                for (const EffectStackEntry& e : settings_.effectStack) usePack(e.pack);
+                for (const EffectStackEntry& e : settings_.worldStack) usePack(e.pack);
+                std::set<std::string> drawn;
+                CollectFrameActivePacks(drawn);
+                for (const std::string& id : drawn) usePack(id);
+                if (scene_ && scene_->stage && scene_->stage->Manifest()) usedStages.insert(scene_->stage->Manifest()->id);
+            }
+            const auto stageUsed = [&](const std::string& id) {
+                for (const std::string& st : usedStages)
+                    if (id.rfind("stage:" + st + "/", 0) == 0) return true;
+                return false;
+            };
+            size_t sentPacks = 0, skippedPacks = 0;
             for (const ShaderPack& pack : ShaderPacks().Packs()) {
+                if (!usedPacks.count(pack.id)) {
+                    if (pack.source != PackSource::BuiltIn) ++skippedPacks;
+                    continue;
+                }
                 packStates[pack.id] = statusName(pack.status);
-                if (pack.source != PackSource::BuiltIn) named.push_back(pack.dir);
+                if (pack.source != PackSource::BuiltIn) {
+                    named.push_back(pack.dir);
+                    ++sentPacks;
+                }
             }
             for (const ShaderPack& pack : ShaderPacks().StagePacks()) {
+                if (!usedPacks.count(pack.id) && !stageUsed(pack.id)) {
+                    ++skippedPacks;
+                    continue;
+                }
                 packStates[pack.id] = statusName(pack.status);
                 named.push_back(pack.dir);
+                ++sentPacks;
             }
+            LOG_INFO("team render: %zu shader packs used by the scene go with the job, %zu unused ones stay here",
+                     sentPacks, skippedPacks);
             for (const ColorLutEntry& lut : luts_)
                 if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
             // Folders go whole; a worker treats a file absent inside one as absent here too.
@@ -679,6 +810,11 @@ void App::UpdateTeamUnguarded() {
             }
             std::vector<team::FileEntry> files = team::CollectFiles(accessed, inputs,
                 ResolveLibraryPath(), ContentDir(), ExecutableDir());
+            // The studio snapshot sits in a temp folder of this PC: the job holds it as "scene/" (the paths the
+            // snapshot project names were rewritten the same way, TeamDescribeScene / TeamJobPath).
+            if (!teamSnapshotDir_.empty()) {
+                for (auto& file : files) file.jobPath = TeamJobPath(file.abs);
+            }
             // The app's per-user caches (%LOCALAPPDATA%\MMDX12: thumbnails...) are UI data, never scene input: they
             // would also put a local user path into the job.
             if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA")) {
@@ -722,16 +858,28 @@ void App::UpdateTeamUnguarded() {
             const std::string ownerTeamId = settings_.team.teamId;
             const std::string ownerToken = settings_.team.ownerToken;
             const bool runWorkerHere = settings_.team.renderHere;
+            const bool autoConfirm = options_.teamRender || teamAutoConfirm_;
+            teamAutoConfirm_ = false;
             const bool requiresDlss = EffectiveVideoDlss(cfg) != 0;
             const bool requiresDxr = cfg.Renderer() != VideoRenderer::Raster;
             const std::filesystem::path exportDir = options_.teamExportJob;
             state.bytesDone = 0;
+            state.filesDone = 0;
+            state.filesTotal = 0;
+            // The hashing pass counts every file's size: read them now, so the total is the whole pass (scene files
+            // carry no size until they are hashed).
             uint64_t totalBytes = 0;
-            for (const auto& file : files) totalBytes += file.size;
+            for (auto& file : files) {
+                std::error_code sizeError;
+                if (file.size == 0) file.size = std::filesystem::file_size(file.abs, sizeError);
+                if (sizeError) file.size = 0;
+                totalBytes += file.size;
+            }
             state.bytesTotal = totalBytes;
             state.backgroundFinished = false;
             state.thread = std::thread([this, files = std::move(files), cfg, serverUrl, ownerTeamId, ownerToken,
-                                        runWorkerHere, requiresDlss, requiresDxr, exportDir]() mutable {
+                                        runWorkerHere, requiresDlss, requiresDxr, exportDir,
+                                        autoConfirm]() mutable {
                 CoordinatorRuntime& runtime = Coordinator();
                 struct CompletionFlag {
                     std::atomic<bool>& finished;
@@ -818,6 +966,40 @@ void App::UpdateTeamUnguarded() {
                     teamExitCode_ = 0;
                     return;
                 }
+                // The host sees what this render sends before anything leaves the PC (the data notice is accepted
+                // once; the size and the files differ per render). CLI and MCP runs carry their own consent.
+                if (!autoConfirm) {
+                    team::TeamApi probe(serverUrl, ownerToken);
+                    probe.SetTeamId(ownerTeamId);
+                    std::vector<const team::FileEntry*> need;
+                    if (!team::MissingBlobs(probe, ownerTeamId, files, need, error)) {
+                        if (!runtime.cancel.load()) FinishFailure(error);
+                        return;
+                    }
+                    TeamRenderStatus::Send send;
+                    std::set<std::string> seen, needed;
+                    for (const team::FileEntry* f : need) {
+                        needed.insert(f->sha);
+                        ++send.files;
+                        send.bytes += f->size;
+                    }
+                    for (const auto& f : files) {
+                        if (needed.count(f.sha) || !seen.insert(f.sha).second) continue;
+                        ++send.skipFiles;
+                        send.skipBytes += f.size;
+                    }
+                    runtime.sendConfirmed = false;
+                    {
+                        std::lock_guard lock(runtime.mutex);
+                        runtime.status.send = send;
+                    }
+                    SetPhase(TeamRenderPhase::Confirming);
+                    while (!runtime.cancel.load() && !runtime.sendConfirmed.load())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    if (runtime.cancel.load()) return;
+                    LOG_INFO("team render: host confirmed sending %d files (%.1f MB)", send.files,
+                             send.bytes / 1048576.0);
+                }
                 SetPhase(TeamRenderPhase::Verifying);
                 if (!PreflightJob(runtime.manifest, files, runtime.tempDir / L"preflight", runtime.cancel, error)) {
                     if (!runtime.cancel.load()) FinishFailure("이 PC에서 작업을 확인하지 못했습니다: " + error);
@@ -828,7 +1010,7 @@ void App::UpdateTeamUnguarded() {
                 team::TeamApi api(serverUrl, ownerToken);
                 api.SetTeamId(teamId);
                 if (!team::UploadMissing(api, teamId, files, &runtime.bytesDone, &runtime.bytesTotal,
-                                         &runtime.cancel, error)) {
+                                         &runtime.cancel, error, &runtime.filesDone, &runtime.filesTotal)) {
                     if (!runtime.cancel.load()) FinishFailure(error);
                     return;
                 }
@@ -839,7 +1021,7 @@ void App::UpdateTeamUnguarded() {
                     return;
                 }
                 const std::string manifestSha = net::Sha256OfFile(manifestPath, nullptr);
-                if (!api.PutBlob(teamId, manifestSha, manifestPath, &runtime.bytesDone, &runtime.cancel, error)) {
+                if (!api.PutBlob(teamId, manifestSha, manifestPath, nullptr, &runtime.cancel, error)) {
                     FinishFailure(error);
                     return;
                 }
@@ -942,7 +1124,9 @@ void App::UpdateTeamUnguarded() {
                         const std::string sha = team::Get(result, "sha", std::string());
                         const uint64_t size = team::Get(result, "size", uint64_t{0});
                         const auto resultPath = runtime.tempDir / L"segments" / Utf8ToPath(std::to_string(index) + ".mp4");
-                        if (!blobCache.Fetch(api, sha, size, &runtime.bytesDone, &runtime.cancel, error)) {
+                        // Not counted in bytesDone: that is the send (the dialog keeps showing what was uploaded).
+                        std::atomic<uint64_t> fetched{0};
+                        if (!blobCache.Fetch(api, sha, size, &fetched, &runtime.cancel, error)) {
                             FinishFailure(error);
                             return;
                         }
@@ -1014,6 +1198,8 @@ void App::UpdateTeamUnguarded() {
         std::lock_guard lock(state.mutex);
         state.status.bytesDone = state.bytesDone.load();
         state.status.bytesTotal = state.bytesTotal.load();
+        state.status.filesDone = state.filesDone.load();
+        state.status.filesTotal = state.filesTotal.load();
         state.status.elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.started).count();
         if (state.status.phase == TeamRenderPhase::Baking) state.status.progress = TeamBakeProgress();
         if ((state.status.phase == TeamRenderPhase::Hashing || state.status.phase == TeamRenderPhase::Uploading) &&

@@ -3,12 +3,19 @@
 //   team_test --server <base url>     also a live run against a team server (e.g. http://127.0.0.1:4100/api/team/v1
 //                                     with `node server.js` from server/team-render): team, join, upload, job,
 //                                     claim, heartbeat, result upload, complete, job done, blob fetch.
+//   team_test --repack <track.bin>    repacks a recorded physics track in the current format: sizes, exact round trip.
+#include "anim/PhysicsTrack.h"
 #include "core/NetUtil.h"
 #include "core/TextUtil.h"
 #include "team/TeamApi.h"
 #include "team/TeamBlobCache.h"
 #include "team/TeamManifest.h"
+#include <DirectXMath.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstring>
+#include <iterator>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -231,7 +238,127 @@ static int Live(const std::string& url, const fs::path& base) {
     return 0;
 }
 
+// Largest matrix difference between two tracks with the same layout (-1 when the layouts differ). Mode-2 results
+// carry no translation (the replay rebuilds it), so their last row is not compared.
+static double TrackError(const PhysicsTrack& a, const PhysicsTrack& b) {
+    if (a.start != b.start || a.end != b.end || a.frames.size() != b.frames.size()) return -1;
+    double worst = 0;
+    for (size_t m = 0; m < a.frames.size(); ++m) {
+        if (a.frames[m].size() != b.frames[m].size()) return -1;
+        for (size_t f = 0; f < a.frames[m].size(); ++f) {
+            const auto& x = a.frames[m][f];
+            const auto& y = b.frames[m][f];
+            if (x.size() != y.size()) return -1;
+            for (size_t i = 0; i < x.size(); ++i) {
+                if (x[i].bone != y[i].bone || x[i].mode2 != y[i].mode2) return -1;
+                for (int r = 0; r < (x[i].mode2 ? 3 : 4); ++r)
+                    for (int c = 0; c < 4; ++c)
+                        worst = std::max(worst, (double)std::fabs(x[i].world.m[r][c] - y[i].world.m[r][c]));
+            }
+        }
+    }
+    return worst;
+}
+
+static bool SameTrack(const PhysicsTrack& a, const PhysicsTrack& b) {
+    if (a.start != b.start || a.end != b.end || a.frames.size() != b.frames.size()) return false;
+    for (size_t m = 0; m < a.frames.size(); ++m) {
+        if (a.frames[m].size() != b.frames[m].size()) return false;
+        for (size_t f = 0; f < a.frames[m].size(); ++f) {
+            const auto& x = a.frames[m][f];
+            const auto& y = b.frames[m][f];
+            if (x.size() != y.size()) return false;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (x[i].bone != y[i].bone || x[i].mode2 != y[i].mode2 ||
+                    std::memcmp(x[i].world.m, y[i].world.m, sizeof(x[i].world.m)) != 0)
+                    return false;
+        }
+    }
+    return true;
+}
+
+// Physics tracks: bit-exact round trip for a model whose bone list is the same every frame (packed path), one whose
+// list changes (raw path) and an empty one.
+static void TestPhysicsTrack() {
+    PhysicsTrack t;
+    t.start = 120;
+    t.end = 160;
+    t.frames.resize(4);
+    uint32_t seed = 1;
+    const auto rnd = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        float f;
+        std::memcpy(&f, &seed, 4);
+        return f;   // any bit pattern, NaNs included: the format stores bits
+    };
+    for (int f = 0; f < 40; ++f) {
+        std::vector<PhysicsWorld::BoneResult> a(5), b((size_t)(f % 3 + 1));
+        for (size_t i = 0; i < a.size(); ++i) {
+            a[i].bone = (int)i * 7;
+            a[i].mode2 = i == 2;
+            for (auto& row : a[i].world.m)
+                for (float& v : row) v = rnd();
+        }
+        for (size_t i = 0; i < b.size(); ++i) {
+            b[i].bone = (int)i + f;
+            for (auto& row : b[i].world.m)
+                for (float& v : row) v = rnd();
+        }
+        t.frames[0].push_back(a);
+        t.frames[1].push_back(b);
+        t.frames[2].push_back({});
+        // a swinging chain: rigid transforms, stored quantized
+        std::vector<PhysicsWorld::BoneResult> c(4);
+        for (size_t i = 0; i < c.size(); ++i) {
+            c[i].bone = 40 + (int)i;
+            c[i].mode2 = i == 3;
+            const DirectX::XMMATRIX w = DirectX::XMMatrixRotationRollPitchYaw(0.3f * f + (float)i, 0.05f * f, 1.0f) *
+                                        DirectX::XMMatrixTranslation(1.5f * i, 12.0f - 0.1f * f, -0.4f * f);
+            DirectX::XMStoreFloat4x4(&c[i].world, w);
+        }
+        t.frames[3].push_back(c);
+    }
+    std::string bytes, err;
+    CHECK(WritePhysicsTrack(t, bytes));
+    PhysicsTrack back;
+    CHECK(ReadPhysicsTrack(bytes, back, err));
+    PhysicsTrack exact = t, backExact = back;
+    exact.frames.pop_back();
+    backExact.frames.pop_back();
+    CHECK(SameTrack(exact, backExact));   // non-rigid matrices: exact
+    const double e = TrackError(t, back);
+    CHECK(e >= 0 && e < 1e-3);            // rigid ones: quantized
+    bytes.resize(bytes.size() - 3);
+    CHECK(!ReadPhysicsTrack(bytes, back, err));
+}
+
+static int Repack(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    PhysicsTrack t, back;
+    std::string err, packed;
+    if (!ReadPhysicsTrack(src, t, err)) {
+        std::fprintf(stderr, "read failed: %s\n", err.c_str());
+        return 1;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!WritePhysicsTrack(t, packed)) return 1;
+    const auto t1 = std::chrono::steady_clock::now();
+    const double e = ReadPhysicsTrack(packed, back, err) ? TrackError(t, back) : -1;
+    if (e < 0 || e > 2e-3) {
+        std::fprintf(stderr, "round trip failed: %s\n", err.c_str());
+        return 1;
+    }
+    const auto t2 = std::chrono::steady_clock::now();
+    std::printf("%s: %.1f MB -> %.1f MB (%.1fx), write %.0f ms, read %.0f ms, max error %.2g\n", file.filename().string().c_str(),
+                src.size() / 1e6, packed.size() / 1e6, (double)src.size() / (double)packed.size(),
+                std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                std::chrono::duration<double, std::milli>(t2 - t1).count(), e);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 2 && std::string(argv[1]) == "--repack") return Repack(fs::u8path(argv[2]));
     const fs::path base = fs::temp_directory_path() /
                           (L"mmdx_team_test_" + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(base);
@@ -240,6 +367,7 @@ int main(int argc, char** argv) {
     TestPlan();
     TestCaches(base);
     TestMaterialize(base);
+    TestPhysicsTrack();
     if (argc > 2 && std::string(argv[1]) == "--server" && Live(argv[2], base) != 0) ++g_failures;
     std::error_code ec;
     fs::remove_all(base, ec);

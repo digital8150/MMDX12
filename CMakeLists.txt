@@ -94,7 +94,7 @@ if(NOT ANIM_SRC)
   set(ANIM_SRC ${CMAKE_SOURCE_DIR}/cmake/empty.cpp)
 endif()
 add_library(mmdx_anim STATIC ${ANIM_SRC})
-target_link_libraries(mmdx_anim PUBLIC mmdx_core PRIVATE bullet)
+target_link_libraries(mmdx_anim PUBLIC mmdx_core PRIVATE bullet Cabinet)
 
 # render: D3D12 device, GPU resources, render passes
 file(GLOB RENDER_SRC CONFIGURE_DEPENDS src/render/*.cpp)

@@ -201,15 +201,14 @@ bool HashFiles(std::vector<FileEntry>& files, TeamHashCache& cache, std::atomic<
     return true;
 }
 
-bool UploadMissing(TeamApi& api, const std::string& teamId, const std::vector<FileEntry>& files,
-                   std::atomic<uint64_t>* bytesDone, std::atomic<uint64_t>* bytesTotal, std::atomic<bool>* cancel,
-                   std::string& error) {
+bool MissingBlobs(TeamApi& api, const std::string& teamId, const std::vector<FileEntry>& files,
+                  std::vector<const FileEntry*>& need, std::string& error) {
     // one upload per distinct blob (the same bytes can sit at several paths)
+    need.clear();
     std::vector<const FileEntry*> unique;
     std::set<std::string> shas;
     for (const FileEntry& f : files)
         if (shas.insert(f.sha).second) unique.push_back(&f);
-    std::vector<const FileEntry*> need;
     constexpr size_t kBatch = 5000;
     for (size_t pos = 0; pos < unique.size(); pos += kBatch) {
         const size_t end = std::min(unique.size(), pos + kBatch);
@@ -220,15 +219,31 @@ bool UploadMissing(TeamApi& api, const std::string& teamId, const std::vector<Fi
         for (size_t i = pos; i < end; ++i)
             if (m.count(unique[i]->sha)) need.push_back(unique[i]);
     }
+    return true;
+}
+
+bool UploadMissing(TeamApi& api, const std::string& teamId, const std::vector<FileEntry>& files,
+                   std::atomic<uint64_t>* bytesDone, std::atomic<uint64_t>* bytesTotal, std::atomic<bool>* cancel,
+                   std::string& error, std::atomic<int>* filesDone, std::atomic<int>* filesTotal) {
+    std::vector<const FileEntry*> need;
+    if (!MissingBlobs(api, teamId, files, need, error)) return false;
     uint64_t total = 0;
     for (const FileEntry* f : need) total += f->size;
+    // The counter carried the hashing pass until now: the upload counts from 0 against what is actually sent.
+    if (bytesDone) bytesDone->store(0);
     if (bytesTotal) bytesTotal->store(total);
+    if (filesDone) filesDone->store(0);
+    if (filesTotal) filesTotal->store((int)need.size());
     for (const FileEntry* f : need) {
         if (cancel && cancel->load()) {
             error = "cancelled";
             return false;
         }
-        if (!api.PutBlob(teamId, f->sha, f->abs, bytesDone, cancel, error)) return false;
+        if (!api.PutBlob(teamId, f->sha, f->abs, bytesDone, cancel, error)) {
+            error += " (" + f->jobPath + ")";
+            return false;
+        }
+        if (filesDone) filesDone->fetch_add(1);
     }
     return true;
 }

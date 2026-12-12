@@ -20,6 +20,7 @@ const char* PhaseName(TeamRenderPhase ph) {
     case TeamRenderPhase::Preparing: return "preparing";
     case TeamRenderPhase::Baking: return "baking";
     case TeamRenderPhase::Hashing: return "hashing";
+    case TeamRenderPhase::Confirming: return "confirming";
     case TeamRenderPhase::Verifying: return "verifying";
     case TeamRenderPhase::Uploading: return "uploading";
     case TeamRenderPhase::Rendering: return "rendering";
@@ -77,6 +78,10 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
                                  {"progress", st.progress},
                                  {"bytes_done", st.bytesDone},
                                  {"bytes_total", st.bytesTotal},
+                                 {"files_done", st.filesDone},
+                                 {"files_total", st.filesTotal},
+                                 {"send", {{"files", st.send.files}, {"bytes", st.send.bytes},
+                                           {"skip_files", st.send.skipFiles}, {"skip_bytes", st.send.skipBytes}}},
                                  {"elapsed_seconds", st.phase == TeamRenderPhase::Idle ? 0.0 : st.elapsedSeconds},
                                  {"error", st.error},
                                  {"output", PathToUtf8(st.output)}};
@@ -231,6 +236,8 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
         if (args.contains("fps")) options_.offlineFps = args["fps"].get<int>();
         if (args.contains("bitrate")) options_.offlineBitrate = args["bitrate"].get<int>();
         LOG_INFO("team render: started over MCP");
+        // accept_notice covers what this render sends; the send step (after the bake) reads and clears it.
+        teamAutoConfirm_ = true;
         TeamStartRender(bounds[0], std::max(bounds[1], 0.0));
         const TeamRenderStatus& st = TeamRenderState();
         if (st.phase == TeamRenderPhase::Failed) {

@@ -72,7 +72,7 @@ bool IsJobRelativePath(const std::string& s) {
         const size_t n = std::strlen(prefix);
         return s.size() > n && ToLowerAscii(s.substr(0, n)) == prefix;
     };
-    return starts("library/") || starts("content/") || starts("ext/");
+    return starts("library/") || starts("content/") || starts("ext/") || starts("scene/");
 }
 
 // Rewrites an absolute or project-relative path field in a saved .mmdxproj JSON with `toJobPath` and lists the
@@ -495,6 +495,8 @@ bool App::TeamDescribeScene(const std::function<std::string(const std::filesyste
             std::filesystem::temp_directory_path() / (L"mmdx12_team_scene_" + std::to_wstring(stamp));
         std::error_code ec;
         std::filesystem::create_directories(tmpDir, ec);
+        // The job holds the snapshot as "scene/" (TeamJobPath): no temp folder path of this PC goes out.
+        teamSnapshotDir_ = tmpDir;
         const std::filesystem::path projFile = tmpDir / L"scene.mmdxproj";
         std::string err;
         if (!studio::SaveProject(projFile, data, &err)) {

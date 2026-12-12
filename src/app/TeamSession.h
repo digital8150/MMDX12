@@ -36,6 +36,7 @@ enum class TeamRenderPhase {
     Preparing,     // creating / checking the team, loading the scene (lobby)
     Baking,        // physics bake (progress = frames)
     Hashing,       // hashing scene files (progress = bytes)
+    Confirming,    // waiting for the host to confirm what is sent (TeamRenderStatus::send), App::TeamConfirmSend
     Verifying,     // one frame rendered from the job alone in an isolated child, before uploading (preflight)
     Uploading,     // uploading files the server lacks (bytesDone / bytesTotal)
     Rendering,     // segments out on workers (segments[])
@@ -63,6 +64,9 @@ struct TeamRenderStatus {
     TeamRenderPhase phase = TeamRenderPhase::Idle;
     float progress = 0.0f;              // 0..1 within the phase
     uint64_t bytesDone = 0, bytesTotal = 0;
+    int filesDone = 0, filesTotal = 0;   // Hashing / Uploading: files hashed / blobs sent
+    // Confirming: what this render sends to the team server, and what the server already holds
+    struct Send { int files = 0, skipFiles = 0; uint64_t bytes = 0, skipBytes = 0; } send;
     std::vector<TeamSegmentStatus> segments;
     std::vector<TeamWorkerInfo> workers;   // the team's workers (refreshed every few seconds while active)
     double elapsedSeconds = 0.0;

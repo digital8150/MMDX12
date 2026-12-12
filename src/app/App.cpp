@@ -1114,7 +1114,9 @@ bool App::InitWindow(HINSTANCE instance, int width, int height) {
                             CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, instance, this);
     if (!hwnd_) return false;
     DragAcceptFiles(hwnd_, TRUE);   // shader pack zips (WM_DROPFILES)
-    ShowWindow(hwnd_, SW_SHOW);
+    // A Team Render segment child renders unseen: the app that started it (a worker, or the host rendering its own
+    // share) shows its progress and preview, so a PC never has two MMDX12 windows.
+    if (options_.teamSegment.empty()) ShowWindow(hwnd_, SW_SHOW);
     return true;
 }
 
@@ -1198,6 +1200,8 @@ void App::MainLoop() {
             continue;
         }
         RenderFrame();
+        // A Team Render child renders on this GPU: this window only shows its progress, a few frames a second.
+        if (teamSceneSuspended_) Sleep(60);
     }
 }
 
@@ -1265,7 +1269,9 @@ void App::RenderFrame() {
     UpdateTeam();
     UpdateComponentUi();
 
-    switch (screen_) {
+    // A Team Render child renders on this GPU: only the render screen and the team dialogs are drawn.
+    if (TeamChildRendering() != teamSceneSuspended_) TeamSuspendScene(!teamSceneSuspended_);
+    if (!teamSceneSuspended_) switch (screen_) {
     case Screen::Scanning: DrawScanning(); break;
     case Screen::Select:
         UpdateVideoProbe();
@@ -1324,10 +1330,11 @@ void App::RenderFrame() {
     } else if (offline_.background && scene_ && screen_ == Screen::Select) {
         RecordOfflineFrame(cmd);          // the sample render behind the dialog: nothing is presented
         renderer_.ClearBackBuffer(cmd);   // the UI draws on a clean surface as usual
-    } else if (teamBake_.active) {
+    } else if (teamBake_.active || teamSceneSuspended_) {
         // Team Render physics bake: the bake owns the models' poses and physics (TeamBakeStep). Updating the scene
         // here would step their physics between bake frames (the recording would depend on frame timing), and
-        // drawing it only takes time from the bake. The team dialog shows the progress.
+        // drawing it only takes time from the bake. The team dialog shows the progress. While a Team Render child
+        // renders on this GPU (TeamSuspendScene) the scene's static resources are evicted: nothing may draw them.
         renderer_.ClearBackBuffer(cmd);
     } else {
         bool studioGi = false;

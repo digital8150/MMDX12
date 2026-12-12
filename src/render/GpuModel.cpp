@@ -1862,4 +1862,22 @@ GpuModel::~GpuModel() {
     Destroy();
 }
 
+void GpuModel::CollectStaticResources(std::vector<ID3D12Resource*>& out) const {
+    const auto add = [&](const ComPtr<ID3D12Resource>& r) {
+        if (r) out.push_back(r.Get());
+    };
+    add(vb_);
+    add(ib_);
+    add(sdef_);
+    add(addUv_);
+    add(pbrBuf_);
+    for (const auto& t : textures_) add(t);
+    for (const auto& t : pbrTextures_) add(t);
+    add(rt_.vertices);
+    for (const auto& part : rt_.parts) {
+        add(part.blas);
+        add(part.scratch);
+    }
+}
+
 } // namespace mmdx

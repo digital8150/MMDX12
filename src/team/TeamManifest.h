@@ -87,9 +87,14 @@ bool HashFiles(std::vector<FileEntry>& files, TeamHashCache& cache, std::atomic<
 
 // Asks which blobs the team lacks (batches of 5000) and uploads only those. `bytesTotal` is set to the bytes that
 // need uploading, `bytesDone` grows while they go up.
+// The distinct blobs of `files` the team server does not hold yet (one entry per sha).
+bool MissingBlobs(TeamApi& api, const std::string& teamId, const std::vector<FileEntry>& files,
+                  std::vector<const FileEntry*>& need, std::string& error);
+// `bytesDone` restarts at 0 and `bytesTotal` becomes the bytes of the blobs the server lacks; `filesDone` /
+// `filesTotal` (optional) count those blobs.
 bool UploadMissing(TeamApi& api, const std::string& teamId, const std::vector<FileEntry>& files,
                    std::atomic<uint64_t>* bytesDone, std::atomic<uint64_t>* bytesTotal, std::atomic<bool>* cancel,
-                   std::string& error);
+                   std::string& error, std::atomic<int>* filesDone = nullptr, std::atomic<int>* filesTotal = nullptr);
 
 // Places every manifest file under `jobRoot` (hard link into the blob cache, copy when that fails). Rejects
 // absolute / ".." job paths and malformed hashes (a hostile manifest cannot write outside jobRoot).

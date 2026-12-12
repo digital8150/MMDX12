@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,48 @@ std::string Gigabytes(uint64_t bytes) {
     else
         std::snprintf(buf, sizeof(buf), "%.0f MB", (double)bytes / (double)(1ull << 20));
     return buf;
+}
+
+// Transfer rate over the last few seconds of (time, bytes) samples; restarts when `key` (the phase) changes or the
+// counter goes back.
+struct RateMeter {
+    std::deque<std::pair<double, uint64_t>> samples;
+    int key = -1;
+    double Update(int k, uint64_t bytes) {
+        const double now = ImGui::GetTime();
+        if (k != key || (!samples.empty() && bytes < samples.back().second)) {
+            samples.clear();
+            key = k;
+        }
+        if (samples.empty() || now - samples.back().first >= 0.25) samples.push_back({now, bytes});
+        while (samples.size() > 2 && now - samples.front().first > 8.0) samples.pop_front();
+        if (samples.size() < 2 || samples.back().first - samples.front().first < 1.5) return 0.0;
+        return (double)(samples.back().second - samples.front().second) /
+               (samples.back().first - samples.front().first);
+    }
+};
+
+std::string Rate(double bytesPerSecond) {
+    char buf[32];
+    if (bytesPerSecond >= 1048576.0) std::snprintf(buf, sizeof(buf), "%.1f MB/s", bytesPerSecond / 1048576.0);
+    else std::snprintf(buf, sizeof(buf), "%.0f KB/s", bytesPerSecond / 1024.0);
+    return buf;
+}
+
+std::string Clock(double seconds) {
+    const int t = (int)std::max(0.0, std::ceil(seconds));
+    char buf[32];
+    if (t >= 3600) std::snprintf(buf, sizeof(buf), "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60);
+    else std::snprintf(buf, sizeof(buf), "%d:%02d", t / 60, t % 60);
+    return buf;
+}
+
+// "2.4 MB/s · 남은 시간 약 1:40" (rate unknown yet: "속도 계산 중").
+std::string RateLine(double rate, uint64_t done, uint64_t total) {
+    if (rate <= 0.0) return Tr("속도 계산 중");
+    std::string line = Rate(rate);
+    if (total > done) line += Tr(" · 남은 시간 약 ") + Clock((double)(total - done) / rate);
+    return line;
 }
 
 // "XXXXXXXXXXXX" -> "XXXX-XXXX-XXXX" (a code stored with dashes is shown as is).
@@ -130,6 +173,7 @@ const char* PhaseLabel(TeamRenderPhase ph) {
     case TeamRenderPhase::Preparing: return Tr("장면을 준비하고 있습니다");
     case TeamRenderPhase::Baking: return Tr("물리를 굽고 있습니다");
     case TeamRenderPhase::Hashing: return Tr("보낼 파일을 확인하고 있습니다");
+    case TeamRenderPhase::Confirming: return Tr("보낼 파일을 확인해 주세요");
     case TeamRenderPhase::Verifying: return Tr("이 PC에서 작업을 먼저 렌더해 보고 있습니다");
     case TeamRenderPhase::Uploading: return Tr("파일을 올리고 있습니다");
     case TeamRenderPhase::Rendering: return Tr("구간을 렌더하고 있습니다");
@@ -285,18 +329,63 @@ void App::DrawTeamDialog() {
         ImGui::SameLine(0.0f, Dp(10.0f));
         ImGui::BeginDisabled(!canStart);
         if (Button("##teamstart", Tr("팀 렌더 시작"), icon::UsersThree, ButtonKind::Primary, ImVec2(156, 40)))
+            teamAutoConfirm_ = false;   // the dialog asks before sending
             TeamStartRender(teamRange_[0], teamRange_[1]);
         ImGui::EndDisabled();
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
+    } else if (st.phase == TeamRenderPhase::Confirming) {
+        // Before anything leaves this PC: what this render sends, where, and for how long.
+        Text(dl, Font::Semibold, size::Title, ImVec2(x0, y), p.ink, PhaseLabel(st.phase));
+        y += Dp(40.0f);
+        const std::string big = std::to_string(st.send.files) + Tr("개 파일 · ") + Gigabytes(st.send.bytes);
+        Text(dl, Font::Bold, size::Heading, ImVec2(x0, y), p.ink, big.c_str());
+        y += Dp(40.0f);
+        char line[512];
+        std::snprintf(line, sizeof(line), Tr("이 장면의 파일을 팀 렌더 서버(%s)로 보냅니다."),
+                      ServerHost(tc.server).c_str());
+        std::string skip;
+        if (st.send.skipFiles > 0)
+            skip = Tr("서버에 이미 있는 ") + std::to_string(st.send.skipFiles) + Tr("개 파일(") +
+                   Gigabytes(st.send.skipBytes) + Tr(")은 다시 보내지 않습니다.");
+        const char* lines[] = {
+            line,
+            skip.c_str(),
+            Tr("보낸 파일은 같은 팀 코드로 참여한 PC만 받을 수 있습니다. 마지막으로 쓴 날부터 30일 뒤에 지웁니다."),
+            Tr("모델, 모션, 음악을 다른 PC로 보내도 되는지는 각 파일의 이용 조건을 확인해야 합니다."),
+        };
+        for (const char* l : lines) {
+            if (!l[0]) continue;
+            dl->AddCircleFilled(ImVec2(x0 + Dp(4.0f), y + Dp(9.5f)), Dp(2.0f), p.ink3);
+            ImGui::SetCursorScreenPos(ImVec2(x0 + Dp(14.0f), y));
+            Paragraph(l, x1 - x0 - Dp(14.0f), p.ink2, size::Body);
+            y = ImGui::GetCursorScreenPos().y + Dp(10.0f);
+        }
+        const float sendW = Dp(156.0f);
+        ImGui::SetCursorScreenPos(ImVec2(x1 - sendW - Dp(10.0f) - Dp(96.0f), footerY));
+        if (Button("##teamsendcancel", Tr("취소"), nullptr, ButtonKind::Secondary, ImVec2(96, 40)) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape))
+            TeamCancelRender();
+        ImGui::SameLine(0.0f, Dp(10.0f));
+        if (Button("##teamsendconfirm", Tr("보내고 렌더"), icon::UsersThree, ButtonKind::Primary, ImVec2(156, 40)))
+            TeamConfirmSend();
     } else if (PhaseRunning(st.phase)) {
         Text(dl, Font::Semibold, size::Title, ImVec2(x0, y), p.ink, PhaseLabel(st.phase));
         y += Dp(32.0f);
         float frac = std::clamp(st.progress, 0.0f, 1.0f);
         std::string right;
+        std::string detail;   // under the bar: rate, time left, files
         if (st.phase == TeamRenderPhase::Uploading || st.phase == TeamRenderPhase::Hashing) {
+            static RateMeter meter;
+            const double rate = meter.Update((int)st.phase, st.bytesDone);
             if (st.bytesTotal > 0) {
-                frac = (float)((double)st.bytesDone / (double)st.bytesTotal);
-                right = Gigabytes(st.bytesDone) + " / " + Gigabytes(st.bytesTotal);
+                frac = (float)std::min(1.0, (double)st.bytesDone / (double)st.bytesTotal);
+                right = Gigabytes(std::min(st.bytesDone, st.bytesTotal)) + " / " + Gigabytes(st.bytesTotal);
+                detail = RateLine(rate, st.bytesDone, st.bytesTotal);
+                if (st.phase == TeamRenderPhase::Uploading && st.filesTotal > 0)
+                    detail += Tr(" · 파일 ") + std::to_string(std::min(st.filesDone + 1, st.filesTotal)) + " / " +
+                              std::to_string(st.filesTotal);
+            } else if (st.phase == TeamRenderPhase::Uploading) {
+                detail = Tr("서버에 없는 파일을 찾고 있습니다");
             }
         } else if (st.phase == TeamRenderPhase::Rendering && !st.segments.empty()) {
             int frames = 0;
@@ -317,6 +406,10 @@ void App::DrawTeamDialog() {
         Text(dl, Font::Regular, size::Small, ImVec2(x1 - rs.x, y - Dp(3.0f)), p.ink2, right.c_str());
         ProgressBar(dl, ImVec2(x0, y + Dp(4.0f)), ImVec2(x1 - rs.x - Dp(12.0f), y + Dp(10.0f)), frac);
         y += Dp(30.0f);
+        if (!detail.empty()) {
+            Text(dl, Font::Regular, size::Caption, ImVec2(x0, y - Dp(10.0f)), p.ink3, detail.c_str());
+            y += Dp(18.0f);
+        }
 
         if (st.phase == TeamRenderPhase::Rendering && !st.segments.empty()) {
             // Segment strip: one block per segment, width by frames; filled by its progress.
@@ -535,7 +628,9 @@ void App::DrawTeamWorkerOverlay() {
     const TeamWorkerStatus ws = TeamWorkerState();
     const bool active = ws.phase == TeamWorkerPhase::Downloading || ws.phase == TeamWorkerPhase::Rendering ||
                         ws.phase == TeamWorkerPhase::Uploading;
-    if (!active || screen_ == Screen::Offline || PhaseRunning(TeamRenderState().phase)) {
+    // On the host it also shows this PC's own segment, under the team dialog (which owns cancelling the render).
+    const bool hosting = PhaseRunning(TeamRenderState().phase);
+    if (!active || screen_ == Screen::Offline) {
         teamWorkerPreviewShown_ = -1;
         return;
     }
@@ -594,9 +689,12 @@ void App::DrawTeamWorkerOverlay() {
     FrostedPanel(dl, a, b, Dp(20.0f), (ImTextureID)0, rect0);
     const float x0 = a.x + Dp(20.0f), x1 = b.x - Dp(20.0f), y = a.y;
     {
-        const float stopW = Dp(32.0f + 18.0f + 8.0f) + TextSize(Font::Semibold, size::Body, Tr("참여 중단")).x;
-        ImGui::SetCursorScreenPos(ImVec2(x1 - stopW, y + Dp(14.0f)));
-        if (Button("##teamworkerstop", Tr("참여 중단"), icon::X, ButtonKind::Secondary, ImVec2(0, 34))) TeamWorkerStop();
+        if (!hosting) {
+            const float stopW = Dp(32.0f + 18.0f + 8.0f) + TextSize(Font::Semibold, size::Body, Tr("참여 중단")).x;
+            ImGui::SetCursorScreenPos(ImVec2(x1 - stopW, y + Dp(14.0f)));
+            if (Button("##teamworkerstop", Tr("참여 중단"), icon::X, ButtonKind::Secondary, ImVec2(0, 34)))
+                TeamWorkerStop();
+        }
         Icon(dl, icon::UsersThree, Dp(20.0f), ImVec2(x0 + Dp(10.0f), y + Dp(28.0f)), p.accent);
         Text(dl, Font::Semibold, size::Title, ImVec2(x0 + Dp(30.0f), y + Dp(18.0f)), p.ink,
              Tr("팀 렌더 · 구간 렌더링"));
@@ -608,7 +706,7 @@ void App::DrawTeamWorkerOverlay() {
         if (ws.bytesTotal > 0) bar = (float)((double)ws.bytesDone / (double)ws.bytesTotal);
     } else if (ws.phase == TeamWorkerPhase::Uploading) {
         status = Tr("완성한 구간을 보내고 있습니다");
-        bar = 1.0f;
+        bar = ws.bytesTotal > 0 ? (float)((double)ws.bytesDone / (double)ws.bytesTotal) : 1.0f;
     } else if (ws.rendered == 0) {
         status = Tr("장면 준비 중…");
         bar = 0.0f;
@@ -620,11 +718,13 @@ void App::DrawTeamWorkerOverlay() {
         status = Tr("프레임 렌더링 중");
     }
     Text(dl, Font::Regular, size::Body, ImVec2(x0, y + Dp(56.0f)), p.ink2, status.c_str());
-    if (ws.phase == TeamWorkerPhase::Downloading && ws.bytesTotal > 0) {
-        char t[64];
-        std::snprintf(t, sizeof(t), "%.2f / %.2f GB", ws.bytesDone / 1e9, ws.bytesTotal / 1e9);
-        const ImVec2 ts = TextSize(Font::Regular, size::Caption, t);
-        Text(dl, Font::Regular, size::Caption, ImVec2(x1 - ts.x, y + Dp(57.0f)), p.ink3, t);
+    if ((ws.phase == TeamWorkerPhase::Downloading || ws.phase == TeamWorkerPhase::Uploading) && ws.bytesTotal > 0) {
+        static RateMeter meter;
+        const double rate = meter.Update((int)ws.phase, ws.bytesDone);
+        const std::string t = Gigabytes(std::min(ws.bytesDone, ws.bytesTotal)) + " / " + Gigabytes(ws.bytesTotal) +
+                              " · " + RateLine(rate, ws.bytesDone, ws.bytesTotal);
+        const ImVec2 ts = TextSize(Font::Regular, size::Caption, t.c_str());
+        Text(dl, Font::Regular, size::Caption, ImVec2(x1 - ts.x, y + Dp(57.0f)), p.ink3, t.c_str());
     }
     ProgressBar(dl, ImVec2(x0, y + Dp(84.0f)), ImVec2(x1, y + Dp(90.0f)), std::clamp(bar, 0.0f, 1.0f));
     {
@@ -650,7 +750,7 @@ void App::DrawTeamWorkerOverlay() {
              line.c_str());
     }
     {
-        const char* label = Tr("다른 PC의 팀 렌더에 참여 중");
+        const char* label = hosting ? Tr("팀 렌더 · 이 PC가 맡은 구간") : Tr("다른 PC의 팀 렌더에 참여 중");
         const ImVec2 ts = TextSize(Font::Semibold, size::Caption, label);
         const float pw = ts.x + Dp(28.0f), ph = Dp(30.0f);
         const ImVec2 pa(Dp(20.0f), Dp(20.0f)), pb(pa.x + pw, pa.y + ph);

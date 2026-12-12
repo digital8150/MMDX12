@@ -27,6 +27,8 @@ struct WorkerRuntime {
     std::atomic<bool> stop{false};
     std::atomic<bool> finished{true};
     TeamWorkerStatus status;
+    // bytes of the transfer in progress (Downloading / Uploading), read live by TeamWorkerState
+    std::atomic<uint64_t> xferDone{0};
     team::WorkerJoined joined;
     bool joinedPending = false;
 };
@@ -153,7 +155,8 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             runtime.status.videoHeight = vh;
             runtime.status.jobDir = jobDir;
         }
-        std::atomic<uint64_t> bytesDone{0};
+        std::atomic<uint64_t>& bytesDone = runtime.xferDone;
+        bytesDone = 0;
         std::atomic<uint64_t> bytesTotal{0};
         for (const auto& file : manifest.files) bytesTotal.fetch_add(file.size);
         {
@@ -317,7 +320,8 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
                 runtime.status.bytesTotal = size;
                 runtime.status.progress = 0.0f;
             }
-            std::atomic<uint64_t> uploadDone{0};
+            std::atomic<uint64_t>& uploadDone = runtime.xferDone;
+            uploadDone = 0;
             if (ec || sha.empty() || !cache.InsertFile(output, sha, false, true) ||
                 !workerApi.PutBlob(joined.teamId, sha, cache.PathOf(sha), &uploadDone, &runtime.stop, error)) {
                 if (error.empty()) error = "could not upload rendered segment";
@@ -409,6 +413,10 @@ const TeamWorkerStatus& App::TeamWorkerState() const {
     WorkerRuntime& runtime = Worker();
     std::lock_guard lock(runtime.mutex);
     snapshot = runtime.status;
+    if (snapshot.phase == TeamWorkerPhase::Downloading || snapshot.phase == TeamWorkerPhase::Uploading) {
+        snapshot.bytesDone = std::min(runtime.xferDone.load(), snapshot.bytesTotal);
+        if (snapshot.bytesTotal > 0) snapshot.progress = (float)((double)snapshot.bytesDone / (double)snapshot.bytesTotal);
+    }
     return snapshot;
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 // Binary container of recorded rigid-body physics results for Team Render (docs/dev/team-render.md).
-// Stores exact PhysicsWorld::BoneResult lists for frames [start, end) across N model instances.
+// Stores PhysicsWorld::BoneResult lists for frames [start, end) across N model instances: rigid transforms quantized
+// (under 0.1 mm, about 2.5e-4 rad), anything else exact (PhysicsTrack.cpp has the layout).
 #include "anim/Physics.h"
 #include <string>
 #include <string_view>

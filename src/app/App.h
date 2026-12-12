@@ -355,6 +355,18 @@ public:
     void DrawTeamJoinDialog();
     void DrawTeamJoinButton(ImVec2 pos);
     void DrawTeamWorkerOverlay();   // the worker's render screen while it renders a segment (UiTeam.cpp)
+    // A Team Render child (this PC's segment, or the host's check render before the upload) renders on this GPU: the
+    // app neither updates nor draws its scene or screen, evicts its models' static GPU memory and slows its UI loop
+    // until the child ends (TeamCoordinator.cpp).
+    bool TeamChildRendering() const;
+    // Job path of a local file: the studio snapshot folder (TeamDescribeScene) is "scene/", the rest team::JobPathFor.
+    std::string TeamJobPath(const std::filesystem::path& path) const;
+    std::filesystem::path teamSnapshotDir_;   // this render's studio snapshot (temp folder), empty for a lobby scene
+    void TeamConfirmSend();          // the host accepted what this render sends (phase Confirming)
+    bool teamAutoConfirm_ = false;   // set around TeamStartRender by MCP team_render (its accept_notice covers it)
+    void TeamSuspendScene(bool suspend);
+    bool teamSceneSuspended_ = false;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> teamEvicted_;
     int teamWorkerPreviewShown_ = -1;
     uint32_t teamWorkerPreviewW_ = 0, teamWorkerPreviewH_ = 0;
     std::filesystem::path teamWorkerPreviewDir_;

@@ -15,9 +15,17 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
      **preflights**: lays the job out as a worker would and renders its first frame in an isolated
      `--team-segment` child (phase "Verifying"), so a job that would fail on a worker fails here, before any upload.
      Then asks the server which blobs the team lacks and uploads only those.
+  3b. **Asks the host**: phase `Confirming` shows how many files / bytes this render sends to the server and how
+     many it already holds; nothing leaves the PC before "보내고 렌더". `--team-render` and MCP `team_render` skip it
+     (their flag / `accept_notice` is the consent).
   4. Uploads the manifest + physics tracks + settings snapshot, creates the job with its segment list.
   5. Downloads finished segments as they arrive, then **merges**: decodes the segments in order and encodes the final
      MP4 with the song's audio (one encode: no seams from different hardware encoders).
+- **One window per PC.** Segment and check renders run in a `--team-segment` child whose window stays hidden. The
+  app that started it (worker, or host rendering its share) shows the child's `progress.json` / `preview.png` in its
+  render screen (`DrawTeamWorkerOverlay`), and while the child runs it neither updates nor draws its own scene or
+  screen, evicts its models' static GPU memory (`App::TeamSuspendScene`, `ID3D12Device::Evict`, made resident again
+  when the child ends) and draws its UI a few times a second.
 - **Worker** = a PC in "팀 렌더 워커" mode, joined with the team code. It polls `claim`, downloads the job's blobs into
   its local blob cache, materializes a job folder, and runs a **child process**
   `MMDX12.exe --team-segment <jobdir>\segment.json` that renders one segment and exits. The worker heartbeats while
@@ -37,7 +45,13 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
    commits, or a locally edited runtime shader, no longer pass as equal. The build mirrors `shaders/` into
    `<exe>/shaders` (`tools/mirror_dir.py`): a plain copy kept files later commits deleted, and those changed the id.
 2. Physics is never simulated on a worker. `ModelInstance` replays the coordinator's recorded `PhysicsWorld` results
-   per frame (the exact `BoneResult` list Bullet produced), so hair/skirts are identical across segment boundaries.
+   per frame (the `BoneResult` list Bullet produced), so hair/skirts are identical across segment boundaries.
+   Tracks (`anim/PhysicsTrack.cpp`, version 2) store a model whose bone list is the same every frame and whose
+   matrices are rigid as quantized poses (quaternion in 1/8192 steps, translation in 1/1024 units: under 0.1 mm) with
+   second-order prediction, zigzag varints and XPRESS-Huffman (Windows Compression API, `Cabinet.lib`); anything else
+   goes exact. Every PC replays the same decoded values. 5 models x 2:22 at 60 fps: 361 MB raw, 36 MB packed; finer
+   steps barely change it (the rest is the motion itself), and LZMS saved 4% at 35x the time. Version 1 still reads.
+   `team_test --repack <track.bin>` reports size, time and the worst error of a track.
 3. Same inputs: identical files (by hash), the coordinator's settings snapshot (`mmdx12.ini` text, applied read-only in
    the child), the same scene description and `VideoRenderConfig`.
 4. Every per-frame random sequence of a video render (TAA jitter / temporal index, path tracer and offline GI seeds,
@@ -109,13 +123,15 @@ Tokens are 32 random bytes (base64url), stored only as SHA-256. Join codes: 12 C
   "physics": [ { "start": 0, "end": 600, "sha": "..." } ],     // tracks cover [0, frameCount) in chunks
   "wholeDirs": [ "content/shader_packs/snow", ... ],  // folders sent whole (a file absent in one was absent here too)
   "absent": [ "library/.../missing.png", ... ],       // job paths the coordinator's scene probed and did not find
-  "packs": { "<pack id>": "ready" | "compiled" | "compileError" | ... },   // the coordinator's whole pack registry
+  "packs": { "<pack id>": "ready" | "compiled" | "compileError" | ... },   // the packs the scene uses
   "components": { "dxcompiler.dll": "<sha>", "nvngx_dlssd.dll": "<sha>" },   // runtime DLLs that shape frames
   "resolved": { "characters": {...}, "song": {...}, "stage": {...} } }      // lobby: what the library ids resolved to
 ```
 Job-relative roots: `library/` (the coordinator's library root), `content/` (the app's user content root: installed
 shader packs, stages, ... ; never `shaders/`, `assets/`, `cache/` or binaries, which come with the app), `ext/<n>/`
-(any other folder; studio projects are rewritten to point there).
+(any other folder; studio projects are rewritten to point there), `scene/` (the studio snapshot: the project and
+the motions it was saved with, from a temp folder of the coordinator; `App::TeamJobPath`). The original `.mmdxproj` and
+the companion files the snapshot replaces are left out, so a project's motions travel once.
 
 ## Render inputs (what a job must carry, and how a gap fails)
 A worker renders only from the job, so anything that changes a frame must be in it or be part of the build. The
@@ -130,15 +146,17 @@ collects three sources:
    into the job fails the render instead of being kept as a local path) and every absolute path in the ini snapshot
    (`AppSettings::SnapshotForTeam`, which fails on an unmappable one instead of dropping the line). Named folders go
    whole.
-3. State kept across scenes: every installed, downloaded and stage-bundled shader pack folder, whole (so the child's
-   pack registry comes out identical: `packs` records it), and the selected color LUT. LUTs are listed from
+3. State kept across scenes: the shader packs the scene uses, whole: every entry of its effect and world stacks (studio:
+   the whole timeline), its models' surface packs, and the bundled packs of its loaded stages (a stage wires all of
+   them). Installed packs the scene does not use stay home; `packs` lists only the sent ones, and the child compares
+   only those. Also the selected color LUT. LUTs are listed from
    `ContentDir()/luts` and the library, never the exe folder, so the child sees the job's copy.
 Outside the job, by design: the build (code, `<exe>/shaders`, `assets/`: covered by the build id) and runtime DLLs
 (`components`: DXC, and the DLSS DLL the video uses, compared by hash in the child).
 
 The child fails the segment when:
 - the build id or a component hash differs (before loading anything);
-- the pack registry differs from `packs` (a pack that loaded on the coordinator is invalid, missing or does not compile
+- a pack in `packs` comes out differently (a pack that loaded on the coordinator is invalid, missing or does not compile
   here), checked before loading the scene and again at the end;
 - lobby: the library scan of the job's copy resolves the scene's ids to other files than `resolved` (another camera,
   audio, stage motion ... picked from neighbouring files);
