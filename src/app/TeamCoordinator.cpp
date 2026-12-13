@@ -756,15 +756,6 @@ void App::UpdateTeamUnguarded() {
                 LOG_INFO("team render: %zu project files replaced by the snapshot left out", before - accessed.size());
             }
             std::vector<std::filesystem::path> named = std::move(extra);
-            std::vector<std::filesystem::path> referenced;
-            std::string snapshotError;
-            const std::string snapshot = settings_.SnapshotForTeam(toJobPath, &referenced, &snapshotError);
-            if (snapshot.empty()) {
-                LOG_ERROR("team render: %s", snapshotError.c_str());
-                FinishFailure(Tr("이 PC에만 있는 경로를 쓰는 설정이 있습니다: ") + snapshotError);
-                return;
-            }
-            for (auto& path : referenced) named.push_back(std::move(path));
             nlohmann::json packStates = nlohmann::json::object();
             const auto statusName = [](PackStatus st) {
                 switch (st) {
@@ -889,6 +880,37 @@ void App::UpdateTeamUnguarded() {
             }
             for (const ColorLutEntry& lut : luts_)
                 if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
+            // The settings copy holds only what this scene uses: another character's or an unused pack's texture
+            // folder would otherwise travel with the job.
+            AppSettings forJob = settings_;
+            {
+                std::set<std::string> ids;
+                if (studio_) {
+                    for (const auto& m : studio_->models)
+                        if (m) ids.insert(m->libraryId);
+                } else if (scene_) {
+                    ids.insert(scene_->characterId);
+                    ids.insert(scene_->stageId);
+                    for (const auto& ex : scene_->extras) ids.insert(ex.characterId);
+                }
+                const auto unused = [&](const auto& kv) { return ids.count(kv.first) == 0; };
+                std::erase_if(forJob.characterShaders, unused);
+                std::erase_if(forJob.characterMmes, unused);
+                std::erase_if(forJob.stageMmes, unused);
+                std::erase_if(forJob.characterMaterials, unused);
+                for (auto& [id, choice] : forJob.characterShaders) choice.remembered.clear();
+                std::erase_if(forJob.packTextureFolders,
+                              [&](const auto& kv) { return usedPacks.count(kv.first) == 0; });
+            }
+            std::vector<std::filesystem::path> referenced;
+            std::string snapshotError;
+            const std::string snapshot = forJob.SnapshotForTeam(toJobPath, &referenced, &snapshotError);
+            if (snapshot.empty()) {
+                LOG_ERROR("team render: %s", snapshotError.c_str());
+                FinishFailure(Tr("이 PC에만 있는 경로를 쓰는 설정이 있습니다: ") + snapshotError);
+                return;
+            }
+            for (auto& path : referenced) named.push_back(std::move(path));
             // Folders go whole; a worker treats a file absent inside one as absent here too.
             std::vector<std::filesystem::path> inputs;
             state.manifest.wholeDirs.clear();

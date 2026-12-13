@@ -235,6 +235,7 @@ struct AppSettings {
     std::string SnapshotForTeam(const std::function<std::string(const std::filesystem::path&)>& toJobPath,
                                 std::vector<std::filesystem::path>* referenced = nullptr,
                                 std::string* error = nullptr) const;
+    static bool JobPathEscaped();   // the loaded job settings named a path outside the job folder
     static void SetJobRoot(const std::filesystem::path& root);
     TeamConfig team;
 };

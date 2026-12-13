@@ -96,15 +96,20 @@ bool RewriteJsonPathField(nlohmann::json& obj, const char* key, const std::files
 }
 
 // Resolves a job-relative path ("library/...", "content/...", "ext/...") in a .mmdxproj JSON against `rootDir`.
-void ResolveJsonPathField(nlohmann::json& obj, const char* key, const std::filesystem::path& rootDir) {
-    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return;
+// False for anything but an empty / "-" value or a job path that stays inside rootDir (links resolved).
+bool ResolveJsonPathField(nlohmann::json& obj, const char* key, const std::filesystem::path& rootDir) {
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return true;
     const std::string raw = obj[key].get<std::string>();
-    if (raw.empty() || !IsJobRelativePath(raw)) return;
+    if (raw.empty() || raw == "-") return true;
+    if (!IsJobRelativePath(raw) ||
+        !IsUnderDir(NormalizeForPrefix(rootDir / Utf8ToPath(raw)), NormalizeForPrefix(rootDir)))
+        return false;
     std::filesystem::path abs = (rootDir / Utf8ToPath(raw)).lexically_normal();
     std::string s = PathToUtf8(abs);
     for (char& c : s)
         if (c == '\\') c = '/';
     obj[key] = s;
+    return true;
 }
 
 template <typename Fn>
@@ -204,6 +209,7 @@ bool App::DeserializeTeamVideoConfig(const nlohmann::json& j, VideoRenderConfig&
         return false;
     }
     cfg = VideoRenderConfig{};
+    try {
     cfg.renderer = j.value("renderer", cfg.renderer);
     cfg.resolution = j.value("resolution", cfg.resolution);
     cfg.fps = j.value("fps", cfg.fps);
@@ -231,6 +237,10 @@ bool App::DeserializeTeamVideoConfig(const nlohmann::json& j, VideoRenderConfig&
     height &= ~1u;
     intermediateMbps = std::clamp(intermediateMbps, 2, 300);
     return true;
+    } catch (const nlohmann::json::exception&) {
+        error = Tr("영상 설정 형식이 올바르지 않습니다");
+        return false;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -788,7 +798,17 @@ bool App::TeamSegmentInitEarly() {
                 LOG_ERROR("team segment: ReadPhysicsTrack failed (%s): %s", sha.c_str(), pErr.c_str());
                 return earlyFail(Tr("물리 트랙 파일이 손상되었습니다"));
             }
+            if (track.start != cStart || track.end != cEnd) return earlyFail(Tr("물리 트랙 정보가 올바르지 않습니다"));
             teamSeg_.physicsChunks.push_back(std::move(track));
+        }
+        if (!man["physics"].empty()) {
+            std::vector<std::pair<int, int>> ranges;
+            for (const PhysicsTrack& tr : teamSeg_.physicsChunks) ranges.push_back({tr.start, tr.end});
+            std::sort(ranges.begin(), ranges.end());
+            int covered = teamSeg_.renderStart;
+            for (const auto& [first, last] : ranges)
+                if (first <= covered) covered = std::max(covered, last);
+            if (covered < teamSeg_.end) return earlyFail(Tr("물리 트랙 정보가 올바르지 않습니다"));
         }
     }
 
@@ -806,6 +826,7 @@ bool App::TeamSegmentInitEarly() {
         if (!settings_.Load(teamSeg_.settingsFile)) {
             return earlyFail(Tr("설정 스냅샷 파일을 읽을 수 없습니다"));
         }
+        if (AppSettings::JobPathEscaped()) return earlyFail(Tr("작업이 작업 폴더 밖의 파일을 가리킵니다"));
     }
     settings_.readOnly = true;  // never write mmdx12.ini in segment child mode
     settingsPath_.clear();
@@ -836,6 +857,11 @@ void App::TeamSegmentOnLibraryReady() {
             return;
         }
         const std::filesystem::path origProj = (teamSeg_.rootDir / Utf8ToPath(relProj)).lexically_normal();
+        if (!IsJobRelativePath(relProj) ||
+            !IsUnderDir(NormalizeForPrefix(origProj), NormalizeForPrefix(teamSeg_.rootDir))) {
+            TeamSegmentFinish(false, 0, Tr("작업이 작업 폴더 밖의 파일을 가리킵니다"));
+            return;
+        }
         std::string raw;
         if (!ReadAllBytes(origProj, raw)) {
             TeamSegmentFinish(false, 0, Tr("스튜디오 프로젝트 파일을 읽을 수 없습니다"));
@@ -848,9 +874,14 @@ void App::TeamSegmentOnLibraryReady() {
             TeamSegmentFinish(false, 0, Tr("스튜디오 프로젝트 JSON 형식이 올바르지 않습니다"));
             return;
         }
+        bool contained = true;
         VisitProjectJsonPaths(pj, [&](nlohmann::json& obj, const char* key) {
-            ResolveJsonPathField(obj, key, teamSeg_.rootDir);
+            contained = ResolveJsonPathField(obj, key, teamSeg_.rootDir) && contained;
         });
+        if (!contained) {
+            TeamSegmentFinish(false, 0, Tr("작업이 작업 폴더 밖의 파일을 가리킵니다"));
+            return;
+        }
         teamSeg_.resolvedProjectPath = origProj.parent_path() / L".team_resolved.mmdxproj";
         std::string writeErr;
         if (!studio::WriteFileAtomic(teamSeg_.resolvedProjectPath, pj.dump(2), &writeErr)) {

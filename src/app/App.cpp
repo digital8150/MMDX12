@@ -717,7 +717,8 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     GetClientRect(hwnd_, &rc);
     if (!ctx_.Initialize(hwnd_, (uint32_t)(rc.right - rc.left), (uint32_t)(rc.bottom - rc.top),
                          options_.debugLayer)) {
-        MessageBoxW(hwnd_, Utf8ToWide(Tr("Direct3D 12 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
+        LOG_ERROR("startup failed (graphics initialization)");
+        if (!HeadlessRun()) MessageBoxW(hwnd_, Utf8ToWide(Tr("Direct3D 12 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
         return 1;
     }
     startupPhase("device");
@@ -757,7 +758,8 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     loading_ = false;
     if (!hwnd_) return 0;  // closed while loading
     if (!rendererOk) {
-        MessageBoxW(hwnd_, Utf8ToWide(Tr("렌더러 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
+        LOG_ERROR("startup failed (graphics initialization)");
+        if (!HeadlessRun()) MessageBoxW(hwnd_, Utf8ToWide(Tr("렌더러 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
         return 1;
     }
     {  // a resize during loading was deferred
@@ -1190,7 +1192,11 @@ void App::MainLoop() {
         }
         if (!running_) break;
         // An offline render (video/still) keeps going while minimized.
-        if (minimized_ && offline_.mode == OfflineMode::None && !shutdownPending_) {
+        const TeamRenderPhase teamPhase = TeamRenderState().phase;
+        const bool teamBusy = options_.teamRender || !options_.teamExportJob.empty() ||
+                              (teamPhase != TeamRenderPhase::Idle && teamPhase != TeamRenderPhase::Done &&
+                               teamPhase != TeamRenderPhase::Failed && teamPhase != TeamRenderPhase::Cancelled);
+        if (minimized_ && offline_.mode == OfflineMode::None && !teamBusy && !shutdownPending_) {
             PumpMcp(true);
             Sleep(16);
             continue;
@@ -2052,6 +2058,10 @@ void App::PollLoad() {
         }
         if (!ok) LOG_ERROR("%s", loadError_.c_str());
         if (teamSeg_.active) TeamSegmentOnSceneLoaded(ok, loadError_);
+        if (!ok && (options_.teamRender || !options_.teamExportJob.empty())) {
+            teamExitCode_ = 1;
+            running_ = false;
+        }
         return;
     }
     if (ok) {
@@ -2064,6 +2074,10 @@ void App::PollLoad() {
         LOG_ERROR("%s", loadError_.c_str());
         if (teamSeg_.active) TeamSegmentOnSceneLoaded(false, loadError_);
         if (teamLoadingScene_) TeamCoordinatorSceneLoaded(false, loadError_);
+        if (options_.teamRender || !options_.teamExportJob.empty()) {
+            teamExitCode_ = 1;
+            running_ = false;
+        }
         return; // stay on Loading; DrawLoading shows the error + "돌아가기"
     }
 

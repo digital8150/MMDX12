@@ -4,6 +4,7 @@
 
 #include "core/TextUtil.h"
 
+#include <windows.h>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -19,9 +20,26 @@
 namespace mmdx {
 
 static std::filesystem::path gTeamJobRoot;
+static bool gTeamPathEscaped = false;
 
 void AppSettings::SetJobRoot(const std::filesystem::path& root) {
-    gTeamJobRoot = root;
+    gTeamJobRoot = root.lexically_normal();
+    gTeamPathEscaped = false;
+}
+
+bool AppSettings::JobPathEscaped() {
+    return gTeamPathEscaped;
+}
+
+// In a segment child, a path setting that is absolute, or climbs with "..", must end up inside the job folder.
+static void CheckJobPath(const std::string& value) {
+    if (gTeamJobRoot.empty() || value.empty() || value == "-") return;
+    const std::filesystem::path p = Utf8ToPath(value);
+    bool climbs = false;
+    for (const auto& part : p) climbs = climbs || part == L"..";
+    if (!p.has_root_path() && !climbs) return;
+    const std::filesystem::path rel = p.lexically_normal().lexically_relative(gTeamJobRoot);
+    if (rel.empty() || *rel.begin() == L"..") gTeamPathEscaped = true;
 }
 
 static std::string ExpandTeamPath(const std::string& value) {
@@ -217,7 +235,10 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             else if ((key == "characterMme" || key == "stageMme" || key == "characterMaterial") && parts.size() >= 3)
                 pathPart = 1;
             else if (key == "mmeEffect" && parts.size() >= 2) pathPart = 1;
-            if (pathPart < parts.size()) parts[pathPart] = ExpandTeamPath(parts[pathPart]);
+            if (pathPart < parts.size()) {
+                parts[pathPart] = ExpandTeamPath(parts[pathPart]);
+                CheckJobPath(parts[pathPart]);
+            }
             value.clear();
             for (size_t part = 0; part < parts.size(); ++part) {
                 if (part) value += '|';
@@ -942,9 +963,11 @@ std::string AppSettings::SnapshotForTeam(
     std::vector<std::filesystem::path>* referenced, std::string* error) const {
     static std::atomic<uint64_t> serial{0};
     const std::filesystem::path temp = std::filesystem::temp_directory_path() /
-        (L"mmdx12_team_settings_" + std::to_wstring(serial.fetch_add(1)) + L".ini");
+        (L"mmdx12_team_settings_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(serial.fetch_add(1)) + L".ini");
     AppSettings snapshotSettings = *this;
     snapshotSettings.team = TeamConfig{};
+    snapshotSettings.readOnly = false;   // --classic protects the user's ini, not this throwaway copy
     if (!snapshotSettings.Save(temp)) return {};
 
     std::ifstream input(temp, std::ios::binary);

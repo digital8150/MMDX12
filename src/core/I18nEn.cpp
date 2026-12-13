@@ -1796,6 +1796,7 @@ const Entry kEnglish[] = {
     {"이 PC에서 작업을 확인하지 못했습니다: ", "This PC could not check the job: "},
     {"팀 매니페스트를 저장할 수 없습니다.", "Could not save the team manifest."},
     {"팀 작업이 실패했습니다.", "The team job failed."},
+    {"작업이 작업 폴더 밖의 파일을 가리킵니다", "The job points to a file outside its folder"},
 };
 const int kEnglishCount = (int)(sizeof(kEnglish) / sizeof(kEnglish[0]));
 
