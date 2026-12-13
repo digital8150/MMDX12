@@ -402,11 +402,14 @@ joined its team render them, and the coordinator merges the result. The tools wr
 - `team_setup`: creates this PC's team on first use (asynchronous: poll `team_status` until `team.ready`), then
   answers the `join_code` to give to other PCs. `render_here` sets whether this PC also renders segments,
   `rotate_code: true` issues a new code.
+  `rotate_code` is rejected while another team call is still running: retry shortly.
 - `team_join` `{code}`: this PC joins another PC's team as a worker and renders segments until `team_leave`.
+  It is rejected while the previous worker is still stopping (after `team_leave`): retry in a few seconds.
 - `team_render`: starts a team render of the studio project or the lobby scene, with the same optional overrides as
   `render_video` (`renderer`, `denoiser`, `quality` 0-3, `fps`, `bitrate`, `start` / `end`). The coordinator checks
   the job first by rendering one frame from it alone (`verifying`), so a missing file fails before anything is sent.
 - `team_cancel`: cancels this PC's team render.
+  With no render running it answers `{"status": "not_running"}`; a finished MP4 is never removed.
 
 Team tools that send or receive scene data need the user's consent to the data notice once: pass
 `accept_notice: true` only after the user agreed (the rejection text explains what is sent). Workers must run the

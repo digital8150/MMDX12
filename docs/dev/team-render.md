@@ -16,8 +16,12 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
      `--team-segment` child (phase "Verifying"), so a job that would fail on a worker fails here, before any upload.
      Then asks the server which blobs the team lacks and uploads only those.
   3b. **Asks the host**: phase `Confirming` shows how many files / bytes this render sends to the server and how
-     many it already holds; nothing leaves the PC before "보내고 렌더". `--team-render` and MCP `team_render` skip it
+     many it already holds; no file content leaves the PC before "보내고 렌더" (to count what the team lacks, the
+     files' SHA-256 hashes are sent to the server before that). `--team-render` and MCP `team_render` skip it
      (their flag / `accept_notice` is the consent).
+  - Render-here is refused at the start while this PC's worker belongs to another team.
+  - Shader packs the scene does not use are dropped from the file access log too (a registry rescan records every
+    pack), and the settings snapshot keeps only the scene's per-character / per-stage entries and used packs.
   4. Uploads the manifest + physics tracks + settings snapshot, creates the job with its segment list.
   5. Downloads finished segments as they arrive, then **merges**: decodes the segments in order and encodes the final
      MP4 with the song's audio (one encode: no seams from different hardware encoders).

@@ -1327,18 +1327,19 @@ void App::RenderFrame() {
     ID3D12GraphicsCommandList* cmd = ctx_.BeginFrame();
     FrameView view;
     const bool inScene = scene_ && (screen_ == Screen::Play || screen_ == Screen::BenchRun);
-    if (screen_ == Screen::Offline && (scene_ || (offline_.studio && studio_))) {
+    if (teamSceneSuspended_) {
+        renderer_.ClearBackBuffer(cmd);   // evicted scene resources: nothing may record them
+    } else if (screen_ == Screen::Offline && (scene_ || (offline_.studio && studio_))) {
         RecordOfflineFrame(cmd);
     } else if (screen_ == Screen::BenchRender && scene_) {
         RecordRenderBenchFrame(cmd);
     } else if (offline_.background && scene_ && screen_ == Screen::Select) {
         RecordOfflineFrame(cmd);          // the sample render behind the dialog: nothing is presented
         renderer_.ClearBackBuffer(cmd);   // the UI draws on a clean surface as usual
-    } else if (teamBake_.active || teamSceneSuspended_) {
+    } else if (teamBake_.active) {
         // Team Render physics bake: the bake owns the models' poses and physics (TeamBakeStep). Updating the scene
         // here would step their physics between bake frames (the recording would depend on frame timing), and
-        // drawing it only takes time from the bake. The team dialog shows the progress. While a Team Render child
-        // renders on this GPU (TeamSuspendScene) the scene's static resources are evicted: nothing may draw them.
+        // drawing it only takes time from the bake. The team dialog shows the progress.
         renderer_.ClearBackBuffer(cmd);
     } else {
         bool studioGi = false;

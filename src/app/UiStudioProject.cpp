@@ -90,6 +90,7 @@ void App::StartStudioEmpty() {
     StopVideoProbe(false);
     UnloadScene();
     studioPackage_ = std::make_unique<StudioPackage>();
+    studioFileAccessMark_ = FileAccessLog::Mark();   // nothing of the previous project belongs to this one
     FinishStudioLoad();  // no models: the camera / light tracks, a floor and the default camera
     studioPackage_.reset();
     LOG_INFO("studio: new empty project");
