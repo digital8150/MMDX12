@@ -256,7 +256,6 @@ struct MfReader {
         hr = MFCreateAttributes(attr.GetAddressOf(), 1);
         if (SUCCEEDED(hr)) hr = attr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
         if (SUCCEEDED(hr))
-            FileAccessLog::Record(path);
             hr = MFCreateSourceReaderFromURL(path.c_str(), attr.Get(), reader.GetAddressOf());
         if (FAILED(hr)) {
             if (error) {
@@ -429,6 +428,7 @@ bool VideoReader::IsVideoFile(const std::filesystem::path& path) { return IsVide
 bool VideoReader::Open(const std::filesystem::path& path, std::string* error) {
     Impl& impl = *impl_;
     Close();
+    FileAccessLog::Record(path);   // before the check: a video the job misses must show in the input check
     std::string localError;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {

@@ -9,6 +9,7 @@
 #include "core/AudioProbe.h"
 #include "core/Log.h"
 #include "core/ContentRoot.h"
+#include "core/FileAccessLog.h"
 #include "core/StorageInfo.h"
 #include "core/TextUtil.h"
 
@@ -719,6 +720,7 @@ bool LibraryScanResultsEqual(const LibraryScanResult& a, const LibraryScanResult
 }
 
 LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress* progress, const LibraryOverrides* overrides) {
+    const FileAccessLog::Quiet quiet;
     const std::filesystem::path root = rootIn.lexically_normal();
     LibraryScanResult result;
     result.root = root;

@@ -22,6 +22,8 @@ constexpr size_t kResultBytes = 4 + 1 + 16 * 4;     // int32 bone, uint8 mode2, 
 constexpr int32_t kMaxFrames = 10'000'000;
 constexpr uint32_t kMaxModels = 4096;
 constexpr uint32_t kMaxResultsPerFrame = 65536;
+constexpr uint64_t kMaxBodyBytes = 1ull << 30;      // decompressed payload
+constexpr uint64_t kMaxDecodedBytes = 2ull << 30;   // all frames of all models, in memory
 
 template <typename T>
 void AppendPod(std::string& dst, const T& v) {
@@ -75,7 +77,8 @@ struct QuantPose {
     int32_t v[7];   // qx qy qz qw tx ty tz
 };
 
-int32_t Round(float f) { return (int32_t)std::lround((double)f); }
+// Non-finite or out-of-range components quantize to 0: QuantizesWell then keeps that model raw.
+int32_t Round(float f) { return std::fabs(f) < 2.0e9f ? (int32_t)std::lround((double)f) : 0; }
 
 QuantPose Quantize(const XMFLOAT4X4& m, const QuantPose* prev) {
     XMFLOAT4 q;
@@ -116,7 +119,8 @@ bool QuantizesWell(const XMFLOAT4X4& m, const QuantPose& p, bool mode2) {
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j) {
             if (mode2 && i == 3) continue;
-            if (std::fabs(r.m[i][j] - m.m[i][j]) > kRigidTolerance * (i == 3 ? std::max(1.0f, std::fabs(m.m[i][j])) : 1.0f))
+            if (!(std::fabs(r.m[i][j] - m.m[i][j]) <=
+                  kRigidTolerance * (i == 3 ? std::max(1.0f, std::fabs(m.m[i][j])) : 1.0f)))
                 return false;
         }
     return true;
@@ -271,7 +275,7 @@ bool ReadPhysicsTrack(std::string_view bytes, PhysicsTrack& track, std::string& 
     }
     uint64_t packedSize = 0, rawSize = 0;
     if (!ReadPod(bytes, pos, packedSize) || !ReadPod(bytes, pos, rawSize) || bytes.size() - pos != packedSize ||
-        rawSize > (4ull << 30)) {
+        rawSize > kMaxBodyBytes) {
         err = "PhysicsTrack truncated header";
         return false;
     }
@@ -298,16 +302,24 @@ bool ReadPhysicsTrack(std::string_view bytes, PhysicsTrack& track, std::string& 
         track = {};
         return false;
     };
+    uint64_t decoded = 0;
     for (uint32_t m = 0; m < modelCount; ++m) {
-        auto& modelFrames = track.frames[m];
-        modelFrames.resize(frameCount);
         uint32_t kind = 0;
         if (!ReadPod(b, p, kind) || kind > 1) return fail("PhysicsTrack invalid model kind");
+        decoded += (uint64_t)frameCount * sizeof(std::vector<PhysicsWorld::BoneResult>);
+        if (decoded > kMaxDecodedBytes) return fail("PhysicsTrack too large");
+        // every raw frame holds at least its count: nothing is allocated for frames the payload cannot hold
+        if (kind == 1 && (uint64_t)frameCount * sizeof(uint32_t) > b.size() - p)
+            return fail("PhysicsTrack truncated frame");
+        auto& modelFrames = track.frames[m];
+        modelFrames.resize(frameCount);
         if (kind == 1) {
             for (size_t f = 0; f < frameCount; ++f) {
                 uint32_t count = 0;
                 if (!ReadPod(b, p, count) || count > kMaxResultsPerFrame) return fail("PhysicsTrack invalid frame");
                 if (b.size() - p < (uint64_t)count * kResultBytes) return fail("PhysicsTrack truncated frame");
+                decoded += (uint64_t)count * sizeof(PhysicsWorld::BoneResult);
+                if (decoded > kMaxDecodedBytes) return fail("PhysicsTrack too large");
                 auto& out = modelFrames[f];
                 out.resize(count);
                 for (uint32_t i = 0; i < count; ++i) {
@@ -336,6 +348,10 @@ bool ReadPhysicsTrack(std::string_view bytes, PhysicsTrack& track, std::string& 
             r.bone = bone;
             r.mode2 = mode2 != 0;
         }
+        // a quantized bone needs at least 4 varint bytes a frame
+        if ((uint64_t)bones * frameCount * 4 > b.size() - p) return fail("PhysicsTrack truncated poses");
+        decoded += (uint64_t)bones * frameCount * sizeof(PhysicsWorld::BoneResult);
+        if (decoded > kMaxDecodedBytes) return fail("PhysicsTrack too large");
         for (size_t f = 0; f < frameCount; ++f) modelFrames[f] = layout;
         std::vector<int32_t> st(frameCount);
         std::vector<QuantPose> poses(frameCount);
@@ -349,8 +365,10 @@ bool ReadPhysicsTrack(std::string_view bytes, PhysicsTrack& track, std::string& 
                 for (size_t f = 0; f < frameCount; ++f) {
                     int64_t r = 0;
                     if (!GetVarint(b, p, r)) return fail("PhysicsTrack truncated poses");
-                    const int64_t v = r + PredictInt(st.data(), f);
-                    if (v < INT32_MIN || v > INT32_MAX) return fail("PhysicsTrack invalid pose");
+                    const int64_t predicted = PredictInt(st.data(), f);
+                    if (r < INT32_MIN - predicted || r > INT32_MAX - predicted)
+                        return fail("PhysicsTrack invalid pose");
+                    const int64_t v = r + predicted;
                     st[f] = (int32_t)v;
                     poses[f].v[c] = st[f];
                 }

@@ -153,6 +153,7 @@ void App::PumpMcp(bool minimized) {
             ShowWindow(hwnd_, SW_RESTORE);  // loads, renders and edits need rendered frames
             minimized_ = false;
         }
+        McpTeamRestoreOptions();   // a finished team render's overrides must not reach this call
         try {
             ExecuteMcp(req.tool, req.args, req.promise);
         } catch (const std::exception& e) {  // a wrongly typed argument (nlohmann type_error) fails the call only

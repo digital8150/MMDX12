@@ -1001,6 +1001,11 @@ std::string AppSettings::SnapshotForTeam(
         }
         // Any absolute path, in any key (not a list of known keys: a new path setting is covered the day it lands).
         bool mapped = true;
+        // a material name may look like a path: it is not one
+        if (key == "characterShaderMaterial") {
+            output << key << '=' << value << '\n';
+            continue;
+        }
         for (std::string& part : parts) {
             const std::filesystem::path path = Utf8ToPath(part);
             if (part.empty() || part == "-" || !path.is_absolute()) continue;

@@ -1272,7 +1272,9 @@ void App::RenderFrame() {
     UpdateComponentUi();
 
     // A Team Render child renders on this GPU: only the render screen and the team dialogs are drawn.
-    if (TeamChildRendering() != teamSceneSuspended_) TeamSuspendScene(!teamSceneSuspended_);
+    // A local offline render records the scene every frame: its resources stay resident until it ends.
+    const bool suspendScene = TeamChildRendering() && offline_.mode == OfflineMode::None;
+    if (suspendScene != teamSceneSuspended_) TeamSuspendScene(suspendScene);
     if (!teamSceneSuspended_) switch (screen_) {
     case Screen::Scanning: DrawScanning(); break;
     case Screen::Select:

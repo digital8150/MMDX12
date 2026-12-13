@@ -14,7 +14,8 @@ namespace {
 
 constexpr size_t kMaxRingLines = 512;
 
-std::mutex g_logMutex;
+// recursive: the terminate / abort handlers log a stack, possibly from inside LogWrite on the same thread
+std::recursive_mutex g_logMutex;
 std::deque<std::string> g_ring;
 FILE* g_logFile = nullptr;
 bool g_logAppend = false;
@@ -33,19 +34,19 @@ void WriteFileLocked(const std::string& line) {
 } // namespace
 
 void LogSetFileName(const wchar_t* name) {
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_logMutex);
     if (g_logFile) fclose(g_logFile);
     g_logFile = nullptr;
     g_logName = name;
 }
 
 void LogAppendToExisting() {
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_logMutex);
     g_logAppend = true;
 }
 
 void LogCloseFile() {
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_logMutex);
     if (g_logFile) fclose(g_logFile);
     g_logFile = nullptr;
     g_logAppend = true;
@@ -69,7 +70,7 @@ void LogWrite(LogLevel level, const char* fmt, ...) {
     vsnprintf(line.data() + 4, static_cast<size_t>(n) + 1, fmt, args);
     va_end(args);
 
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_logMutex);
     g_ring.push_back(line);
     while (g_ring.size() > kMaxRingLines) g_ring.pop_front();
 
@@ -80,7 +81,7 @@ void LogWrite(LogLevel level, const char* fmt, ...) {
 }
 
 std::vector<std::string> LogRecentLines(size_t maxLines) {
-    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_logMutex);
     std::vector<std::string> out;
     if (maxLines == 0 || g_ring.empty()) return out;
     size_t start = g_ring.size() > maxLines ? g_ring.size() - maxLines : 0;

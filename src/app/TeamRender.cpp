@@ -157,9 +157,9 @@ void VisitProjectJsonPaths(nlohmann::json& j, Fn&& visit) {
     }
 }
 
-void WriteResultFile(const std::filesystem::path& path, bool ok, int frames, double renderSeconds,
+bool WriteResultFile(const std::filesystem::path& path, bool ok, int frames, double renderSeconds,
                      const std::string& error, const std::vector<std::string>& missingFiles) {
-    if (path.empty()) return;
+    if (path.empty()) return true;
     nlohmann::json j;
     j["ok"] = ok;
     j["frames"] = frames;
@@ -169,7 +169,9 @@ void WriteResultFile(const std::filesystem::path& path, bool ok, int frames, dou
     std::string writeErr;
     if (!studio::WriteFileAtomic(path, j.dump(2), &writeErr)) {
         LOG_ERROR("team segment: failed to write resultFile %s: %s", PathToUtf8(path).c_str(), writeErr.c_str());
+        return false;
     }
+    return true;
 }
 
 }  // namespace
@@ -263,6 +265,7 @@ bool App::TeamBakeBegin(double startSeconds, int frameCount, int fps, int chunkF
     teamBake_.chunkFrames = chunkFrames;
     teamBake_.nextFrame = 0;
     teamBake_.prevMmdFrame = -1.0f;
+    if (isStudio) teamBake_.studioTime = studio_->time;
 
     size_t modelCount = 0;
     if (isStudio) {
@@ -317,6 +320,7 @@ bool App::TeamBakeStep(double budgetSeconds) {
 
     const auto resetSceneAfterBake = [&]() {
         if (teamBake_.studio && studio_) {
+            studio_->time = teamBake_.studioTime;   // the bake walked the playhead
             studio_->physicsFrame = -1.0f;
             for (auto& mp : studio_->models) {
                 if (mp->inst && mp->kind == studio::ModelKind::Character) mp->inst->ResetPhysics();
@@ -474,6 +478,7 @@ float App::TeamBakeProgress() const {
 void App::TeamBakeCancel() {
     if (teamBake_.active) {
         if (teamBake_.studio && studio_) {
+            studio_->time = teamBake_.studioTime;
             studio_->physicsFrame = -1.0f;
             for (auto& mp : studio_->models) {
                 if (mp->inst && mp->kind == studio::ModelKind::Character) mp->inst->ResetPhysics();
@@ -1245,10 +1250,11 @@ void App::TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error
         std::filesystem::remove(teamSeg_.resolvedProjectPath, ec);
     }
 
-    WriteResultFile(teamSeg_.resultFile, ok, encodedFrames, renderSeconds, finalError, missingFiles);
+    const bool written =
+        WriteResultFile(teamSeg_.resultFile, ok, encodedFrames, renderSeconds, finalError, missingFiles);
     LOG_INFO("team segment finished: ok=%d frames=%d time=%.2fs missing=%zu err='%s'", ok ? 1 : 0, encodedFrames,
              renderSeconds, missingFiles.size(), finalError.c_str());
-    teamExitCode_ = ok ? 0 : 1;
+    teamExitCode_ = ok && written ? 0 : 1;
     running_ = false;
 }
 
@@ -1400,13 +1406,8 @@ void App::TeamRunPhysicsSelftest() {
         // Replay from round-tripped PhysicsTracks with physics disabled (proves Bullet is not stepped).
         for (int f = 0; f < kTestFrames; ++f) {
             const float mmdFrame = (float)(((double)f / (double)kFps) * scene_->motionFps);
-            const PhysicsTrack* tr = nullptr;
-            for (const auto& c : liveRoundTrip) {
-                if (f >= c.start && f < c.end) {
-                    tr = &c;
-                    break;
-                }
-            }
+            // Exact comparison needs the recorded matrices; the quantized round trip has its own tolerance (team_test).
+            const PhysicsTrack* tr = &liveTrack;
             size_t mi = 0;
             for (size_t i = 0; i < scene_->stages.size(); ++i) {
                 ModelInstance& st = *scene_->stages[i];

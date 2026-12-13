@@ -332,11 +332,11 @@ void App::TeamEnsureTeam() {
     });
 }
 
-void App::TeamRotateCode() {
-    if (settings_.team.teamId.empty() || settings_.team.ownerToken.empty()) return;
+bool App::TeamRotateCode() {
+    if (settings_.team.teamId.empty() || settings_.team.ownerToken.empty()) return false;
     CoordinatorRuntime& state = Coordinator();
     if (state.adminThread.joinable() && state.adminFinished.load()) state.adminThread.join();
-    if (state.adminThread.joinable()) return;
+    if (state.adminThread.joinable()) return false;
     state.adminFinished = false;
     const std::string server = settings_.team.server;
     const std::string id = settings_.team.teamId;
@@ -356,6 +356,7 @@ void App::TeamRotateCode() {
         std::lock_guard lock(runtime.mutex);
         runtime.rotatedCode = code;
     });
+    return true;
 }
 
 void App::TeamStartRender(double startSeconds, double endSeconds) {

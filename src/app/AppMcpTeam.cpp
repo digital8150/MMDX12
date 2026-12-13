@@ -129,7 +129,10 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
                 promise->Reject("This PC has no team yet: call team_setup without rotate_code first");
                 return true;
             }
-            TeamRotateCode();
+            if (!TeamRotateCode()) {
+                promise->Reject("Another team call is still running: call team_setup with rotate_code again shortly");
+                return true;
+            }
             promise->Resolve({{"status", "rotating"}, {"hint", "poll team_status for the new join_code"}});
             return true;
         }
@@ -230,6 +233,7 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
                 return true;
             }
         }
+        const int bitrate = args.contains("bitrate") ? args["bitrate"].get<int>() : 0;   // may throw: before any change
         // The run's overrides go back when the team render ends (AppMcp.cpp, like render_video's).
         if (!mcpTeamOptionsRestore_) mcpTeamOptionsRestore_ = std::make_unique<AppOptions>(options_);
         if (args.contains("renderer")) {
@@ -242,7 +246,7 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
         }
         if (args.contains("quality")) options_.offlineQuality = args["quality"].get<int>();
         if (args.contains("fps")) options_.offlineFps = args["fps"].get<int>();
-        if (args.contains("bitrate")) options_.offlineBitrate = args["bitrate"].get<int>();
+        if (args.contains("bitrate")) options_.offlineBitrate = bitrate;
         LOG_INFO("team render: started over MCP");
         // accept_notice covers what this render sends; the send step (after the bake) reads and clears it.
         teamAutoConfirm_ = true;

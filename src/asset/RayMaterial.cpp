@@ -232,6 +232,7 @@ struct ParsedFx {
     std::map<std::string, Macro> defines;
     std::map<std::string, ConstVal> consts;
     bool isRay = false;
+    std::vector<std::filesystem::path> sources;   // this file and every include, read or not
     std::map<std::string, int> unknown;   // unknown / unparsed preprocessor directive -> count
 };
 
@@ -310,6 +311,7 @@ void ParseFile(const std::filesystem::path& file, int depth, const std::filesyst
     if (depth > kMaxIncludeDepth) return;
     const std::string key = PathKey(file);
     if (!visited.insert(key).second) return;   // cycle-safe
+    out.sources.push_back(file);
     std::string content;
     if (!ReadTextFile(file, content)) return;
     if (content.find("MaterialParam") != std::string::npos || content.find("EncodeGbuffer") != std::string::npos)
@@ -453,6 +455,7 @@ struct CacheEntry {
     // The files the parse read (FileAccessLog), recorded again on every cache hit: Team Render collects a scene's
     // inputs from the log, and a hit reads nothing (docs/dev/team-render.md "Render inputs").
     std::vector<std::filesystem::path> files;
+    std::vector<std::pair<uintmax_t, std::filesystem::file_time_type>> stamps;   // of `files`, includes too
     uintmax_t size = 0;
     std::filesystem::file_time_type mtime{};
     bool valid = false;
@@ -469,12 +472,21 @@ const ParsedFx* ParseFxCached(const std::filesystem::path& fx) {
     CacheEntry& e = FxCache()[key];
     const uintmax_t size = std::filesystem::file_size(fx, ec);
     const auto mtime = std::filesystem::last_write_time(fx, ec);
-    if (!e.valid || e.size != size || e.mtime != mtime) {
+    const auto stamp = [](const std::filesystem::path& file) {
+        std::error_code se;
+        const uintmax_t bytes = std::filesystem::file_size(file, se);
+        const auto time = std::filesystem::last_write_time(file, se);
+        return std::make_pair(bytes, time);
+    };
+    bool stale = !e.valid || e.size != size || e.mtime != mtime;
+    for (size_t i = 0; !stale && i < e.files.size(); ++i) stale = stamp(e.files[i]) != e.stamps[i];
+    if (stale) {
         e.parsed = ParsedFx{};
         std::set<std::string> visited;
-        const uint64_t mark = FileAccessLog::Mark();
         ParseFile(fx, 1, fx.parent_path(), e.parsed, visited);
-        e.files = FileAccessLog::Since(mark);
+        e.files = e.parsed.sources;
+        e.stamps.clear();
+        for (const auto& f : e.files) e.stamps.push_back(stamp(f));
         e.size = size;
         e.mtime = mtime;
         e.valid = true;

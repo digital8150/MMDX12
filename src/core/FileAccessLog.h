@@ -11,6 +11,14 @@ namespace mmdx {
 
 class FileAccessLog {
 public:
+    // While one is alive on a thread, that thread's reads are not recorded: library scans and thumbnails read
+    // assets that belong to no scene.
+    struct Quiet {
+        Quiet();
+        ~Quiet();
+        Quiet(const Quiet&) = delete;
+        Quiet& operator=(const Quiet&) = delete;
+    };
     // Absolute, lexically normalized; deduplicated case-insensitively; remembers the sequence of the last access.
     static void Record(const std::filesystem::path& p);
     // The current sequence number: Since(Mark()) later returns only files accessed after this call.

@@ -1,3 +1,4 @@
+#include "core/FileAccessLog.h"
 #include "app/ThumbnailCache.h"
 
 #include "asset/ModelImport.h"
@@ -222,6 +223,7 @@ void ThumbnailCache::WorkerLoop() {
                     auto m = LoadedModelCpu{};
                     m.pmx = std::make_shared<PmxModel>();
                     std::string err;
+                    const FileAccessLog::Quiet quiet;
                     if (!LoadModelFile(src, kind == ThumbnailKind::Character ? ModelRole::Character : ModelRole::Stage, *m.pmx, &err)) {
                         if (kind == ThumbnailKind::Character) {
                             LOG_WARN("thumbnail model load failed: %s: %s", PathToUtf8(src).c_str(), err.c_str());

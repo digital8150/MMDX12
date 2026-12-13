@@ -331,7 +331,7 @@ public:
     bool TeamNoticeAccepted() const;
     void TeamAcceptNotice();
     void TeamEnsureTeam();
-    void TeamRotateCode();
+    bool TeamRotateCode();   // false: no team, or another team-admin call is still running
     const TeamConfig& TeamSettings() const;
     void TeamSetRenderHere(bool on);
     void TeamStartRender(double startSeconds, double endSeconds);
@@ -1889,6 +1889,7 @@ private:
     int TeamRunMergeCli();
 
     struct TeamBakeState {
+        decltype(studio::StudioDoc::time) studioTime{};   // the editor's playhead, restored after the bake
         bool active = false;
         bool done = false;
         bool studio = false;

@@ -21,10 +21,19 @@ State& S() {
     static State s;
     return s;
 }
+thread_local int tQuiet = 0;
 } // namespace
 
+FileAccessLog::Quiet::Quiet() {
+    ++tQuiet;
+}
+
+FileAccessLog::Quiet::~Quiet() {
+    --tQuiet;
+}
+
 void FileAccessLog::Record(const std::filesystem::path& p) {
-    if (p.empty()) return;
+    if (p.empty() || tQuiet > 0) return;
     std::error_code ec;
     std::filesystem::path abs = std::filesystem::absolute(p, ec);
     if (ec) abs = p;

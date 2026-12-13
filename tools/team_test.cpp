@@ -253,7 +253,10 @@ static double TrackError(const PhysicsTrack& a, const PhysicsTrack& b) {
                 if (x[i].bone != y[i].bone || x[i].mode2 != y[i].mode2) return -1;
                 for (int r = 0; r < (x[i].mode2 ? 3 : 4); ++r)
                     for (int c = 0; c < 4; ++c)
-                        worst = std::max(worst, (double)std::fabs(x[i].world.m[r][c] - y[i].world.m[r][c]));
+                        {
+                            const float d = std::fabs(x[i].world.m[r][c] - y[i].world.m[r][c]);
+                            worst = std::max(worst, std::isfinite(d) ? (double)d : 1e30);
+                        }
             }
         }
     }

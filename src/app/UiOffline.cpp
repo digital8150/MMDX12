@@ -665,7 +665,15 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         const uint32_t stride = (cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2)
                                     ? std::max(1u, kVideoRealtimeQualities[q].ptSteadyPasses)
                                     : 1u;
-        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)offline_.iter);
+        // A warm-up frame takes more passes than the stride: its indices end where its own steady slot ends, so no
+        // two frames share one (frame 0 starts at 0, steady frames follow it).
+        int warmPasses = (int)stride;
+        if (cfg.Renderer() == VideoRenderer::PathTraced)
+            warmPasses = (int)(EffectiveVideoDlss(cfg) == 2
+                                   ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[q].ptPasses)
+                                   : kVideoRealtimeQualities[q].ptPasses);
+        const int lead = std::max(0, warmPasses - std::max(1, offline_.iterCount));
+        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)(lead + offline_.iter));
     }
     renderer_.Render(cmd, view);
     // The last pass of this video frame is recorded: queue its copy into the readback ring inside this command
@@ -1068,10 +1076,12 @@ void App::EncodeOfflineImage(ImageRGBA8&& img, double renderSeconds) {
         if (lastProgressWrite.time_since_epoch().count() == 0 ||
             std::chrono::duration<double>(now - lastProgressWrite).count() >= 1.0) {
             const std::filesystem::path progressPath = teamSeg_.outputPath.parent_path().parent_path() / L"progress.txt";
-            std::ofstream progress(progressPath, std::ios::trunc);
             const int total = std::max(1, teamSeg_.end - teamSeg_.start);
             const int encoded = std::clamp(offline_.frame - offline_.skipEncodeFrames, 0, total);
-            if (progress) progress << static_cast<float>(encoded) / static_cast<float>(total);
+            std::string progressError;
+            studio::WriteFileAtomic(progressPath,
+                                    std::to_string(static_cast<float>(encoded) / static_cast<float>(total)),
+                                    &progressError);
             // The worker's render screen: frames, preroll and the measured frame time.
             const double elapsed = std::chrono::duration<double>(now - teamSeg_.renderClockStart).count();
             const nlohmann::json pj = {{"encoded", encoded},
