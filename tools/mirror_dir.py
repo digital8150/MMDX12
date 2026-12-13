@@ -13,14 +13,21 @@ import sys
 
 def main(src, dst):
     src, dst = os.path.abspath(src), os.path.abspath(dst)
+    if not os.path.isdir(src):
+        print(f"mirror_dir: no source folder {src}", file=sys.stderr)
+        return 1   # an empty walk would delete everything in dst
     os.makedirs(dst, exist_ok=True)
     copied = removed = 0
     for dp, dirs, files in os.walk(src):
         rel = os.path.relpath(dp, src)
         out = os.path.normpath(os.path.join(dst, rel))
+        if os.path.isfile(out):
+            os.remove(out)   # a file where the source now has a folder
         os.makedirs(out, exist_ok=True)
         for f in files:
             a, b = os.path.join(dp, f), os.path.join(out, f)
+            if os.path.isdir(b):
+                shutil.rmtree(b)   # a folder where the source now has a file
             if not os.path.isfile(b) or not filecmp.cmp(a, b, shallow=False):
                 shutil.copy2(a, b)
                 copied += 1

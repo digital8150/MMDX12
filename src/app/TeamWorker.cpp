@@ -31,6 +31,7 @@ struct WorkerRuntime {
     std::atomic<uint64_t> xferDone{0};
     team::WorkerJoined joined;
     bool joinedPending = false;
+    std::string teamId;   // the team joined last ("" while joining)
 };
 
 WorkerRuntime& Worker() {
@@ -54,13 +55,63 @@ bool FetchUnknownSize(team::TeamApi& api, team::TeamBlobCache& cache, const std:
         error = "could not create blob download folder";
         return false;
     }
-    if (!api.GetBlob(sha, temp, nullptr, &stop, error)) return false;
+    if (!api.GetBlob(sha, temp, nullptr, &stop, error, 1ull << 30)) return false;
     if (!cache.InsertFile(temp, sha, true)) {
         error = "could not verify downloaded blob";
         return false;
     }
     return true;
 }
+
+// Keeps a lease alive from the claim until the segment is reported (downloads and uploads take longer than the
+// 90 s lease). `abort` is raised when the lease is gone or the worker was told to stop: transfers and the child end.
+class LeaseKeeper {
+public:
+    LeaseKeeper(team::TeamApi api, std::string teamId, const team::ClaimedJob& claim, std::atomic<bool>& stop)
+        : thread_([this, api = std::move(api), teamId = std::move(teamId), claim, &stop]() mutable {
+              auto last = std::chrono::steady_clock::now();
+              while (!done_.load()) {
+                  if (stop.load()) abort = true;
+                  if (std::chrono::steady_clock::now() - last >= std::chrono::seconds(20)) {
+                      last = std::chrono::steady_clock::now();
+                      std::string error;
+                      if (!api.Heartbeat(teamId, claim.jobId, claim.segment.index, claim.leaseId, progress.load(), error) &&
+                          (error == "lease_lost" || error == "cancelled" || error == "unauthorized" ||
+                           error == "forbidden" || error == "not_found")) {   // anything else: try again
+                          lost = true;
+                          abort = true;
+                          return;
+                      }
+                  }
+                  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+              }
+          }) {}
+    ~LeaseKeeper() {
+        done_ = true;
+        thread_.join();
+    }
+    std::atomic<float> progress{0.0f};
+    std::atomic<bool> abort{false}, lost{false};
+
+private:
+    std::atomic<bool> done_{false};
+    std::thread thread_;   // last: it reads the members above
+};
+
+// However a segment ends, the render screen stops showing it.
+struct SegmentScope {
+    WorkerRuntime& runtime;
+    std::filesystem::path jobDir;
+    ~SegmentScope() {
+        std::error_code ec;
+        std::filesystem::remove_all(jobDir, ec);
+        std::lock_guard lock(runtime.mutex);
+        runtime.status.segmentIndex = -1;
+        runtime.status.previewFrame = -1;
+        runtime.status.jobDir.clear();
+        if (runtime.status.phase != TeamWorkerPhase::Error) runtime.status.phase = TeamWorkerPhase::Waiting;
+    }
+};
 
 void WorkerLoop(const std::string& server, const std::string& code, const std::string& name,
                 const std::string& gpu, const std::string& version, team::Caps caps) {
@@ -77,6 +128,10 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
     std::string error;
     team::TeamApi api(server, "");
     if (!api.JoinTeam(code, name, version, gpu, caps, joined, error)) {
+        {
+            std::lock_guard lock(runtime.mutex);
+            runtime.status.joinFailed = true;
+        }
         SetWorkerPhase(TeamWorkerPhase::Error, error);
         return;
     }
@@ -84,6 +139,7 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         std::lock_guard lock(runtime.mutex);
         runtime.joined = joined;
         runtime.joinedPending = true;
+        runtime.teamId = joined.teamId;
     }
 
     const std::filesystem::path exe = ExecutableDir();
@@ -116,9 +172,19 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         std::error_code ec;
         std::filesystem::remove_all(jobDir, ec);
         std::filesystem::create_directories(root, ec);
-        if (ec || !FetchUnknownSize(workerApi, cache, claim.manifest, manifestFile, runtime.stop, error)) {
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
-            SetWorkerPhase(TeamWorkerPhase::Error, error);
+        SegmentScope scope{runtime, jobDir};
+        SetWorkerPhase(TeamWorkerPhase::Downloading);
+        LeaseKeeper lease(workerApi, joined.teamId, claim, runtime.stop);
+        // Reports how the segment failed; a lost lease has nothing to report and a stop hands the segment back.
+        const auto giveUp = [&](const std::string& why) {
+            if (lease.lost.load()) return;
+            std::string ignored;
+            if (runtime.stop.load()) workerApi.Release(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, ignored);
+            else workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, why, ignored);
+        };
+        if (ec || !FetchUnknownSize(workerApi, cache, claim.manifest, manifestFile, lease.abort, error)) {
+            giveUp(error);
+            if (!lease.abort.load()) SetWorkerPhase(TeamWorkerPhase::Error, error);
             continue;
         }
         {
@@ -131,17 +197,18 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         const std::string manifestText((std::istreambuf_iterator<char>(manifestIn)), std::istreambuf_iterator<char>());
         team::TeamManifest manifest;
         if (!team::FromJson(manifestText, manifest, error)) {
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
-            std::filesystem::remove_all(jobDir, ec);
+            giveUp(error);
             continue;
         }
-        SetWorkerPhase(TeamWorkerPhase::Downloading);
         {
             uint32_t vw = 0, vh = 0;
             VideoRenderConfig vcfg;
             int vmbps = 0;
             std::string verr;
-            App::DeserializeTeamVideoConfig(manifest.video, vcfg, vw, vh, vmbps, verr);
+            if (!App::DeserializeTeamVideoConfig(manifest.video, vcfg, vw, vh, vmbps, verr)) {
+                giveUp(verr);
+                continue;
+            }
             std::lock_guard lock(runtime.mutex);
             runtime.status.segmentIndex = claim.segment.index;
             runtime.status.segmentStart = claim.segment.start;
@@ -166,7 +233,7 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             runtime.status.progress = 0.0f;
         }
         for (const auto& file : manifest.files) {
-            if (!cache.Fetch(workerApi, file.sha, file.size, &bytesDone, &runtime.stop, error)) break;
+            if (!cache.Fetch(workerApi, file.sha, file.size, &bytesDone, &lease.abort, error)) break;
             std::lock_guard lock(runtime.mutex);
             runtime.status.bytesDone = bytesDone.load();
             runtime.status.progress = bytesTotal.load() > 0
@@ -175,11 +242,11 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         if (error.empty()) {
             for (const auto& phys : manifest.physics) {
                 const auto dest = jobDir / L"physics_cache" / Utf8ToPath(phys.sha + ".bin");
-                if (!FetchUnknownSize(workerApi, cache, phys.sha, dest, runtime.stop, error)) break;
+                if (!FetchUnknownSize(workerApi, cache, phys.sha, dest, lease.abort, error)) break;
             }
         }
         const auto settingsTemp = jobDir / L"settings_cache.ini";
-        if (error.empty() && !FetchUnknownSize(workerApi, cache, manifest.settings, settingsTemp, runtime.stop, error)) {
+        if (error.empty() && !FetchUnknownSize(workerApi, cache, manifest.settings, settingsTemp, lease.abort, error)) {
             // The settings blob is fetched below if absent; a failed first request remains a real download failure.
         }
         if (error.empty() && !team::Materialize(manifest, cache, root, error)) {
@@ -208,10 +275,8 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             }
             if (ec) error = "could not place settings snapshot";
         }
-        if (!error.empty() || runtime.stop.load()) {
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId,
-                           error.empty() ? "worker stopped" : error, error);
-            std::filesystem::remove_all(jobDir, ec);
+        if (!error.empty() || lease.abort.load()) {
+            giveUp(error);
             continue;
         }
 
@@ -233,16 +298,12 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(child.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                             exe.c_str(), &si, &pi)) {
-            error = "could not start team render child";
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
-            std::filesystem::remove_all(jobDir, ec);
+            giveUp("could not start team render child");
             continue;
         }
 
         SetWorkerPhase(TeamWorkerPhase::Rendering);
-        auto lastHeartbeat = std::chrono::steady_clock::now();
-        bool leaseLost = false;
-        while (!runtime.stop.load()) {
+        while (!lease.abort.load()) {
             const DWORD wait = WaitForSingleObject(pi.hProcess, 500);
             if (wait == WAIT_OBJECT_0) break;
             {
@@ -264,37 +325,16 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
                 }
                 if (vj.is_object()) runtime.status.previewFrame = team::Get(vj, "frame", -1);
             }
-            const auto now = std::chrono::steady_clock::now();
-            if (std::chrono::duration<double>(now - lastHeartbeat).count() >= 20.0) {
-                float progress = 0.0f;
-                std::ifstream progressIn(jobDir / L"progress.txt");
-                progressIn >> progress;
-                {
-                    std::lock_guard lock(runtime.mutex);
-                    runtime.status.progress = std::clamp(progress, 0.0f, 1.0f);
-                }
-                error.clear();
-                if (!workerApi.Heartbeat(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId,
-                                          std::clamp((double)progress, 0.0, 1.0), error)) {
-                    leaseLost = true;
-                    TerminateProcess(pi.hProcess, 1);
-                    break;
-                }
-                lastHeartbeat = now;
-            }
+            float progress = 0.0f;
+            std::ifstream progressIn(jobDir / L"progress.txt");
+            if (progressIn >> progress) lease.progress = std::clamp(progress, 0.0f, 1.0f);
         }
-        if (runtime.stop.load() || leaseLost) TerminateProcess(pi.hProcess, 1);
+        if (lease.abort.load()) TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        if (runtime.stop.load()) {
-            error = "worker stopped";
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
-            std::filesystem::remove_all(jobDir, ec);
-            break;
-        }
-        if (leaseLost) {
-            std::filesystem::remove_all(jobDir, ec);
+        if (lease.abort.load()) {
+            giveUp({});
             continue;
         }
 
@@ -309,7 +349,7 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             error = result.value("error", std::string("segment render failed"));
             const auto missing = result.value("missingFiles", std::vector<std::string>{});
             if (!missing.empty()) error += ": " + missing.front();
-            workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
+            giveUp(error);
         } else {
             SetWorkerPhase(TeamWorkerPhase::Uploading);
             const std::string sha = net::Sha256OfFile(output, nullptr);
@@ -323,9 +363,9 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
             std::atomic<uint64_t>& uploadDone = runtime.xferDone;
             uploadDone = 0;
             if (ec || sha.empty() || !cache.InsertFile(output, sha, false, true) ||
-                !workerApi.PutBlob(joined.teamId, sha, cache.PathOf(sha), &uploadDone, &runtime.stop, error)) {
+                !workerApi.PutBlob(joined.teamId, sha, cache.PathOf(sha), &uploadDone, &lease.abort, error)) {
                 if (error.empty()) error = "could not upload rendered segment";
-                workerApi.Fail(joined.teamId, claim.jobId, claim.segment.index, claim.leaseId, error, error);
+                giveUp(error);
             } else {
                 {
                     std::lock_guard lock(runtime.mutex);
@@ -345,14 +385,6 @@ void WorkerLoop(const std::string& server, const std::string& code, const std::s
                 }
             }
         }
-        std::filesystem::remove_all(jobDir, ec);
-        {
-            std::lock_guard lock(runtime.mutex);
-            runtime.status.segmentIndex = -1;
-            runtime.status.previewFrame = -1;
-            runtime.status.jobDir.clear();
-        }
-        SetWorkerPhase(TeamWorkerPhase::Waiting);
     }
 }
 
@@ -367,10 +399,10 @@ bool TeamWorkerTakeJoined(team::WorkerJoined& joined) {
     return true;
 }
 
-void App::TeamWorkerStart(const std::string& joinCode) {
+bool App::TeamWorkerStart(const std::string& joinCode) {
     WorkerRuntime& runtime = Worker();
     if (runtime.thread.joinable()) {
-        if (!runtime.finished.load()) return;
+        if (!runtime.finished.load()) return false;
         runtime.thread.join();
     }
     runtime.stop = false;
@@ -380,6 +412,7 @@ void App::TeamWorkerStart(const std::string& joinCode) {
         runtime.status = {};
         runtime.status.phase = TeamWorkerPhase::Joining;
         runtime.joinedPending = false;
+        runtime.teamId.clear();
     }
     wchar_t computer[256]{};
     DWORD length = (DWORD)std::size(computer);
@@ -394,6 +427,15 @@ void App::TeamWorkerStart(const std::string& joinCode) {
     settings_.team.workerJoinCode = joinCode;   // shown again in the join dialog
     settings_.Save(settingsPath_);
     runtime.thread = std::thread(WorkerLoop, server, joinCode, name, gpu, version, caps);
+    return true;
+}
+
+// [41] A worker running for another team (or still joining one) does not render for `hostTeam`.
+bool App::TeamWorkerServesOtherTeam(const std::string& hostTeam) const {
+    WorkerRuntime& runtime = Worker();
+    if (!runtime.thread.joinable() || runtime.finished.load() || runtime.stop.load()) return false;
+    std::lock_guard lock(runtime.mutex);
+    return runtime.teamId != hostTeam;
 }
 
 void App::TeamWorkerStop() {

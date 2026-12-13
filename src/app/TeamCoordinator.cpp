@@ -4,6 +4,7 @@
 #include "app/VideoMerge.h"
 #include "core/ContentRoot.h"
 #include "core/FileAccessLog.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "core/NetUtil.h"
 #include "team/TeamApi.h"
@@ -36,7 +37,9 @@ namespace {
 struct CoordinatorRuntime {
     std::mutex mutex;
     TeamRenderStatus status;
-    std::thread thread;
+    std::thread thread;          // one team render (hash, upload, poll, merge)
+    std::thread adminThread;     // create team / new join code: may run while a render bakes
+    std::atomic<bool> adminFinished{false};
     std::thread snapshotThread;
     std::atomic<bool> snapshotFinished{true};
     std::chrono::steady_clock::time_point nextSnapshot{};
@@ -56,7 +59,6 @@ struct CoordinatorRuntime {
     VideoEncoder::Desc mergeDesc;
     int expectedFrames = 0;
     std::chrono::steady_clock::time_point started;
-    std::atomic<bool> operationDone{false};
     std::atomic<bool> startWorker{false};
 };
 
@@ -91,9 +93,29 @@ std::string TimestampForFile() {
     return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
 }
 
+bool Terminal(TeamRenderPhase p) {
+    return p == TeamRenderPhase::Idle || p == TeamRenderPhase::Done || p == TeamRenderPhase::Failed ||
+           p == TeamRenderPhase::Cancelled;
+}
+
+// An accepted cancel wins: whatever the render hits while it unwinds is reported as Cancelled.
 void FinishFailure(const std::string& error) {
+    if (Coordinator().cancel.load()) {
+        SetPhase(TeamRenderPhase::Cancelled);
+        return;
+    }
     SetPhase(TeamRenderPhase::Failed, 0.0f, error);
     LOG_ERROR("team render: %s", error.c_str());
+}
+
+// A failed team-admin call shows in the dialog, but never ends a render that is running beside it.
+void AdminFailure(const std::string& error) {
+    CoordinatorRuntime& state = Coordinator();
+    LOG_ERROR("team: %s", error.c_str());
+    std::lock_guard lock(state.mutex);
+    if (!Terminal(state.status.phase)) return;
+    state.status.phase = TeamRenderPhase::Failed;
+    state.status.error = error;
 }
 
 bool WriteText(const std::filesystem::path& path, const std::string& value) {
@@ -238,8 +260,16 @@ void App::TeamSuspendScene(bool suspend) {
         std::vector<ID3D12Pageable*> pages;
         for (const auto& r : teamEvicted_) pages.push_back(r.Get());
         const HRESULT hr = pages.empty() ? S_OK : device->MakeResident((UINT)pages.size(), pages.data());
-        if (FAILED(hr)) LOG_ERROR("team render: scene resources could not be made resident (hr 0x%08x)", (unsigned)hr);
-        else LOG_INFO("team render: child done: %zu scene resources resident again", pages.size());
+        static bool failureLogged = false;
+        if (FAILED(hr)) {
+            // Stay suspended (nothing may draw evicted resources); the next frame tries again.
+            if (!failureLogged)
+                LOG_ERROR("team render: scene resources could not be made resident (hr 0x%08x), retrying", (unsigned)hr);
+            failureLogged = true;
+            return;
+        }
+        failureLogged = false;
+        LOG_INFO("team render: child done: %zu scene resources resident again", pages.size());
         teamEvicted_.clear();
     }
     teamSceneSuspended_ = suspend;
@@ -278,55 +308,53 @@ void App::TeamSetRenderHere(bool on) {
 void App::TeamEnsureTeam() {
     if (!settings_.team.teamId.empty() && !settings_.team.ownerToken.empty()) return;
     CoordinatorRuntime& state = Coordinator();
-    if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
-    if (state.thread.joinable()) return;
-    state.backgroundFinished = false;
+    if (state.adminThread.joinable() && state.adminFinished.load()) state.adminThread.join();
+    if (state.adminThread.joinable()) return;
+    state.adminFinished = false;
     const std::string server = settings_.team.server;
-    state.thread = std::thread([server] {
+    state.adminThread = std::thread([server] {
         CoordinatorRuntime& runtime = Coordinator();
         struct CompletionFlag {
             std::atomic<bool>& finished;
             ~CompletionFlag() { finished = true; }
-        } completion{runtime.backgroundFinished};
+        } completion{runtime.adminFinished};
         team::TeamApi api(server, "");
         team::TeamCreated created;
         std::string error;
         if (!api.CreateTeam("MMDX12", created, error)) {
-            FinishFailure(error);
+            AdminFailure(error);
             return;
         }
         std::lock_guard lock(runtime.mutex);
         runtime.createdTeamId = created.teamId;
         runtime.createdOwnerToken = created.ownerToken;
         runtime.createdJoinCode = created.joinCode;
-        runtime.operationDone = true;
     });
 }
 
 void App::TeamRotateCode() {
     if (settings_.team.teamId.empty() || settings_.team.ownerToken.empty()) return;
     CoordinatorRuntime& state = Coordinator();
-    if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
-    if (state.thread.joinable()) return;
-    state.backgroundFinished = false;
+    if (state.adminThread.joinable() && state.adminFinished.load()) state.adminThread.join();
+    if (state.adminThread.joinable()) return;
+    state.adminFinished = false;
     const std::string server = settings_.team.server;
     const std::string id = settings_.team.teamId;
     const std::string token = settings_.team.ownerToken;
-    state.thread = std::thread([server, id, token] {
+    state.adminThread = std::thread([server, id, token] {
         CoordinatorRuntime& runtime = Coordinator();
         struct CompletionFlag {
             std::atomic<bool>& finished;
             ~CompletionFlag() { finished = true; }
-        } completion{runtime.backgroundFinished};
+        } completion{runtime.adminFinished};
         team::TeamApi api(server, token);
         std::string code, error;
         if (!api.RotateCode(id, code, error)) {
-            FinishFailure(error);
+            AdminFailure(error);
             return;
         }
         std::lock_guard lock(runtime.mutex);
         runtime.rotatedCode = code;
-        runtime.operationDone = true;
     });
 }
 
@@ -335,7 +363,7 @@ void App::TeamStartRender(double startSeconds, double endSeconds) {
         TeamStartRenderUnguarded(startSeconds, endSeconds);
     } catch (const std::exception& e) {
         LOG_ERROR("team render: exception: %s", e.what());
-        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+        FinishFailure(std::string(Tr("팀 렌더 중 오류가 발생했습니다: ")) + e.what());
     }
 }
 
@@ -343,28 +371,33 @@ void App::TeamStartRenderUnguarded(double startSeconds, double endSeconds) {
     LOG_INFO("team render: start %.2f-%.2f s", startSeconds, endSeconds);
     CoordinatorRuntime& state = Coordinator();
     if (state.thread.joinable() && state.backgroundFinished.load()) state.thread.join();
-    if (state.status.phase != TeamRenderPhase::Idle && state.status.phase != TeamRenderPhase::Done &&
-        state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) return;
+    if (!Terminal(TeamRenderState().phase)) return;
     {
         std::lock_guard lock(state.mutex);
         state.status = {};
     }
     state.cancel = false;
+    state.startWorker = false;
     state.started = std::chrono::steady_clock::now();
     const bool exportOnly = !options_.teamExportJob.empty();
     if (!exportOnly && !TeamNoticeAccepted()) {
-        FinishFailure("팀 렌더 안내에 동의해야 합니다.");
+        FinishFailure(Tr("팀 렌더 안내에 동의해야 합니다."));
         return;
     }
     if (!exportOnly && (settings_.team.teamId.empty() || settings_.team.ownerToken.empty())) {
-        FinishFailure("팀을 준비할 수 없습니다.");
+        FinishFailure(Tr("팀을 준비할 수 없습니다."));
         TeamEnsureTeam();
+        return;
+    }
+    // This PC's worker renders for one team only: another team's would never take these segments.
+    if (!exportOnly && settings_.team.renderHere && TeamWorkerServesOtherTeam(settings_.team.teamId)) {
+        FinishFailure(Tr("이 PC는 다른 팀의 구간을 렌더하고 있습니다. 참여를 중단하거나 이 PC에서 렌더를 끄고 다시 시작해 주세요."));
         return;
     }
     VideoRenderConfig cfg = ActiveVideoConfig();
     cfg.Clamp();
     if (cfg.alpha) {
-        FinishFailure("팀 렌더는 알파 출력 형식을 지원하지 않습니다.");
+        FinishFailure(Tr("팀 렌더는 알파 출력 형식을 지원하지 않습니다."));
         return;
     }
     SetPhase(TeamRenderPhase::Preparing);
@@ -374,7 +407,7 @@ void App::TeamStartRenderUnguarded(double startSeconds, double endSeconds) {
     lobbyVideoRange_[1] = endSeconds;
     if (!studio) {
         if (selCharacter_ < 0 || selSong_ < 0 || !VideoRendererAvailable(cfg.Renderer())) {
-            FinishFailure("팀 렌더 장면을 준비할 수 없습니다.");
+            FinishFailure(Tr("팀 렌더 장면을 준비할 수 없습니다."));
             return;
         }
         teamFileAccessMark_ = FileAccessLog::Mark();
@@ -393,18 +426,25 @@ void App::TeamCoordinatorSceneLoaded(bool ok, const std::string& error) {
         TeamCoordinatorSceneLoadedUnguarded(ok, error);
     } catch (const std::exception& e) {
         LOG_ERROR("team render: exception: %s", e.what());
-        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+        FinishFailure(std::string(Tr("팀 렌더 중 오류가 발생했습니다: ")) + e.what());
     }
 }
 
 void App::TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error) {
     LOG_INFO("team render: scene loaded (ok=%d)", ok ? 1 : 0);
     teamLoadingScene_ = false;
+    CoordinatorRuntime& state = Coordinator();
     if (!ok) {
-        FinishFailure(error.empty() ? "장면을 불러올 수 없습니다." : error);
+        FinishFailure(error.empty() ? Tr("장면을 불러올 수 없습니다.") : error);
         return;
     }
-    CoordinatorRuntime& state = Coordinator();
+    if (state.cancel.load()) {   // cancelled while the lobby scene loaded
+        UnloadScene();
+        screen_ = Screen::Select;
+        teamRenderFromLobby_ = false;
+        SetPhase(TeamRenderPhase::Cancelled);
+        return;
+    }
     const bool studio = !teamRenderFromLobby_ && studio_ != nullptr;
     if (!studio && scene_) {
         playTime_ = 0;
@@ -420,12 +460,12 @@ void App::TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error)
     double start = std::clamp(lobbyVideoRange_[0], 0.0, duration);
     double end = lobbyVideoRange_[1] > start ? std::clamp(lobbyVideoRange_[1], start, duration) : duration;
     if (end <= start) {
-        FinishFailure("렌더 범위가 비어 있습니다.");
+        FinishFailure(Tr("렌더 범위가 비어 있습니다."));
         return;
     }
     const int frames = std::max(1, (int)std::floor((end - start) * fps + 1e-6));
     if (!TeamBakeBegin(start, frames, fps, 600)) {
-        FinishFailure("물리 시뮬레이션을 기록할 수 없습니다.");
+        FinishFailure(Tr("물리 시뮬레이션을 기록할 수 없습니다."));
         return;
     }
     state.manifest = {};
@@ -437,6 +477,7 @@ void App::TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error)
     state.expectedFrames = frames;
     state.tempDir = TeamCacheRoot() / L"coordinator" / Utf8ToPath(TimestampForFile());
     state.output = OfflineOutputDir(true) / Utf8ToPath("MMDX12_Team_" + TimestampForFile() + ".mp4");
+    state.mergeDesc = {};   // the last job's audio must not reach this one
     if (studio) {
         ComputeStudioRenderSize(kVideoResolutions[cfg.resolution].height, studio_->AspectRatio(),
                                 state.mergeDesc.width, state.mergeDesc.height);
@@ -458,20 +499,24 @@ void App::TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error)
 
 void App::TeamCancelRender() {
     CoordinatorRuntime& state = Coordinator();
-    state.cancel = true;
-    TeamBakeCancel();
-    std::error_code ec;
-    std::filesystem::remove(state.output, ec);
-    if (state.thread.joinable()) {
-        // Network requests observe the shared cancellation flag; UpdateTeam joins after they return.
+    {
+        // Cancel and Done exclude each other: a finished render keeps its file. Network requests observe the flag;
+        // UpdateTeam joins the thread after they return and removes what the cancelled render wrote.
+        std::lock_guard lock(state.mutex);
+        if (Terminal(state.status.phase)) return;
+        state.cancel = true;
     }
+    TeamBakeCancel();
 }
 
 void App::TeamDismissRender() {
     CoordinatorRuntime& state = Coordinator();
-    if (state.status.phase == TeamRenderPhase::Done || state.status.phase == TeamRenderPhase::Failed ||
-        state.status.phase == TeamRenderPhase::Cancelled) {
-        state.status = {};
+    const TeamRenderPhase phase = TeamRenderState().phase;
+    if (phase == TeamRenderPhase::Done || phase == TeamRenderPhase::Failed || phase == TeamRenderPhase::Cancelled) {
+        {
+            std::lock_guard lock(state.mutex);
+            state.status = {};
+        }
         if (teamRenderFromLobby_) {
             UnloadScene();
             screen_ = Screen::Select;
@@ -578,7 +623,7 @@ void App::UpdateTeam() {
         UpdateTeamUnguarded();
     } catch (const std::exception& e) {
         LOG_ERROR("team render: exception: %s", e.what());
-        FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+        FinishFailure(std::string(Tr("팀 렌더 중 오류가 발생했습니다: ")) + e.what());
     }
 }
 
@@ -596,8 +641,18 @@ void App::UpdateTeamUnguarded() {
             settings_.Save(settingsPath_);
         }
     }
-    if (state.thread.joinable() && (state.operationDone.load() || state.backgroundFinished.load())) {
+    if (state.thread.joinable() && state.backgroundFinished.load()) {
         state.thread.join();
+        state.backgroundFinished = false;
+        if (state.cancel.load()) {
+            std::error_code ec;
+            std::filesystem::remove(state.output, ec);
+            std::filesystem::remove_all(state.tempDir, ec);
+        }
+    }
+    if (state.adminThread.joinable() && state.adminFinished.load()) {
+        state.adminThread.join();
+        state.adminFinished = false;
         std::lock_guard lock(state.mutex);
         if (!state.createdTeamId.empty()) {
             settings_.team.teamId = state.createdTeamId;
@@ -613,9 +668,9 @@ void App::UpdateTeamUnguarded() {
             state.rotatedCode.clear();
             settings_.Save(settingsPath_);
         }
-        state.operationDone = false;
-        state.backgroundFinished = false;
     }
+    // A cancelled load whose Loading screen was left never reports back.
+    if (teamLoadingScene_ && state.cancel.load() && screen_ != Screen::Loading) teamLoadingScene_ = false;
     if ((teamDialogOpen_ || TeamRenderState().phase != TeamRenderPhase::Idle) &&
         !settings_.team.teamId.empty() && !settings_.team.ownerToken.empty() && !state.snapshotThread.joinable() &&
         std::chrono::steady_clock::now() >= state.nextSnapshot) {
@@ -653,7 +708,7 @@ void App::UpdateTeamUnguarded() {
             runtime.snapshotFinished = true;
         });
     }
-    if (state.status.phase == TeamRenderPhase::Baking) {
+    if (TeamRenderState().phase == TeamRenderPhase::Baking) {
         // Most of the frame: the scene is not drawn during the bake (RenderFrame), the dialog stays responsive.
         if (TeamBakeStep(0.08)) {
             SetPhase(TeamRenderPhase::Hashing);
@@ -663,7 +718,7 @@ void App::UpdateTeamUnguarded() {
             nlohmann::json scene;
             std::vector<std::filesystem::path> extra;
             if (!TeamDescribeScene(toJobPath, scene, extra)) {
-                FinishFailure("장면 정보를 직렬화할 수 없습니다.");
+                FinishFailure(Tr("장면 정보를 직렬화할 수 없습니다."));
                 return;
             }
             if (teamRenderFromLobby_ && selSong_ >= 0) extra.push_back(library_.songs[(size_t)selSong_].audioPath);
@@ -706,7 +761,7 @@ void App::UpdateTeamUnguarded() {
             const std::string snapshot = settings_.SnapshotForTeam(toJobPath, &referenced, &snapshotError);
             if (snapshot.empty()) {
                 LOG_ERROR("team render: %s", snapshotError.c_str());
-                FinishFailure("이 PC에만 있는 경로를 쓰는 설정이 있습니다: " + snapshotError);
+                FinishFailure(Tr("이 PC에만 있는 경로를 쓰는 설정이 있습니다: ") + snapshotError);
                 return;
             }
             for (auto& path : referenced) named.push_back(std::move(path));
@@ -777,9 +832,16 @@ void App::UpdateTeamUnguarded() {
                 return false;
             };
             size_t sentPacks = 0, skippedPacks = 0;
+            std::vector<std::string> unusedPackDirs;   // lower-case with a trailing separator
+            const auto keepBack = [&](const std::filesystem::path& dir) {
+                std::string key = ToLowerAscii(PathToUtf8(dir.lexically_normal()));
+                while (!key.empty() && (key.back() == '\\' || key.back() == '/')) key.pop_back();
+                if (!key.empty()) unusedPackDirs.push_back(key + '\\');
+                ++skippedPacks;
+            };
             for (const ShaderPack& pack : ShaderPacks().Packs()) {
                 if (!usedPacks.count(pack.id)) {
-                    if (pack.source != PackSource::BuiltIn) ++skippedPacks;
+                    if (pack.source != PackSource::BuiltIn) keepBack(pack.dir);
                     continue;
                 }
                 packStates[pack.id] = statusName(pack.status);
@@ -791,7 +853,7 @@ void App::UpdateTeamUnguarded() {
             }
             for (const ShaderPack& pack : ShaderPacks().StagePacks()) {
                 if (!usedPacks.count(pack.id) && !stageUsed(pack.id)) {
-                    ++skippedPacks;
+                    keepBack(pack.dir);
                     continue;
                 }
                 packStates[pack.id] = statusName(pack.status);
@@ -801,6 +863,12 @@ void App::UpdateTeamUnguarded() {
             }
             LOG_INFO("team render: %zu shader packs used by the scene go with the job, %zu unused ones stay here",
                      sentPacks, skippedPacks);
+            // A registry rescan (a pack edited while the scene is open) puts every installed pack into the access log.
+            std::erase_if(accessed, [&](const std::filesystem::path& p) {
+                const std::string key = ToLowerAscii(PathToUtf8(p.lexically_normal()));
+                return std::any_of(unusedPackDirs.begin(), unusedPackDirs.end(),
+                                   [&](const std::string& dir) { return key.rfind(dir, 0) == 0; });
+            });
             if (studio_) {
                 for (const auto& m : studio_->models) {
                     if (!m || m->path.empty()) continue;
@@ -827,7 +895,11 @@ void App::UpdateTeamUnguarded() {
             for (const auto& path : named) {
                 std::error_code dirEc;
                 if (std::filesystem::is_directory(path, dirEc)) {
-                    team::AddFolderFiles(path, inputs);
+                    std::string folderError;
+                    if (!team::AddFolderFiles(path, inputs, folderError)) {
+                        FinishFailure(std::string(Tr("장면 폴더를 다 읽을 수 없습니다: ")) + folderError);
+                        return;
+                    }
                     const std::string job = toJobPath(std::filesystem::absolute(path, dirEc).lexically_normal());
                     if (!job.empty()) state.manifest.wholeDirs.push_back(job);
                 } else {
@@ -878,12 +950,12 @@ void App::UpdateTeamUnguarded() {
             for (const PhysicsTrack& track : TeamBakeChunks()) {
                 std::string bytes;
                 if (!WritePhysicsTrack(track, bytes)) {
-                    FinishFailure("물리 트랙을 저장할 수 없습니다.");
+                    FinishFailure(Tr("물리 트랙을 저장할 수 없습니다."));
                     return;
                 }
                 const auto path = state.tempDir / L"physics" / Utf8ToPath(std::to_string(track.start) + ".bin");
                 if (!WriteText(path, bytes)) {
-                    FinishFailure("물리 트랙을 저장할 수 없습니다.");
+                    FinishFailure(Tr("물리 트랙을 저장할 수 없습니다."));
                     return;
                 }
                 state.manifest.physics.push_back({track.start, track.end, {}});
@@ -891,12 +963,11 @@ void App::UpdateTeamUnguarded() {
             }
             const auto settingsFile = state.tempDir / L"settings.ini";
             if (!WriteText(settingsFile, snapshot)) {
-                FinishFailure("팀 렌더 설정을 저장할 수 없습니다.");
+                FinishFailure(Tr("팀 렌더 설정을 저장할 수 없습니다."));
                 return;
             }
             files.push_back({settingsFile, "settings.ini", {}, (uint64_t)snapshot.size()});
             state.segmentFiles.clear();
-            state.cancel = false;
             const std::string serverUrl = settings_.team.server;
             const std::string ownerTeamId = settings_.team.teamId;
             const std::string ownerToken = settings_.team.ownerToken;
@@ -919,6 +990,7 @@ void App::UpdateTeamUnguarded() {
                 totalBytes += file.size;
             }
             state.bytesTotal = totalBytes;
+            if (state.thread.joinable()) state.thread.join();   // a finished render not yet reaped
             state.backgroundFinished = false;
             state.thread = std::thread([this, files = std::move(files), cfg, serverUrl, ownerTeamId, ownerToken,
                                         runWorkerHere, requiresDlss, requiresDxr, exportDir,
@@ -978,7 +1050,7 @@ void App::UpdateTeamUnguarded() {
                     }
                     const auto manifestPath = exportDir / L"manifest.json";
                     if (ec || !WriteText(manifestPath, team::ToJson(runtime.manifest))) {
-                        FinishFailure("작업 내보내기 파일을 쓸 수 없습니다.");
+                        FinishFailure(Tr("작업 내보내기 파일을 쓸 수 없습니다."));
                         return;
                     }
                     const auto segmentDir = exportDir / L"segments";
@@ -994,13 +1066,18 @@ void App::UpdateTeamUnguarded() {
                     };
                     const auto plans = team::PlanSegments(runtime.manifest.frameCount, 2, runtime.manifest.fps,
                                                           RendererName(cfg));
+                    bool written = true;
                     for (const auto& plan : plans) {
                         const std::string name = "seg_" + std::to_string(plan.index) + ".mp4";
-                        WriteText(segmentDir / Utf8ToPath(std::to_string(plan.index) + ".json"),
-                                  makeJson(plan.start, plan.end, plan.preroll, name).dump(2));
+                        written = WriteText(segmentDir / Utf8ToPath(std::to_string(plan.index) + ".json"),
+                                            makeJson(plan.start, plan.end, plan.preroll, name).dump(2)) && written;
                     }
-                    WriteText(segmentDir / L"all.json",
-                              makeJson(0, runtime.manifest.frameCount, 0, "seg_all.mp4").dump(2));
+                    written = WriteText(segmentDir / L"all.json",
+                                        makeJson(0, runtime.manifest.frameCount, 0, "seg_all.mp4").dump(2)) && written;
+                    if (!written) {
+                        FinishFailure(Tr("작업 내보내기 파일을 쓸 수 없습니다."));
+                        return;
+                    }
                     {
                         std::lock_guard lock(runtime.mutex);
                         runtime.status.phase = TeamRenderPhase::Done;
@@ -1100,7 +1177,7 @@ void App::UpdateTeamUnguarded() {
                 }
                 SetPhase(TeamRenderPhase::Verifying);
                 if (!PreflightJob(runtime.manifest, files, runtime.tempDir / L"preflight", runtime.cancel, error)) {
-                    if (!runtime.cancel.load()) FinishFailure("이 PC에서 작업을 확인하지 못했습니다: " + error);
+                    if (!runtime.cancel.load()) FinishFailure(Tr("이 PC에서 작업을 확인하지 못했습니다: ") + error);
                     return;
                 }
                 SetPhase(TeamRenderPhase::Uploading);
@@ -1115,7 +1192,7 @@ void App::UpdateTeamUnguarded() {
                 const std::string manifestText = team::ToJson(runtime.manifest);
                 const auto manifestPath = runtime.tempDir / L"manifest.json";
                 if (!WriteText(manifestPath, manifestText)) {
-                    FinishFailure("팀 매니페스트를 저장할 수 없습니다.");
+                    FinishFailure(Tr("팀 매니페스트를 저장할 수 없습니다."));
                     return;
                 }
                 const std::string manifestSha = net::Sha256OfFile(manifestPath, nullptr);
@@ -1243,7 +1320,7 @@ void App::UpdateTeamUnguarded() {
                         runtime.segmentFiles[(size_t)index] = resultPath;
                     }
                     if (job.state == "failed") {
-                        FinishFailure("팀 작업이 실패했습니다.");
+                        FinishFailure(Tr("팀 작업이 실패했습니다."));
                         return;
                     }
                     if (allDone || job.state == "done") break;
@@ -1278,19 +1355,26 @@ void App::UpdateTeamUnguarded() {
                 std::filesystem::remove_all(runtime.tempDir, ec);
                 {
                     std::lock_guard lock(runtime.mutex);
-                    runtime.status.phase = TeamRenderPhase::Done;
-                    runtime.status.progress = 1.0f;
-                    runtime.status.output = runtime.output;
+                    if (runtime.cancel.load()) {
+                        std::filesystem::remove(runtime.output, ec);
+                        runtime.status.phase = TeamRenderPhase::Cancelled;
+                    } else {
+                        runtime.status.phase = TeamRenderPhase::Done;
+                        runtime.status.progress = 1.0f;
+                        runtime.status.output = runtime.output;
+                    }
                 }
                             } catch (const std::exception& e) {
                     LOG_ERROR("team render: exception: %s", e.what());
-                    FinishFailure(std::string("팀 렌더 중 오류가 발생했습니다: ") + e.what());
+                    FinishFailure(std::string(Tr("팀 렌더 중 오류가 발생했습니다: ")) + e.what());
                 }
             });
         }
     }
-    if (state.startWorker.exchange(false)) {
-        TeamWorkerStart(settings_.team.joinCode);
+    if (state.startWorker.load() && (TeamWorkerStart(settings_.team.joinCode) ||
+                                     TeamWorkerState().phase != TeamWorkerPhase::Off ||
+                                     TeamRenderState().phase != TeamRenderPhase::Rendering)) {
+        state.startWorker = false;
     }
     {
         std::lock_guard lock(state.mutex);
@@ -1306,29 +1390,28 @@ void App::UpdateTeamUnguarded() {
                                                0.0f, 1.0f);
         }
         if (state.status.phase == TeamRenderPhase::Merging) state.status.progress = state.mergeProgress.load();
-        if (state.status.phase == TeamRenderPhase::Rendering && !state.thread.joinable()) {
-            // The background uploader owns the polling transition and starts a new task when all segments are done.
-        }
-        if (state.cancel.load() && (state.status.phase == TeamRenderPhase::Baking || !state.thread.joinable() ||
-            state.backgroundFinished.load()) && state.status.phase != TeamRenderPhase::Done &&
-            state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) {
+        if (state.cancel.load() && !teamLoadingScene_ && !Terminal(state.status.phase) &&
+            (state.status.phase == TeamRenderPhase::Baking || !state.thread.joinable() ||
+             state.backgroundFinished.load())) {
             state.status.phase = TeamRenderPhase::Cancelled;
         }
     }
-    if (state.cancel.load() && state.backgroundFinished.load()) {
+    const TeamRenderStatus& now = TeamRenderState();
+    // The studio snapshot is read until the upload ends: remove it once the render is over.
+    if (Terminal(now.phase) && !state.thread.joinable() && !teamSnapshotDir_.empty()) {
         std::error_code ec;
-        std::filesystem::remove(state.output, ec);
-        std::filesystem::remove_all(state.tempDir, ec);
+        std::filesystem::remove_all(teamSnapshotDir_, ec);
+        teamSnapshotDir_.clear();
     }
     const bool cliRun = !options_.teamExportJob.empty() || options_.teamRender;
-    if (cliRun && (state.status.phase == TeamRenderPhase::Failed || state.status.phase == TeamRenderPhase::Cancelled)) {
-        if (state.status.phase == TeamRenderPhase::Failed)
-            LOG_ERROR("team render failed: %s", state.status.error.c_str());
+    if (cliRun && (now.phase == TeamRenderPhase::Failed || now.phase == TeamRenderPhase::Cancelled)) {
+        if (now.phase == TeamRenderPhase::Failed)
+            LOG_ERROR("team render failed: %s", now.error.c_str());
         teamExitCode_ = 1;
         running_ = false;
     }
-    if (cliRun && state.status.phase == TeamRenderPhase::Done) {
-        LOG_INFO("team render done: %s", PathToUtf8(state.status.output).c_str());
+    if (cliRun && now.phase == TeamRenderPhase::Done) {
+        LOG_INFO("team render done: %s", PathToUtf8(now.output).c_str());
         teamExitCode_ = 0;
         running_ = false;
     }
@@ -1336,17 +1419,19 @@ void App::UpdateTeamUnguarded() {
 
 void App::TeamCoordinatorStop() {
     CoordinatorRuntime& state = Coordinator();
-    if (state.status.phase != TeamRenderPhase::Idle && state.status.phase != TeamRenderPhase::Done &&
-        state.status.phase != TeamRenderPhase::Failed && state.status.phase != TeamRenderPhase::Cancelled) {
-        state.cancel = true;
-        TeamBakeCancel();
-    }
+    TeamCancelRender();   // no-op when the render is over
+    if (state.adminThread.joinable()) state.adminThread.join();
     if (state.thread.joinable()) state.thread.join();
     if (state.snapshotThread.joinable()) state.snapshotThread.join();
     if (state.cancel.load()) {
         std::error_code ec;
         std::filesystem::remove(state.output, ec);
         std::filesystem::remove_all(state.tempDir, ec);
+    }
+    if (!teamSnapshotDir_.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(teamSnapshotDir_, ec);
+        teamSnapshotDir_.clear();
     }
 }
 

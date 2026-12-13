@@ -79,7 +79,7 @@ std::vector<std::string> AbsentJobPaths(const std::vector<std::filesystem::path>
                                         const std::filesystem::path& contentRoot, const std::filesystem::path& appDir);
 
 // Appends every regular file under `dir` (recursive).
-void AddFolderFiles(const std::filesystem::path& dir, std::vector<std::filesystem::path>& out);
+bool AddFolderFiles(const std::filesystem::path& dir, std::vector<std::filesystem::path>& out, std::string& error);
 
 // Fills sha and size (hash cache first). `bytesDone` grows as files are hashed. False on cancel / unreadable file.
 bool HashFiles(std::vector<FileEntry>& files, TeamHashCache& cache, std::atomic<uint64_t>* bytesDone,

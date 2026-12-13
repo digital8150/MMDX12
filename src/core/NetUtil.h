@@ -17,7 +17,8 @@ struct HttpRequest {
     std::string body;
     std::filesystem::path bodyFile;
     std::filesystem::path responseFile;
-    uint64_t maxResponseBytes = 16u << 20;
+    uint64_t maxResponseBytes = 16u << 20;   // memory replies
+    uint64_t maxFileBytes = 0;               // responseFile replies; 0 = no limit
     int timeoutMs = 60000;
 };
 struct HttpResponse { int status = 0; std::string body; std::string error; };

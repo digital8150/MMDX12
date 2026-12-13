@@ -4,6 +4,7 @@
 #include "team/TeamBlobCache.h"
 #include <algorithm>
 #include <cwctype>
+#include <map>
 #include <set>
 #include <unordered_set>
 
@@ -131,7 +132,7 @@ bool IsAppFile(const fs::path& abs, const fs::path& libraryRoot, const fs::path&
     const std::wstring first = Lower(rel.begin()->wstring());
     const std::wstring ext = Lower(abs.extension().wstring());
     const std::wstring name = Lower(abs.filename().wstring());
-    if (first == L"shaders" || first == L"assets" || first == L"cache" || first == L"fonts") return true;
+    if (first == L"shaders" || first == L"assets" || first == L"cache" || first == L"fonts" || first == L"recovery") return true;
     return ext == L".exe" || ext == L".dll" || ext == L".pdb" || ext == L".log" || name == L"mmdx12.ini";
 }
 } // namespace
@@ -142,19 +143,24 @@ std::vector<std::string> AbsentJobPaths(const std::vector<fs::path>& accessed, c
     for (const fs::path& p : accessed) {
         std::error_code ec;
         const fs::path abs = fs::absolute(p, ec).lexically_normal();
-        if (ec || fs::exists(abs, ec) || IsAppFile(abs, libraryRoot, appDir)) continue;
+        if (ec) continue;
+        const bool exists = fs::exists(abs, ec);
+        if (exists || ec || IsAppFile(abs, libraryRoot, appDir)) continue;   // unknown is not absent
         const std::string job = JobPathFor(abs, libraryRoot, contentRoot);
         if (!job.empty()) out.insert(ToLowerAscii(job));
     }
     return {out.begin(), out.end()};
 }
 
-void AddFolderFiles(const fs::path& dir, std::vector<fs::path>& out) {
+bool AddFolderFiles(const fs::path& dir, std::vector<fs::path>& out, std::string& error) {
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec)) out.push_back(it->path());
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const bool file = it->is_regular_file(ec);
+        if (ec) break;
+        if (file) out.push_back(it->path());
     }
+    if (ec) error = "cannot read folder " + PathToUtf8(dir) + " (" + std::to_string(ec.value()) + ")";
+    return !ec;
 }
 
 std::vector<FileEntry> CollectFiles(const std::vector<fs::path>& accessed, const std::vector<fs::path>& extra,
@@ -250,9 +256,15 @@ bool UploadMissing(TeamApi& api, const std::string& teamId, const std::vector<Fi
 
 bool Materialize(const TeamManifest& m, TeamBlobCache& cache, const fs::path& jobRoot, std::string& error) {
     std::vector<std::string> missing;
+    std::map<std::string, std::string> placed;   // job path (case-insensitive) -> sha
     for (const ManifestFile& f : m.files) {
         if (!SafeJobPath(f.path) || !IsSha(f.sha)) {
             error = "unsafe manifest entry: " + f.path;
+            return false;
+        }
+        const auto [it, added] = placed.emplace(ToLowerAscii(f.path), f.sha);
+        if (!added && it->second != f.sha) {
+            error = "two files at one job path: " + f.path;
             return false;
         }
         const fs::path src = cache.PathOf(f.sha);

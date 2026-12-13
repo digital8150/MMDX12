@@ -3,10 +3,18 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
+import { once } from 'node:events';
 import { fail } from './json.js';
 
 export const validSha = s => /^[a-f0-9]{64}$/.test(s);
 export const blobPath = (dir, sha) => path.join(dir, 'blobs', sha.slice(0, 2), sha);
+
+// Listens for the stream's whole life: an open or write error that arrives between two awaits still rejects.
+function sinkError(sink) {
+  const failed = new Promise((_, reject) => sink.on('error', reject));
+  failed.catch(() => {});
+  return failed;
+}
 
 export async function receiveBlob(req, dataDir, sha, maxBytes, minFreeBytes) {
   const n = Number(req.headers['content-length']);
@@ -17,14 +25,15 @@ export async function receiveBlob(req, dataDir, sha, maxBytes, minFreeBytes) {
   const tmp = path.join(dataDir, `.upload-${randomUUID()}`);
   const hash = createHash('sha256'); let count = 0;
   const sink = createWriteStream(tmp, { flags: 'wx' });
+  const failed = sinkError(sink);
   try {
     for await (const chunk of req) {
       count += chunk.length;
       if (count > n || count > maxBytes) fail(count > maxBytes ? 413 : 400, count > maxBytes ? 'too_large' : 'size_mismatch');
       hash.update(chunk);
-      if (!sink.write(chunk)) await new Promise((resolve, reject) => { sink.once('drain', resolve); sink.once('error', reject); });
+      if (!sink.write(chunk)) await Promise.race([once(sink, 'drain'), failed]);
     }
-    await new Promise((resolve, reject) => sink.end(e => e ? reject(e) : resolve()));
+    await Promise.race([new Promise((resolve, reject) => sink.end(e => e ? reject(e) : resolve())), failed]);
     if (count !== n) fail(400, 'size_mismatch');
     if (hash.digest('hex') !== sha) fail(400, 'hash_mismatch');
     return { tmp, size: count };
@@ -65,13 +74,14 @@ export const partSize = file => { try { return fs.statSync(file).size; } catch {
 export async function appendPart(req, file, have, n) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const sink = createWriteStream(file, { flags: 'a' }); let count = 0;
+  const failed = sinkError(sink);
   try {
     for await (const chunk of req) {
       count += chunk.length;
       if (count > n) fail(400, 'size_mismatch');
-      if (!sink.write(chunk)) await new Promise((resolve, reject) => { sink.once('drain', resolve); sink.once('error', reject); });
+      if (!sink.write(chunk)) await Promise.race([once(sink, 'drain'), failed]);
     }
-    await new Promise((resolve, reject) => sink.end(e => e ? reject(e) : resolve()));
+    await Promise.race([new Promise((resolve, reject) => sink.end(e => e ? reject(e) : resolve())), failed]);
     if (count !== n) fail(400, 'size_mismatch');
     return have + n;
   } catch (e) {

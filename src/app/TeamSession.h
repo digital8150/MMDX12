@@ -99,6 +99,7 @@ struct TeamWorkerStatus {
     uint64_t bytesDone = 0, bytesTotal = 0;
     int segmentsDone = 0;                 // this session
     std::string error;
+    bool joinFailed = false;              // Error because this join was refused (nothing retries it)
     // the segment in hand (Downloading .. Uploading), for the worker's render screen (DrawTeamWorkerOverlay)
     int segmentIndex = -1, segmentStart = 0, segmentEnd = 0;
     int encoded = 0, total = 0, preroll = 0, rendered = 0;   // the child's progress.json

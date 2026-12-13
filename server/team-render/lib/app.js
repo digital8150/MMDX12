@@ -25,7 +25,7 @@ export function createApp(config, options = {}) {
   const now=options.now || (()=>Date.now());
   const rates=new RateLimits(now,config.trustProxy);
   const router=createRouter(config,db,rates,now);
-  const server=http.createServer((req,res)=>void router(req,res));
+  const server=http.createServer((req,res)=>void router(req,res).catch(e=>{console.error(`request error ${e.message}`);res.destroy();}));
   const timer=options.noSweep?null:setInterval(()=>{try{sweep({db,dataDir:config.dataDir,now});}catch(e){console.error(`sweep error ${e.message}`);}},3600000);
   timer?.unref();
   return {server,db,close:()=>{if(timer)clearInterval(timer);db.close();},sweep:()=>sweep({db,dataDir:config.dataDir,now})};

@@ -171,6 +171,10 @@ bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>*
         return false;
     }
     auto stopped = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
+    if (stopped()) {
+        resp.error = "cancelled";
+        return false;
+    }
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     uc.dwSchemeLength = uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = (DWORD)-1;
@@ -230,6 +234,10 @@ bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>*
     }
     const std::wstring wh = Utf8ToWide(hs);
     const DWORD total = size > 0xffffffffULL ? WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH : (DWORD)size;
+    if (stopped()) {
+        resp.error = "cancelled";
+        return false;
+    }
     if (!WinHttpSendRequest(
             request.h, hs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : wh.c_str(), hs.empty() ? 0 : (DWORD)-1,
             req.bodyFile.empty() && !req.body.empty() ? (LPVOID)req.body.data() : WINHTTP_NO_REQUEST_DATA,
@@ -306,6 +314,10 @@ bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>*
         if (bytesDone && req.bodyFile.empty())   // an upload reports the bytes sent, not the reply
             bytesDone->fetch_add(got, std::memory_order_relaxed);
         if (fileOut) {
+            if (req.maxFileBytes && received > req.maxFileBytes) {
+                resp.error = "response too large";
+                return true;
+            }
             out.write(b, got);
             if (!out) {
                 resp.error = "response file write failed";
@@ -318,6 +330,10 @@ bool HttpSend(const HttpRequest& req, HttpResponse& resp, std::atomic<uint64_t>*
             }
             resp.body.append(b, got);
         }
+    }
+    if (fileOut) {
+        out.close();
+        if (!out) resp.error = "response file write failed";
     }
     return true;
 }

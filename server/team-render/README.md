@@ -1,6 +1,6 @@
 # MMDX12 Team Render server
 
-Requires Node.js 22 or newer. No npm dependencies are used.
+Requires Node.js 22.13 or newer (`node:sqlite` without a flag). No npm dependencies are used.
 
 ```sh
 cd server/team-render

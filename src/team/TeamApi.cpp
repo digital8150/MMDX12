@@ -43,7 +43,7 @@ TeamApi::TeamApi(std::string b, std::string t) : base_(std::move(b)), token_(std
 }
 bool TeamApi::Send(std::string m, std::string p, std::string b, std::string& out, std::string& e,
                    const std::filesystem::path& up, const std::filesystem::path& down, std::atomic<uint64_t>* progress,
-                   std::atomic<bool>* cancel) {
+                   std::atomic<bool>* cancel, int* status, uint64_t maxFileBytes) {
     net::HttpRequest q;
     q.method = std::move(m);
     q.url = base_ + p;
@@ -51,11 +51,14 @@ bool TeamApi::Send(std::string m, std::string p, std::string b, std::string& out
     q.bodyFile = up;
     q.responseFile = down;
     q.maxResponseBytes = 16u << 20;
+    q.maxFileBytes = maxFileBytes;
     q.timeoutMs = 60000;
     q.headers.push_back({"Authorization", "Bearer " + token_});
     if (up.empty() && down.empty()) q.headers.push_back({"Content-Type", "application/json"});
     net::HttpResponse r;
-    if (!net::HttpSend(q, r, progress, cancel)) {
+    const bool sent = net::HttpSend(q, r, progress, cancel);
+    if (status) *status = r.status;
+    if (!sent) {
         e = r.error;
         return false;
     }
@@ -161,10 +164,11 @@ bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::fil
             const uint64_t before = p ? p->load() : 0;
             std::string r;
             e.clear();
-            if (Send("PUT", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, f, {}, p, c)) return true;
+            int status = 0;
+            if (Send("PUT", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, f, {}, p, c, &status)) return true;
             if (p) p->store(before);
             // A server verdict on the bytes (hash, size, quota, disk, auth) does not change on a retry.
-            if (stopped() || attempt + 1 >= kAttempts || (e.rfind("network", 0) != 0 && e.rfind("http_5", 0) != 0))
+            if (stopped() || attempt + 1 >= kAttempts || !Transient(status, e))
                 return false;
             backoff(attempt);
         }
@@ -208,7 +212,7 @@ bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::fil
         const bool landed = sent && parsed && (r.status == 200 || r.status == 201 || r.status == 202) &&
                             have > offset && have <= size;
         // 409: the server holds `have` bytes (an earlier answer was lost, or an earlier run left a partial upload).
-        const bool resume = sent && r.status == 409 && j.is_object() && j.contains("have") && have <= size;
+        const bool resume = sent && r.status == 409 && j.is_object() && j.contains("have") && have < size;
         if (landed || resume) {
             if (p) {
                 if (have >= offset) p->fetch_add(have - offset);
@@ -224,8 +228,9 @@ bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::fil
             return false;
         }
         e = !sent ? r.error : !pe.empty() ? pe : "http_" + std::to_string(r.status);
-        if ((sent && r.status >= 400 && r.status < 500 && r.status != 408 && r.status != 429) ||
-            ++failures >= kAttempts)
+        const bool verdict = sent && ((r.status >= 400 && r.status < 500 && r.status != 408 && r.status != 409 &&
+                                       r.status != 429) || r.status == 507);
+        if (verdict || ++failures >= kAttempts)
             return false;
         backoff(failures);
     }
@@ -233,9 +238,9 @@ bool TeamApi::PutBlob(const std::string& t, const std::string& s, const std::fil
     return false;
 }
 bool TeamApi::GetBlob(const std::string& t, const std::string& s, const std::filesystem::path& f,
-                      std::atomic<uint64_t>* p, std::atomic<bool>* c, std::string& e) {
+                      std::atomic<uint64_t>* p, std::atomic<bool>* c, std::string& e, uint64_t maxBytes, int* status) {
     std::string r;
-    return Send("GET", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, {}, f, p, c);
+    return Send("GET", "/teams/" + enc(t) + "/blobs/" + enc(s), {}, r, e, {}, f, p, c, status, maxBytes);
 }
 bool TeamApi::CreateJob(const std::string& t, const std::string& m, const std::string& v, const Caps& c,
                         const std::vector<Segment>& seg, std::string& id, std::string& e) {
@@ -284,11 +289,20 @@ bool TeamApi::Claim(const std::string& t, ClaimedJob& o, std::string& e) {
     o.manifest = Get(j, "manifest", "");
     o.appVersion = Get(j, "appVersion", "");
     o.leaseId = Get(j, "leaseId", "");
-    if (j.contains("segment")) {
-        auto s = j["segment"];
-        o.segment = {Get(s, "index", 0), Get(s, "start", 0), Get(s, "end", 0), Get(s, "preroll", 0)};
-        o.available = true;
+    const auto s = j.is_object() && j.contains("segment") ? j["segment"] : json();
+    o.segment = {Get(s, "index", -1), Get(s, "start", -1), Get(s, "end", -1), Get(s, "preroll", -1)};
+    const auto isId = [](const std::string& id) {
+        return !id.empty() && id.size() <= 80 &&
+               id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos;
+    };
+    if (!isId(o.jobId) || !isId(o.leaseId) || o.manifest.size() != 64 ||
+        o.manifest.find_first_not_of("0123456789abcdef") != std::string::npos || o.segment.index < 0 ||
+        o.segment.start < 0 || o.segment.end <= o.segment.start || o.segment.preroll < 0) {
+        o = {};
+        e = "invalid_claim";
+        return false;
     }
+    o.available = true;
     return true;
 }
 bool TeamApi::Heartbeat(const std::string& t, const std::string& j, int i, const std::string& l, double p,
@@ -312,5 +326,10 @@ bool TeamApi::Fail(const std::string& t, const std::string& j, int i, const std:
     std::string r;
     return Send("POST", "/teams/" + enc(t) + "/jobs/" + enc(j) + "/segments/" + std::to_string(i) + "/fail",
                 json{{"leaseId", l}, {"error", m}}.dump(), r, e);
+}
+bool TeamApi::Release(const std::string& t, const std::string& j, int i, const std::string& l, std::string& e) {
+    std::string r;
+    return Send("POST", "/teams/" + enc(t) + "/jobs/" + enc(j) + "/segments/" + std::to_string(i) + "/fail",
+                json{{"leaseId", l}, {"error", "released"}, {"release", true}}.dump(), r, e);
 }
 } // namespace mmdx::team

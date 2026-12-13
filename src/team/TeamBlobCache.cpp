@@ -7,6 +7,7 @@
 #include <fstream>
 #include <json.hpp>
 #include <vector>
+#include <windows.h>
 
 namespace mmdx::team {
 
@@ -39,17 +40,34 @@ json LoadJson(const fs::path& p) {
     }
 }
 
+// A temp name no other thread or process of this cache uses.
+fs::path UniqueTemp(const fs::path& dst, const wchar_t* extension) {
+    static std::atomic<uint32_t> counter{0};
+    fs::path tmp = dst;
+    tmp += L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(counter.fetch_add(1)) + extension;
+    return tmp;
+}
+
+// The file time is the last use every instance and process sharing the cache can see.
+void MarkUsed(const fs::path& p) {
+    std::error_code ec;
+    fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
+}
+
 // Writes through a temp file + rename, so a crash never leaves a half-written index.
 bool SaveJson(const fs::path& p, const json& j) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    fs::path tmp = p;
-    tmp += L".tmp";
+    const fs::path tmp = UniqueTemp(p, L".tmp");
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
         out << j.dump();
-        if (!out) return false;
+        out.close();
+        if (!out) {
+            fs::remove(tmp, ec);
+            return false;
+        }
     }
     fs::rename(tmp, p, ec);
     if (ec) {
@@ -87,6 +105,7 @@ bool TeamBlobCache::Has(const std::string& sha) const {
 
 void TeamBlobCache::Touch(const std::string& sha) {
     if (!IsSha(sha)) return;
+    MarkUsed(PathOf(sha));
     std::lock_guard lock(mutex_);
     touched_[sha] = NowSeconds();
     dirty_ = true;
@@ -104,10 +123,7 @@ bool TeamBlobCache::InsertFile(const fs::path& src, const std::string& sha, bool
         Touch(sha);
         return true;
     }
-    fs::path tmp = dst;
-    tmp += L".tmp";
-    fs::remove(tmp, ec);
-    ec.clear();
+    const fs::path tmp = UniqueTemp(dst, L".tmp");
     bool placed = false;
     if (move) {
         fs::rename(src, tmp, ec);
@@ -118,6 +134,7 @@ bool TeamBlobCache::InsertFile(const fs::path& src, const std::string& sha, bool
         fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, ec);
         if (ec) return false;
     }
+    MarkUsed(tmp);
     fs::rename(tmp, dst, ec);
     if (ec) {   // lost a race with another insert of the same blob
         fs::remove(tmp, ec);
@@ -144,17 +161,20 @@ bool TeamBlobCache::Fetch(TeamApi& api, const std::string& sha, uint64_t size, s
         fs::remove(dst, ec);   // truncated or foreign file: fetch it again
     }
     fs::create_directories(dst.parent_path(), ec);
-    fs::path tmp = dst;
-    tmp += L".download";
+    const fs::path tmp = UniqueTemp(dst, L".download");
+    const uint64_t start = bytesDone ? bytesDone->load() : 0;
+    const auto rewind = [&] {
+        if (bytesDone) bytesDone->store(start);
+    };
     // A dropped connection (proxies, Wi-Fi) is retried with backoff; a server verdict (404, 403) is not.
     for (int attempt = 0;; ++attempt) {
         fs::remove(tmp, ec);
-        const uint64_t before = bytesDone ? bytesDone->load() : 0;
         error.clear();
-        if (api.GetBlob(sha, tmp, bytesDone, cancel, error)) break;
+        int status = 0;
+        if (api.GetBlob(sha, tmp, bytesDone, cancel, error, size ? size : 1, &status)) break;
         fs::remove(tmp, ec);
-        if (bytesDone) bytesDone->store(before);
-        if ((cancel && cancel->load()) || attempt >= 4 || error.rfind("network", 0) != 0) return false;
+        rewind();
+        if ((cancel && cancel->load()) || attempt >= 4 || !Transient(status, error)) return false;
         for (int i = 0; i < 10 * (1 << attempt) && !(cancel && cancel->load()); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -162,11 +182,13 @@ bool TeamBlobCache::Fetch(TeamApi& api, const std::string& sha, uint64_t size, s
     if (ec || got != size || net::Sha256OfFile(tmp, nullptr) != sha) {
         fs::remove(tmp, ec);
         error = "blob_verification_failed";
+        rewind();
         return false;
     }
     if (!InsertFile(tmp, sha, true, true)) {
         fs::remove(tmp, ec);
         error = "blob_cache_insert_failed";
+        rewind();
         return false;
     }
     return true;
@@ -192,24 +214,29 @@ void TeamBlobCache::Sweep(int maxAgeDays, uint64_t maxBytes) {
                 ec.clear();
                 continue;
             }
-            if (!IsSha(name)) {   // leftovers of an interrupted download / insert
-                fs::remove(it->path(), ec);
+            const auto written = it->last_write_time(ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const int64_t age = std::chrono::duration_cast<std::chrono::seconds>(fs::file_time_type::clock::now() - written).count();
+            if (!IsSha(name)) {   // leftovers of an interrupted download / insert; a fresh one belongs to a running one
+                if (age > 86400) fs::remove(it->path(), ec);
                 ec.clear();
                 continue;
             }
             const auto t = touched_.find(name);
-            items.push_back({it->path(), name, size, t == touched_.end() ? 0 : t->second});
+            items.push_back({it->path(), name, size, std::max(NowSeconds() - age, t == touched_.end() ? int64_t(0) : t->second)});
             total += size;
         }
         std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.used < b.used; });
         const int64_t cutoff = NowSeconds() - (int64_t)maxAgeDays * 86400;
         std::unordered_map<std::string, int64_t> kept;
         for (const Item& item : items) {
-            if (item.used < cutoff || total > maxBytes) {
-                fs::remove(item.path, ec);
-                ec.clear();
+            if ((item.used < cutoff || total > maxBytes) && fs::remove(item.path, ec) && !ec) {
                 total -= item.size;
             } else {
+                ec.clear();
                 kept[item.sha] = item.used;
             }
         }

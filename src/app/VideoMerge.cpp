@@ -261,6 +261,12 @@ bool MergeVideoSegments(const std::vector<std::filesystem::path>& segments, cons
         error = Tr("최종 영상 마무리에 실패했습니다");
         return false;
     }
+    if (cancel && cancel->load()) {
+        std::error_code ec;
+        std::filesystem::remove(output, ec);
+        error = "cancelled";
+        return false;
+    }
 
     if (progress) progress->store(1.0f);
     LOG_INFO("VideoMerge: merged %zu segments (%d frames) -> %s", segments.size(), totalFrames,

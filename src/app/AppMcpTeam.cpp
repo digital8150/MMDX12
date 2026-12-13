@@ -155,7 +155,10 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
             return true;
         }
         LOG_INFO("team worker: joining over MCP");
-        TeamWorkerStart(code);
+        if (!TeamWorkerStart(code)) {
+            promise->Reject("The previous worker is still stopping: call team_join again in a few seconds");
+            return true;
+        }
         promise->Resolve({{"status", "joining"}, {"hint", "poll team_status (worker.phase becomes waiting)"}});
         return true;
     }
@@ -255,6 +258,10 @@ bool App::ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, st
     }
 
     if (tool == "team_cancel") {
+        if (!Running(TeamRenderState().phase)) {
+            promise->Resolve({{"status", "not_running"}});
+            return true;
+        }
         TeamCancelRender();
         promise->Resolve({{"status", "cancelling"}});
         return true;

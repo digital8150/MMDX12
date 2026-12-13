@@ -6,7 +6,7 @@ module.exports = {
     env: {
       TEAM_HOST: '127.0.0.1',
       TEAM_PORT: '4100',
-      TEAM_DATA_DIR: './data',
+      TEAM_DATA_DIR: process.env.TEAM_DATA_DIR || './data',
       TEAM_TRUST_PROXY: '1'
     }
   }]

@@ -33,14 +33,19 @@ function routeTemplate(pathname) {
 
 export function createRouter(config, db, rates, now = () => Date.now()) {
   const prefix = '/api/team/v1';
+  const writing = new Set();   // resumable upload files with a request in progress
   const run = async (req, res) => {
-    const start = performance.now(); const url = new URL(req.url, 'http://localhost');
-    const route = routeTemplate(url.pathname);
+    const start = performance.now(); let route = '/:unmatched';
     res.once('finish', () => console.log(`${req.method} ${route} ${res.statusCode} ${Math.round(performance.now() - start)}ms`));
     try {
+      let url, parts;
+      try {
+        url = new URL(req.url, 'http://localhost');
+        parts = url.pathname.slice(prefix.length).split('/').filter(Boolean).map(decodeURIComponent);
+      } catch { bad('invalid_url'); }
+      route = routeTemplate(url.pathname);
       if (req.method === 'GET' && url.pathname === `${prefix}/health`) return sendJson(res, 200, { ok: true, version: '1' });
       if (!url.pathname.startsWith(prefix + '/')) return sendJson(res, 404, { error: 'not_found' });
-      const parts = url.pathname.slice(prefix.length).split('/').filter(Boolean).map(decodeURIComponent);
       if (parts.length === 1 && parts[0] === 'teams' && req.method === 'POST') {
         rates.check(req, 'create', 10, 3600000); const body = await readJson(req);
         const teamId = randomUUID(), ownerToken = newToken(), code = newJoinCode(), t = now();
@@ -89,8 +94,12 @@ export function createRouter(config, db, rates, now = () => Date.now()) {
         db.prepare('UPDATE teams SET join_code=? WHERE id=?').run(code,teamId); return sendJson(res,200,{joinCode:code});
       }
       if (parts[2] === 'workers' && parts.length === 4 && req.method === 'DELETE') {
-        const wid=parts[3]; if(!idOk(wid)) bad('invalid_id'); db.prepare('DELETE FROM workers WHERE id=? AND team_id=?').run(wid,teamId); db.prepare('DELETE FROM tokens WHERE worker_id=?').run(wid);
-        db.prepare("UPDATE segments SET state='pending',worker_id=NULL,lease_id=NULL,lease_until=NULL,progress=0 WHERE worker_id=? AND state='leased'").run(wid);
+        const wid=parts[3]; if(!idOk(wid)) bad('invalid_id');
+        transaction(db,()=>{
+          if(!db.prepare('DELETE FROM workers WHERE id=? AND team_id=?').run(wid,teamId).changes) fail(404,'not_found');
+          db.prepare('DELETE FROM tokens WHERE worker_id=? AND team_id=?').run(wid,teamId);
+          db.prepare("UPDATE segments SET state='pending',worker_id=NULL,lease_id=NULL,lease_until=NULL,progress=0 WHERE worker_id=? AND state='leased'").run(wid);
+        });
         return sendJson(res,200,{ok:true});
       }
       if (parts[2] === 'blobs' && parts.length === 4 && parts[3] === 'missing' && req.method === 'POST') {
@@ -119,13 +128,22 @@ export function createRouter(config, db, rates, now = () => Date.now()) {
         if (total>config.maxBlobBytes) fail(413,'too_large');
         const n=Number(req.headers['content-length']);
         if (!Number.isSafeInteger(n)||n<=0||n>kMaxPartBytes||offset+n>total) bad('invalid_part');
-        const file=partPath(config.dataDir,teamId,sha,total), have=partSize(file);
-        if (offset!==have) { req.resume(); return sendJson(res,409,{error:'offset',have}); }
-        if (have===0) { const st=fs.statfsSync(config.dataDir); if (st.bavail*st.bsize<config.minFreeBytes+total) fail(507,'disk_full'); }
-        const size=await appendPart(req,file,have,n);
-        if (size<total) return sendJson(res,202,{have:size});
-        if (await hashFile(file)!==sha) { try { fs.unlinkSync(file); } catch {} bad('hash_mismatch'); }
-        return sendJson(res,install(file,total,sha)?200:201,{ok:true,have:total});
+        const file=partPath(config.dataDir,teamId,sha,total);
+        // the last part's answer can be lost: a blob the team already holds needs nothing more
+        const held=db.prepare('SELECT size FROM memberships WHERE team_id=? AND sha=?').get(teamId,sha);
+        if (held&&held.size===total&&fs.existsSync(blobPath(config.dataDir,sha))) { req.resume(); return sendJson(res,200,{ok:true,have:total}); }
+        // held from the size check through append, hash and install: nobody else writes this file meanwhile
+        if (writing.has(file)) { req.resume(); return sendJson(res,503,{error:'busy'}); }
+        writing.add(file);
+        try {
+          const have=partSize(file);
+          if (offset!==have) { req.resume(); return sendJson(res,409,{error:'offset',have}); }
+          if (have===0) { const st=fs.statfsSync(config.dataDir); if (st.bavail*st.bsize<config.minFreeBytes+total) fail(507,'disk_full'); }
+          const size=await appendPart(req,file,have,n);
+          if (size<total) return sendJson(res,202,{have:size});
+          if (await hashFile(file)!==sha) { try { fs.unlinkSync(file); } catch {} bad('hash_mismatch'); }
+          return sendJson(res,install(file,total,sha)?200:201,{ok:true,have:total});
+        } finally { writing.delete(file); }
       }
       if (parts[2] === 'blobs' && parts.length === 4 && validSha(parts[3]) && req.method === 'PUT') {
         const sha=parts[3];
@@ -160,7 +178,13 @@ export function createRouter(config, db, rates, now = () => Date.now()) {
       }
       if (parts[2] === 'jobs' && parts.length === 4 && req.method === 'DELETE') {
         const j=db.prepare('SELECT id FROM jobs WHERE id=? AND team_id=?').get(parts[3],teamId); if(!j) fail(404,'not_found');
-        db.prepare('DELETE FROM memberships WHERE team_id=? AND job_id=?').run(teamId,j.id); db.prepare('DELETE FROM jobs WHERE id=?').run(j.id); return sendJson(res,200,{ok:true});
+        transaction(db,()=>{
+          const results=db.prepare("SELECT DISTINCT json_extract(result,'$.sha') sha FROM segments WHERE job_id=? AND result IS NOT NULL").all(j.id);
+          db.prepare('DELETE FROM jobs WHERE id=?').run(j.id);
+          const used=db.prepare("SELECT 1 FROM jobs x LEFT JOIN segments s ON s.job_id=x.id WHERE x.team_id=? AND (x.manifest=? OR json_extract(s.result,'$.sha')=?) LIMIT 1");
+          for (const r of results) if (!used.get(teamId,r.sha,r.sha)) db.prepare('DELETE FROM memberships WHERE team_id=? AND sha=? AND result=1').run(teamId,r.sha);
+        });
+        return sendJson(res,200,{ok:true});
       }
       if (parts[2] === 'claim' && parts.length===3 && req.method==='POST') {
         if(auth.role!=='worker') fail(403,'forbidden'); await readJson(req);
@@ -215,6 +239,11 @@ export function createRouter(config, db, rates, now = () => Date.now()) {
         const error=typeof body.error==='string'?body.error.slice(0,2000):'failed';
         transaction(db,()=>{
           const current=assertLease();
+          if (body.release===true) {   // the worker stopped on request: not a failed attempt
+            db.prepare("UPDATE segments SET state='pending',attempts=MAX(attempts-1,0),worker_id=NULL,lease_id=NULL,lease_until=NULL,progress=0 WHERE job_id=? AND idx=?").run(jobId,idx);
+            db.prepare('UPDATE workers SET last_seen=? WHERE id=?').run(now(),auth.worker_id);
+            return;
+          }
           db.prepare("UPDATE segments SET state=?,error=?,last_fail_worker=?,last_fail_at=?,worker_id=NULL,lease_id=NULL,lease_until=NULL WHERE job_id=? AND idx=?").run(current.attempts>=3?'failed':'pending',error,auth.worker_id,now(),jobId,idx);
           db.prepare('UPDATE workers SET last_seen=? WHERE id=?').run(now(),auth.worker_id);
           if(current.attempts>=3||db.prepare("SELECT 1 FROM segments WHERE job_id=? AND state='failed'").get(jobId)) db.prepare("UPDATE jobs SET state='failed',finished=? WHERE id=?").run(now(),jobId);

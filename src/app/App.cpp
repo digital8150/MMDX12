@@ -722,11 +722,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     }
     startupPhase("device");
 
-    std::filesystem::path shaderDir = ExecutableDir() / L"shaders";
-    if (!std::filesystem::exists(shaderDir / L"mmd.hlsl")) {
-        std::filesystem::path found = FindUpward(ExecutableDir(), L"shaders/mmd.hlsl");
-        if (!found.empty()) shaderDir = found / L"shaders";
-    }
+    const std::filesystem::path shaderDir = RuntimeShaderDir();
     if (teamSeg_.active) teamSeg_.shaderDir = shaderDir;
     // The renderer init (shader compile, upscaler SDKs) takes seconds: run it on a worker thread and keep pumping
     // window messages here, so the window paints the splash instead of going white / "not responding".
@@ -2444,6 +2440,7 @@ bool App::BuildSceneRuntime(ScenePackage& pkg) {
 
 void App::UnloadScene() {
     if (!scene_) return;
+    if (teamBake_.active) TeamCancelRender();   // the bake reads the scene
     if (offline_.background) CancelBackgroundProbe();
     bgProbe_.sceneKey = 0;
     if (offline_.mode != OfflineMode::None) {

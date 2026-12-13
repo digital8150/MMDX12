@@ -344,7 +344,8 @@ public:
     void UpdateTeamUnguarded();
     void TeamCoordinatorSceneLoaded(bool ok, const std::string& error);
     void TeamCoordinatorStop();
-    void TeamWorkerStart(const std::string& joinCode);
+    bool TeamWorkerStart(const std::string& joinCode);   // false: a worker (or one still stopping) holds the slot
+    bool TeamWorkerServesOtherTeam(const std::string& hostTeam) const;
     void TeamWorkerStop();
     void TeamWorkerJoin();
     const TeamWorkerStatus& TeamWorkerState() const;

@@ -621,7 +621,7 @@ void App::DrawTeamJoinDialog() {
     float y = a.y + Dp(76.0f);
     bool close = false;
 
-    const bool joinFailed = ws.phase == TeamWorkerPhase::Error && tc.workerToken.empty();
+    const bool joinFailed = ws.phase == TeamWorkerPhase::Error && ws.joinFailed;
     if (ws.phase == TeamWorkerPhase::Off || joinFailed) {
         ImGui::SetCursorScreenPos(ImVec2(x0, y));
         TextField("##teamcode", Tr("팀 코드"), teamCodeBuf_, sizeof(teamCodeBuf_), (x1 - x0) / Dpi(), "XXXX-XXXX-XXXX");

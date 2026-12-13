@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -117,4 +118,32 @@ test('resumable blob parts: append in order, resume after a lost answer, verify 
   assert.equal(x.r.status,400);
   x=await f.req(`/teams/${a.teamId}/blobs/${hash}/parts?offset=0&total=${2e7}`,{method:'PUT',token:a.ownerToken,body:wrong,headers:{'Content-Length':'10'}});
   assert.equal(x.r.status,413);
+});
+
+test('bad URLs, foreign worker removal, shared result blobs, release and finished uploads', async t=>{
+  const f=await fixture({leaseMs:5000}); t.after(f.close);
+  const a=await f.team('A'), b=await f.team('B'), wa=(await f.join(a)).data, wb=(await f.join(b)).data;
+  const port=new URL(f.base).port;
+  const status=await new Promise((resolve,reject)=>{ const s=net.connect(Number(port),'127.0.0.1',()=>s.write('GET //[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')); let d=''; s.on('data',c=>d+=c); s.on('end',()=>resolve(d.split(' ')[1])); s.on('error',reject); });
+  assert.equal(status,'400');
+  assert.equal((await f.req('/health')).r.status,200);
+  assert.equal((await f.req(`/teams/${a.teamId}/workers/${wb.workerId}`,{method:'DELETE',token:a.ownerToken})).r.status,404);
+  assert.equal((await f.req(`/teams/${b.teamId}/claim`,{method:'POST',token:wb.workerToken,json:{}})).r.status,204);
+  const put=(bytes,token)=>f.req(`/teams/${a.teamId}/blobs/${sha(bytes)}`,{method:'PUT',token,body:bytes,headers:{'Content-Length':String(bytes.length)}});
+  const manifest=Buffer.from('{"format":1,"x":2}'); await put(manifest,a.ownerToken);
+  const job=async()=>(await f.req(`/teams/${a.teamId}/jobs`,{method:'POST',token:a.ownerToken,json:{manifest:sha(manifest),appVersion:'1.0',requires:{},segments:[{index:0,start:0,end:1,preroll:0}]}})).data.jobId;
+  const claim=async()=>(await f.req(`/teams/${a.teamId}/claim`,{method:'POST',token:wa.workerToken,json:{}})).data;
+  const act=(c,action,body)=>f.req(`/teams/${a.teamId}/jobs/${c.jobId}/segments/0/${action}`,{method:'POST',token:wa.workerToken,json:{leaseId:c.leaseId,...body}});
+  const j1=await job(), j2=await job();
+  for(let n=0;n<4;n++){ const c=await claim(); assert.equal((await act(c,'fail',{release:true,error:'left'})).r.status,200); }
+  const out=Buffer.from('same result'); await put(out,wa.workerToken);
+  const result={sha:sha(out),size:out.length,frames:1,renderSeconds:1};
+  for(let n=0;n<2;n++) assert.equal((await act(await claim(),'complete',{result})).r.status,200);
+  const get=()=>f.req(`/teams/${a.teamId}/blobs/${sha(out)}`,{token:a.ownerToken});
+  await f.req(`/teams/${a.teamId}/jobs/${j2}`,{method:'DELETE',token:a.ownerToken});
+  assert.equal((await get()).r.status,200);
+  const late=await f.req(`/teams/${a.teamId}/blobs/${sha(out)}/parts?offset=0&total=${out.length}`,{method:'PUT',token:a.ownerToken,body:out,headers:{'Content-Length':String(out.length)}});
+  assert.equal(late.r.status,200);
+  await f.req(`/teams/${a.teamId}/jobs/${j1}`,{method:'DELETE',token:a.ownerToken});
+  assert.equal((await get()).r.status,404);
 });

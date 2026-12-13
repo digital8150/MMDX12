@@ -26,6 +26,11 @@ T Get(const nlohmann::json& j, const char* key, T def) {
 inline std::string Get(const nlohmann::json& j, const char* key, const char* def) {
     return Get<std::string>(j, key, std::string(def));
 }
+// A failed request worth sending again: a dropped connection, a timeout, rate limiting or a server hiccup. A verdict
+// on the request (auth, hash, quota, disk full) is not.
+inline bool Transient(int status, const std::string& error) {
+    return error.rfind("network", 0) == 0 || status == 408 || status == 429 || (status >= 500 && status != 507);
+}
 struct Caps {
     bool dxr = false, dlss = false;
 };
@@ -62,8 +67,8 @@ class TeamApi {
     TeamApi(std::string baseUrl, std::string bearerToken);
     void SetTeamId(std::string teamId) { defaultTeamId_ = std::move(teamId); }
     bool GetBlob(const std::string& sha, const std::filesystem::path& file, std::atomic<uint64_t>* progress,
-                 std::atomic<bool>* cancel, std::string& error) {
-        return GetBlob(defaultTeamId_, sha, file, progress, cancel, error);
+                 std::atomic<bool>* cancel, std::string& error, uint64_t maxBytes = 0, int* status = nullptr) {
+        return GetBlob(defaultTeamId_, sha, file, progress, cancel, error, maxBytes, status);
     }
     bool CreateTeam(const std::string& name, TeamCreated&, std::string& error);
     bool JoinTeam(const std::string& code, const std::string& name, const std::string& appVersion,
@@ -76,8 +81,10 @@ class TeamApi {
                  std::string& error);
     bool PutBlob(const std::string& teamId, const std::string& sha, const std::filesystem::path& file,
                  std::atomic<uint64_t>* progress, std::atomic<bool>* cancel, std::string& error);
+    // `maxBytes` (0 = no limit) stops an oversized reply before it fills the disk; `status` gets the HTTP status.
     bool GetBlob(const std::string& teamId, const std::string& sha, const std::filesystem::path& file,
-                 std::atomic<uint64_t>* progress, std::atomic<bool>* cancel, std::string& error);
+                 std::atomic<uint64_t>* progress, std::atomic<bool>* cancel, std::string& error, uint64_t maxBytes = 0,
+                 int* status = nullptr);
     bool CreateJob(const std::string& teamId, const std::string& manifest, const std::string& appVersion, const Caps&,
                    const std::vector<Segment>&, std::string& jobId, std::string& error);
     bool GetJob(const std::string& teamId, const std::string& jobId, JobSnapshot&, std::string& error);
@@ -90,11 +97,15 @@ class TeamApi {
                   const Result&, std::string& error);
     bool Fail(const std::string& teamId, const std::string& jobId, int index, const std::string& leaseId,
               const std::string& message, std::string& error);
+    // Hands a lease back without counting a failed attempt (the worker stopped on request).
+    bool Release(const std::string& teamId, const std::string& jobId, int index, const std::string& leaseId,
+                 std::string& error);
 
   private:
     bool Send(std::string method, std::string path, std::string body, std::string& response, std::string& error,
               const std::filesystem::path& upload = {}, const std::filesystem::path& download = {},
-              std::atomic<uint64_t>* progress = nullptr, std::atomic<bool>* cancel = nullptr);
+              std::atomic<uint64_t>* progress = nullptr, std::atomic<bool>* cancel = nullptr, int* status = nullptr,
+              uint64_t maxFileBytes = 0);
     std::string base_, token_, defaultTeamId_;
 };
 } // namespace mmdx::team
