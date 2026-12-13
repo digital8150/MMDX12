@@ -254,7 +254,9 @@ static double TrackError(const PhysicsTrack& a, const PhysicsTrack& b) {
                 for (int r = 0; r < (x[i].mode2 ? 3 : 4); ++r)
                     for (int c = 0; c < 4; ++c)
                         {
-                            const float d = std::fabs(x[i].world.m[r][c] - y[i].world.m[r][c]);
+                            const float u = x[i].world.m[r][c], v = y[i].world.m[r][c];
+                            if (std::memcmp(&u, &v, sizeof(u)) == 0) continue;   // raw models keep NaN bits
+                            const float d = std::fabs(u - v);
                             worst = std::max(worst, std::isfinite(d) ? (double)d : 1e30);
                         }
             }
