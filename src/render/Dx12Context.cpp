@@ -579,6 +579,17 @@ void Dx12Context::WaitForGpu() {
                     deferred_.end());
 }
 
+bool Dx12Context::SubmitAndContinue(ID3D12GraphicsCommandList* cmd) {
+    if (deviceLost_ || !recording_ || !cmdList_ || cmd != cmdList_.Get()) return false;
+    if (!CheckHr(cmdList_->Close(), "Close(split frame)")) return false;
+    ID3D12CommandList* lists[] = {cmdList_.Get()};
+    queue_->ExecuteCommandLists(1, lists);
+    WaitForGpu();   // the allocator is idle: it can be reused for the rest of the frame
+    allocators_[frameSlot_]->Reset();
+    cmdList_->Reset(allocators_[frameSlot_].Get(), nullptr);
+    return true;
+}
+
 void Dx12Context::DeferRelease(ComPtr<ID3D12Resource> res) {
     deferred_.push_back({recording_ ? kPendingFrame : fenceValue_ + 1, std::move(res)});
 }

@@ -896,7 +896,10 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
             clearCounter.Dispatch(pc, {}, table, c, 8, 1, 1);
             UavBarrier(cmd);
         }
-        const float c[16] = {NextSeed(), studioFloor, (float)s, (float)job.minSamples,
+        const float seed = job.stableSampleSeeds && job.hasFrameSeed
+                               ? (float)((seedBase * 7919u + 0x10000u + s) & 0xFFFFFFu)
+                               : NextSeed();
+        const float c[16] = {seed, studioFloor, (float)s, (float)job.minSamples,
                              (float)width, (float)height, 0.0f, job.errorThreshold,
                              shutter, focus, lensRadius, icValid ? 1.0f : 0.0f,
                              (float)job.maxBounces, (float)prepassFine, tiled ? 1.0f : 0.0f,
@@ -1523,6 +1526,8 @@ void OfflineRenderer::Shutdown() {
     impl_.reset();
     progress_ = {};
 }
+
+WorldPass* OfflineRenderer::Worlds() { return impl_ ? &impl_->worldPass : nullptr; }
 
 void OfflineRenderer::Begin(ID3D12GraphicsCommandList* cmd, TransientDescriptors& transient,
                             const BuiltinTextures* builtin, RtScene& rt, const FrameView& view,

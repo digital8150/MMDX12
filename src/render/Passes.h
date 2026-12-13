@@ -714,6 +714,10 @@ public:
     void ReleaseTargets(Dx12Context& ctx) override;
     void Execute(PassContext& pc) override;
 
+    // A frame nothing is drawn for (FrameView::worldsOnly): steps the particle systems with that frame's inputs.
+    // `sceneConstants` is copied, so several such frames may share one command list.
+    void SimulateOnly(PassContext& pc, const void* sceneConstants, size_t bytes);
+
     // Offline GI renderer draws world surfaces and particles into edgeColorMsaa / edgeDepthMsaa
     // iterationViewProj: the offline iteration's lens / shutter camera (nullptr = the scene camera)
     void DrawOffline(PassContext& pc, const Texture& edgeColorMsaa, const Texture& edgeDepthMsaa,
@@ -724,6 +728,8 @@ public:
     void DrawParticlesPost(PassContext& pc);
 
 private:
+    void Simulate(PassContext& pc);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

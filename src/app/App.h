@@ -1134,6 +1134,10 @@ private:
     // Real-time renderers: the renderer settings for a video frame of `cfg` (fixed resolution, no vsync).
     RenderSettings VideoRealtimeSettings(const VideoRenderConfig& cfg) const;
     void RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd);
+    // Team segment: steps the world packs through the job's frames before this segment, a batch per app frame.
+    // True = `cmd` holds such a batch and the job's own frame waits.
+    bool WarmTeamWorlds(ID3D12GraphicsCommandList* cmd);
+    bool TeamSceneHasWorlds() const;
     VideoRenderConfig ActiveVideoConfig() const;  // settings_.video with the --offline-* overrides
     void UpdateOffline();       // per frame, before UI drawing: CLI triggers, cancel handling
     // Instead of renderer_.Render while screen_ == Offline: poses the next image's frame and
@@ -1566,6 +1570,8 @@ private:
         int frame = 0, frameCount = 1; // images done / total (still: 1)
         int frameOffset = 0;           // absolute job frame index of local frame 0 (0 for single-PC, start-preroll for team)
         int skipEncodeFrames = 0;      // leading preroll frames rendered and discarded before encoding
+        int worldWarmFrame = 0;        // team segment: the next earlier job frame the world packs are stepped with
+        bool worldWarming = false;     // this app frame recorded such frames instead of the job's own
         double jobStartSeconds = 0;    // song/timeline time of absolute job frame 0
         bool teamSegment = false;      // Team Render child segment job (no audio, intermediateMbps, writes resultFile)
         int teamBitrateMbps = 0;       // intermediate bitrate for teamSegment (>0 overrides video.bitrateMbps)

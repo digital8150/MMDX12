@@ -1443,7 +1443,7 @@ void App::RenderFrame() {
         else
             LOG_ERROR("capture: no scene image for %s", PathToUtf8(options_.capturePath).c_str());
     }
-    if (teamSceneSuspended_) {}   // nothing was recorded
+    if (teamSceneSuspended_ || offline_.worldWarming) {}   // no job frame was recorded
     else if (screen_ == Screen::Offline || (offline_.background && screen_ == Screen::Select)) AfterOfflineFrame();
     else if (screen_ == Screen::BenchRender) AfterRenderBenchFrame();
 
