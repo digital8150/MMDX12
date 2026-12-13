@@ -109,6 +109,10 @@ struct OfflineJobDesc {
     bool exportAlpha = false;
     OfflineDebug debugView = OfflineDebug::None;   // CLI --offline-debug
     uint32_t lightDebugOff = 0;                    // kLightOff* classes switched off (CLI --light-debug); 0 = all on
+    // Absolute-frame determinism (Team Render): when hasFrameSeed is true, per-frame RNG seeds derive from
+    // frameSeed instead of the process-local Begin() counter.
+    bool hasFrameSeed = false;
+    uint32_t frameSeed = 0;
 };
 
 struct OfflineProgress {

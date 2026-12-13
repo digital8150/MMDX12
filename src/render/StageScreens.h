@@ -49,7 +49,8 @@ public:
 
     // One frame, before the scene passes: reconciles the textures with `view.screens` (create / free / decode /
     // upload), renders the camera feeds through `renderFeed`, then binds every screen's texture to its materials.
-    void Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, const FrameView& view, const FeedRender& renderFeed);
+    void Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, const FrameView& view, const FeedRender& renderFeed,
+                uint64_t frameIndex = UINT64_MAX);
     // Scene end / shutdown: frees every texture and video decoder.
     void Clear(Dx12Context& ctx);
     // The model left the drawn set: drop its bind state so a recreated model rebinds cleanly.

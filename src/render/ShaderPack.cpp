@@ -6,8 +6,10 @@
 
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "core/ContentRoot.h"
 #include "core/NetUtil.h"
 #include "core/TextUtil.h"
+#include "core/FileAccessLog.h"
 #include "render/LookPreset.h"
 
 #include <algorithm>
@@ -269,6 +271,7 @@ bool LoadPackFolder(const fs::path& dir, PackSource source, ShaderPack& out) {
     out.dir = dir;
     out.source = source;
     {
+        FileAccessLog::Record(dir / Utf8ToPath(kManifestName));
         std::ifstream in(dir / Utf8ToPath(kManifestName), std::ios::binary);
         std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (!in && json.empty()) return false;
@@ -276,6 +279,7 @@ bool LoadPackFolder(const fs::path& dir, PackSource source, ShaderPack& out) {
         ParseShaderPackManifest(json, dir, out, error);
     }
     // online installs carry .mmdx_install.json
+    FileAccessLog::Record(dir / L".mmdx_install.json");
     std::ifstream ins(dir / L".mmdx_install.json", std::ios::binary);
     if (ins) {
         try {
@@ -298,6 +302,7 @@ bool LoadPackFolder(const fs::path& dir, PackSource source, ShaderPack& out) {
         }
     }
     // PACK_HAS_EDGE: the pack opts in to the pack variant of the edge pass (PackEdge in surface.hlsl)
+    FileAccessLog::Record(dir / L"surface.hlsl");
     std::ifstream surf(dir / L"surface.hlsl", std::ios::binary);
     if (surf) {
         std::string line;
@@ -1409,7 +1414,7 @@ bool ParseShaderPackManifest(const std::string& json, const std::filesystem::pat
 
 std::filesystem::path ShaderPackRegistry::BuiltInRoot() const { return ExecutableDir() / L"shaders" / L"packs"; }
 
-std::filesystem::path ShaderPackRegistry::UserRoot() const { return ExecutableDir() / L"shader_packs"; }
+std::filesystem::path ShaderPackRegistry::UserRoot() const { return ContentDir() / L"shader_packs"; }
 
 void ShaderPackRegistry::Scan() {
     const fs::path roots[2] = {BuiltInRoot(), UserRoot()};
@@ -1601,6 +1606,7 @@ bool ShaderPackRegistry::InstallFolder(const std::filesystem::path& src, const s
     // the manifest is validated before anything is copied
     ShaderPack parsed;
     {
+        FileAccessLog::Record(root / Utf8ToPath(kManifestName));
         std::ifstream in(root / Utf8ToPath(kManifestName), std::ios::binary);
         if (!in) {
             error = Tr("pack.json을 읽을 수 없습니다");
@@ -1762,6 +1768,7 @@ bool ShaderPackRegistry::CreateFromTemplate(const std::string& id, const std::st
     // rewrite id, name and authors in the copied pack.json (keep the rest)
     const fs::path manifest = dest / Utf8ToPath(kManifestName);
     {
+        FileAccessLog::Record(manifest);
         std::ifstream in(manifest, std::ios::binary);
         nlohmann::json j;
         try {

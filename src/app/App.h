@@ -3,6 +3,7 @@
 #include <functional>
 #include "anim/ModelInstance.h"
 #include "anim/Motion.h"
+#include "anim/PhysicsTrack.h"
 #include "app/Benchmark.h"
 #include "app/Lighting.h"
 #include "app/StageRuntime.h"
@@ -273,6 +274,14 @@ struct AppOptions {
     std::string componentId;   // --component <id>: optional component (Components.h) to act on
     bool componentDownload = false;  // --download-component: fetch --component now, then exit (headless E2E)
     int mcp = -1;                     // --mcp (1), --no-mcp (0), auto (-1)
+    std::filesystem::path teamSegment;      // --team-segment <segment.json>: Team Render worker child mode
+    std::filesystem::path teamExportJob;    // --team-export-job <dir>
+    bool teamRender = false;                // --team-render: start a Team Render of the scene (--character/--song
+                                            // --autoplay, or --project) with this PC's team, quit when it is done
+    std::string teamJoin;                   // --team-join <code>: join that team as a worker at startup (render nodes)
+    std::filesystem::path teamMerge;        // --team-merge <dir>
+    bool teamPhysicsSelftest = false;       // --team-physics-selftest: hidden physics record/replay verification
+    std::filesystem::path teamMergeSelftest; // --team-merge-selftest <json>: hidden merge verification
 };
 AppOptions ParseCommandLine(int argc, wchar_t** argv);  // unknown args are logged and ignored
 
@@ -306,6 +315,69 @@ public:
 
     // Window procedure trampoline (public so the static WndProc can call it).
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+    // --- Team Render coordinator / serialization helpers (TeamRender.cpp)
+    bool TeamBakeBegin(double startSeconds, int frameCount, int fps, int chunkFrames);
+    bool TeamBakeStep(double budgetSeconds);   // returns true when finished
+    float TeamBakeProgress() const;
+    void TeamBakeCancel();
+    const std::vector<PhysicsTrack>& TeamBakeChunks() const { return teamBake_.chunks; }
+    bool TeamDescribeScene(const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+                           nlohmann::json& scene, std::vector<std::filesystem::path>& extraFiles);
+    static nlohmann::json SerializeTeamVideoConfig(const VideoRenderConfig& cfg, uint32_t width, uint32_t height,
+                                                   int intermediateMbps);
+    static bool DeserializeTeamVideoConfig(const nlohmann::json& j, VideoRenderConfig& cfg, uint32_t& width,
+                                           uint32_t& height, int& intermediateMbps, std::string& error);
+    bool TeamNoticeAccepted() const;
+    void TeamAcceptNotice();
+    void TeamEnsureTeam();
+    bool TeamRotateCode();   // false: no team, or another team-admin call is still running
+    const TeamConfig& TeamSettings() const;
+    void TeamSetRenderHere(bool on);
+    void TeamStartRender(double startSeconds, double endSeconds);
+    void TeamStartRenderUnguarded(double startSeconds, double endSeconds);
+    void TeamCoordinatorSceneLoadedUnguarded(bool ok, const std::string& error);
+    void TeamCancelRender();
+    void TeamDismissRender();
+    const TeamRenderStatus& TeamRenderState() const;
+    void UpdateTeam();
+    void UpdateTeamUnguarded();
+    void TeamCoordinatorSceneLoaded(bool ok, const std::string& error);
+    void TeamCoordinatorStop();
+    bool TeamWorkerStart(const std::string& joinCode);   // false: a worker (or one still stopping) holds the slot
+    bool TeamWorkerServesOtherTeam(const std::string& hostTeam) const;
+    void TeamWorkerStop();
+    void TeamWorkerJoin();
+    const TeamWorkerStatus& TeamWorkerState() const;
+    // Team Render screens (UiTeam.cpp)
+    void OpenTeamDialog(double startSeconds, double endSeconds);
+    void DrawTeamDialogs();
+    void DrawTeamDialog();
+    void DrawTeamJoinDialog();
+    void DrawTeamJoinButton(ImVec2 pos);
+    void DrawTeamWorkerOverlay();   // the worker's render screen while it renders a segment (UiTeam.cpp)
+    // A Team Render child (this PC's segment, or the host's check render before the upload) renders on this GPU: the
+    // app neither updates nor draws its scene or screen, evicts its models' static GPU memory and slows its UI loop
+    // until the child ends (TeamCoordinator.cpp).
+    bool TeamChildRendering() const;
+    // Job path of a local file: the studio snapshot folder (TeamDescribeScene) is "scene/", the rest team::JobPathFor.
+    std::string TeamJobPath(const std::filesystem::path& path) const;
+    std::filesystem::path teamSnapshotDir_;   // this render's studio snapshot (temp folder), empty for a lobby scene
+    void TeamConfirmSend();          // the host accepted what this render sends (phase Confirming)
+    bool teamAutoConfirm_ = false;   // set around TeamStartRender by MCP team_render (its accept_notice covers it)
+    void TeamSuspendScene(bool suspend);
+    bool teamSceneSuspended_ = false;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> teamEvicted_;
+    int teamWorkerPreviewShown_ = -1;
+    uint32_t teamWorkerPreviewW_ = 0, teamWorkerPreviewH_ = 0;
+    std::filesystem::path teamWorkerPreviewDir_;
+    void OpenTeamJoinDialog();
+    const char* TeamJoinButtonLabel() const;
+    float TeamJoinButtonWidth() const;
+    bool teamDialogOpen_ = false;
+    bool teamJoinDialogOpen_ = false;
+    double teamRange_[2] = {0.0, 0.0};
+    char teamCodeBuf_[24] = {};
 
 private:
     enum class Screen { Scanning, Select, Loading, Play, BenchLobby, BenchRun, BenchResult, Offline, BenchRender, Studio, Shaders, Mme, Gallery };
@@ -970,6 +1042,9 @@ private:
     nlohmann::json McpFrameCheck(int frame, const CameraPose& pose);
     // AI lighting tools (AppMcpLight.cpp); true when it handled the tool.
     bool ExecuteMcpLight(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
+    // Team Render tools (AppMcpTeam.cpp); true when it handled the tool.
+    bool ExecuteMcpTeam(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
+    void McpTeamRestoreOptions();   // a team_render's overrides go back once it has ended
     // Perception tools (AppMcpPerception.cpp): contact sheet + singing analysis.
     bool ExecuteMcpPerception(const std::string& tool, const nlohmann::json& args, std::shared_ptr<McpPromise> promise);
     void AdvanceMcpContactSheet();  // one rendered frame of a running contact sheet (PumpMcp)
@@ -1489,6 +1564,11 @@ private:
         double imageStartWall = 0;     // timeSeconds_ when the current image began
         double startSeconds = 0;       // song time of image 0
         int frame = 0, frameCount = 1; // images done / total (still: 1)
+        int frameOffset = 0;           // absolute job frame index of local frame 0 (0 for single-PC, start-preroll for team)
+        int skipEncodeFrames = 0;      // leading preroll frames rendered and discarded before encoding
+        double jobStartSeconds = 0;    // song/timeline time of absolute job frame 0
+        bool teamSegment = false;      // Team Render child segment job (no audio, intermediateMbps, writes resultFile)
+        int teamBitrateMbps = 0;       // intermediate bitrate for teamSegment (>0 overrides video.bitrateMbps)
         int renderedFrame = 0;         // real-time renderers: the next image to render (readbacks/encoding lag behind)
         bool awaitingReadback = false; // real-time renderers: this image is recorded, its readback is pending
         int previewFrame = -1;         // last frame uploaded as the window preview (every 5th)
@@ -1741,6 +1821,7 @@ private:
     std::filesystem::path mcpOfflineOutput_;  // render_still / render_video output for the job about to start
     double mcpRange_[2] = {0.0, 0.0};          // render_video's parsed range for the job about to start
     bool mcpRangeSet_ = false;
+    std::unique_ptr<AppOptions> mcpTeamOptionsRestore_;  // the run's options before a team_render's overrides
     std::unique_ptr<AppOptions> mcpOptionsRestore_;  // the run's options before an MCP render's overrides
 
     struct PendingMcpWait {
@@ -1783,6 +1864,82 @@ private:
         nlohmann::json tiles = nlohmann::json::array();
     };
     std::optional<PendingMcpContactSheet> pendingMcpContactSheet_;
+
+    // --- Team Render state & segment child mode (TeamRender.cpp)
+    bool TeamSegmentInitEarly();
+    void TeamSegmentOnLibraryReady();
+    void TeamSegmentOnSceneLoaded(bool ok, const std::string& err);
+    void TeamSegmentApplyPhysics(int absFrame);
+    void TeamSegmentClearPhysics();
+    void TeamSegmentFinish(bool ok, int encodedFrames, const std::string& error);
+    // The coordinator's library kind overrides carried in the job's scene JSON (the worker's scan must classify alike).
+    LibraryOverrides TeamLibraryOverrides() const;
+    // The assets a lobby job's library ids resolve to (character models, the song's dance / camera / audio / stage
+    // motion / videos, the stage's files) as job paths, keeping only files in `shipped` (lower-case job paths): the
+    // coordinator's and a worker's must be equal, or the worker's scan classified its copy of the library differently
+    // (docs/dev/team-render.md "Render inputs"). `toJobPath` empty = not a job file.
+    nlohmann::json TeamResolvedLobbyAssets(const nlohmann::json& scene,
+                                           const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+                                           const std::set<std::string>& shipped) const;
+    // Segment child: the render-input checks at the end of a segment (missing / unexpected files, packs that failed
+    // only here, lobby asset resolution, runtime DLLs). Returns the first problem (empty = none); `missing` lists files.
+    std::string TeamSegmentCheckInputs(std::vector<std::string>& missing);
+    void TeamRunPhysicsSelftest();
+    int TeamRunMergeSelftest();
+    int TeamRunMergeCli();
+
+    struct TeamBakeState {
+        decltype(studio::StudioDoc::time) studioTime{};   // the editor's playhead, restored after the bake
+        bool active = false;
+        bool done = false;
+        bool studio = false;
+        double startSeconds = 0.0;
+        int frameCount = 0;
+        int fps = 60;
+        int chunkFrames = 600;
+        int nextFrame = 0;
+        float prevMmdFrame = -1.0f;
+        std::vector<PhysicsTrack> chunks;
+    } teamBake_;
+    uint64_t studioFileAccessMark_ = 0;
+    uint64_t teamFileAccessMark_ = 0;
+    bool teamLoadingScene_ = false;
+    bool teamRenderFromLobby_ = false;
+
+    struct TeamSegmentState {
+        bool active = false;
+        bool started = false;
+        bool finished = false;
+        std::filesystem::path segmentJsonPath;
+        std::filesystem::path manifestPath;
+        std::filesystem::path rootDir;
+        std::filesystem::path settingsFile;
+        std::filesystem::path outputPath;
+        std::filesystem::path resultFile;
+        std::filesystem::path resolvedProjectPath;
+        std::filesystem::path shaderDir;
+        int start = 0;
+        int end = 0;
+        int preroll = 0;
+        int renderStart = 0;
+        double jobStartSeconds = 0.0;
+        int fps = 60;
+        int jobFrameCount = 0;
+        std::string kind;   // "lobby" | "studio"
+        nlohmann::json sceneJson;
+        nlohmann::json manifestJson;      // the whole job manifest (render-input checks)
+        std::string resolvedMismatch;     // lobby: set when the library resolved other assets than the coordinator's
+        VideoRenderConfig videoConfig;
+        uint32_t videoWidth = 0;
+        uint32_t videoHeight = 0;
+        int intermediateMbps = 0;
+        std::vector<PhysicsTrack> physicsChunks;
+        std::vector<PhysicsWorld::BoneResult> emptyPhysics;
+        std::chrono::steady_clock::time_point renderClockStart{};
+        bool renderClockRunning = false;
+    } teamSeg_;
+
+    int teamExitCode_ = 0;
 };
 
 } // namespace mmdx

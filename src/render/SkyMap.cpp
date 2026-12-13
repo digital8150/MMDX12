@@ -3,6 +3,7 @@
 #include "asset/DdsLoader.h"
 #include "asset/ImageLoader.h"
 #include "core/TextUtil.h"
+#include "core/FileAccessLog.h"
 
 // Declarations only: STB_IMAGE_IMPLEMENTATION lives in asset/ImageLoader.cpp (one copy per process). stbi_loadf reads
 // a Radiance .hdr; every other 8-bit format goes through the project's own image loader.
@@ -38,6 +39,7 @@ DirectX::XMFLOAT3 DecodeTexel(const uint8_t* rgba, int encoding) {
 }
 
 bool ReadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out, std::string* error) {
+    FileAccessLog::Record(path);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
         if (error) *error = "cannot open the file";

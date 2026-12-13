@@ -158,4 +158,14 @@ std::vector<uint8_t> Base64Decode(std::string_view s) {
     return out;
 }
 
+std::filesystem::path RuntimeShaderDir() {
+    std::filesystem::path dir = ExecutableDir() / L"shaders";
+    std::error_code ec;
+    if (!std::filesystem::exists(dir / L"mmd.hlsl", ec)) {
+        const std::filesystem::path found = FindUpward(ExecutableDir(), L"shaders/mmd.hlsl");
+        if (!found.empty()) dir = found / L"shaders";
+    }
+    return dir;
+}
+
 } // namespace mmdx

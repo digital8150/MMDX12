@@ -149,7 +149,8 @@ bool App::HeadlessRun() const {
     // must not leave prompts behind for the next test.
     return options_.quitAfterFrames > 0 || !options_.uiScript.empty() || !options_.benchmarkCategory.empty() ||
            options_.offlineProbe || !options_.offlineStill.empty() || !options_.offlineVideo.empty() ||
-           !options_.startScreen.empty();
+           !options_.startScreen.empty() || !options_.teamSegment.empty() || options_.teamRender ||
+           !options_.teamExportJob.empty();
 }
 
 void App::InitUpdater() {

@@ -1,6 +1,7 @@
 // Studio screen: a keyframe editor for a multi-model scene (outliner, viewport, inspector, timeline).
 // Document model and undo live in src/studio; this file wires them to the App (loading, renderer, audio, input).
 #include "app/App.h"
+#include "core/FileAccessLog.h"
 #include "ui_probe/UiProbe.h"
 
 #include <algorithm>
@@ -81,6 +82,7 @@ void App::StartStudioLoad(const CharacterAsset* ch, const StageAsset* st, const 
     UnloadScene();
     screen_ = Screen::Loading;
     loadTarget_ = LoadTarget::Studio;
+    studioFileAccessMark_ = FileAccessLog::Mark();   // Team Render: the files this project opens from here on
     loadError_.clear();
     loadProgress_.fraction.store(0.0f, std::memory_order_relaxed);
     loadProgress_.SetStatus("");
@@ -393,6 +395,7 @@ void App::StudioEnter(std::unique_ptr<StudioDoc> doc) {
 }
 
 void App::LeaveStudio() {
+    if (teamBake_.active) TeamCancelRender();   // the bake reads studio_
     for (auto& job : studioJobs_)
         if (job->mcp) job->mcp->Reject("The studio was closed before the model finished loading");
     studioJobs_.clear();  // waits for running loads

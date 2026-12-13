@@ -104,4 +104,6 @@ inline constexpr const char* LockSimple = "\xee\x8c\x88";
 inline constexpr const char* LockSimpleOpen = "\xee\x8c\x8a";
 inline constexpr const char* Paperclip = "\xee\x8e\x9a";
 inline constexpr const char* PencilSimple = "\xee\x8e\xb4";
+inline constexpr const char* UsersThree = "\xee\x9a\x8e";
+inline constexpr const char* DesktopTower = "\xee\x95\xa2";
 } // namespace mmdx::icon

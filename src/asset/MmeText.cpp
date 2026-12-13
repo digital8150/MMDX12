@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "core/TextUtil.h"
+#include "core/FileAccessLog.h"
 
 namespace mmdx::mmetext {
 namespace {
@@ -59,6 +60,7 @@ std::vector<std::string> SplitLines(const std::string& s) {
 }
 
 bool ReadTextFile(const std::filesystem::path& p, std::string& out) {
+    FileAccessLog::Record(p);
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     std::ostringstream ss;

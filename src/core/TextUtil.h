@@ -30,6 +30,8 @@ std::filesystem::path ExecutableDir();
 // Starting at `start` and walking up through its parents (at most 6 levels), returns the
 // first directory D such that D / relative exists. Returns empty path if not found.
 std::filesystem::path FindUpward(const std::filesystem::path& start, const std::filesystem::path& relative);
+// The folder shaders are compiled from: <exe>/shaders, or the nearest shaders/ above the exe.
+std::filesystem::path RuntimeShaderDir();
 
 // Base64 encoding / decoding
 std::string Base64Encode(const void* data, size_t bytes);

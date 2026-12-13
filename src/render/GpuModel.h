@@ -379,6 +379,9 @@ public:
         uint64_t transmissiveSig = 0;
     };
     RtResources& Rt() { return rt_; }
+    // The static DEFAULT-heap resources (geometry, textures, PBR data, ray-tracing vertices and BLAS): what
+    // ID3D12Device::Evict can page out while the model is not drawn (App::TeamSuspendScene). Null entries skipped.
+    void CollectStaticResources(std::vector<ID3D12Resource*>& out) const;
 
 private:
     Dx12Context* ctx_ = nullptr;

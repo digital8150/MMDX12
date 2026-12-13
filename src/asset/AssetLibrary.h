@@ -123,6 +123,9 @@ inline constexpr uint32_t kLibraryScanResultVersion = 9;
 inline constexpr uint32_t kProbeCacheVersion = 4;
 
 bool SaveLibraryScanResult(const LibraryScanResult& result);
+// Off: scans write none of the app's caches (library_result.json, probes.json, fx_probes.json). A Team Render segment
+// child scans a job folder and must leave the user's library caches alone.
+void SetLibraryCachesWritable(bool writable);
 bool LoadLibraryScanResult(const std::filesystem::path& root, LibraryScanResult& out);
 bool LibraryScanResultsEqual(const LibraryScanResult& a, const LibraryScanResult& b);
 

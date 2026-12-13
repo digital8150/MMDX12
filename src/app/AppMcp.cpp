@@ -147,11 +147,13 @@ void App::PumpMcp(bool minimized) {
     auto requests = mcpServer_->PopRequests();
     for (auto& req : requests) {
         static const char* const kQueries[] = {"get_state",       "get_recent_logs", "list_library",   "get_render_settings",
-                                               "studio_get_state", "render_status",   "render_cancel", "quit_app"};
+                                               "studio_get_state", "render_status",   "render_cancel", "quit_app",
+                                               "team_status"};
         if (minimized && std::none_of(std::begin(kQueries), std::end(kQueries), [&](const char* q) { return req.tool == q; })) {
             ShowWindow(hwnd_, SW_RESTORE);  // loads, renders and edits need rendered frames
             minimized_ = false;
         }
+        McpTeamRestoreOptions();   // a finished team render's overrides must not reach this call
         try {
             ExecuteMcp(req.tool, req.args, req.promise);
         } catch (const std::exception& e) {  // a wrongly typed argument (nlohmann type_error) fails the call only
@@ -159,6 +161,7 @@ void App::PumpMcp(bool minimized) {
         }
     }
 
+    McpTeamRestoreOptions();
     // A render started by render_still / render_video has ended: its run overrides go back.
     if (mcpOptionsRestore_ && offline_.mode == OfflineMode::None) {
         const AppOptions& o = *mcpOptionsRestore_;
@@ -242,6 +245,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     if (ExecuteMcpAnalysis(tool, args, promise)) return;
     if (ExecuteMcpCamera(tool, args, promise)) return;
     if (ExecuteMcpLight(tool, args, promise)) return;
+    if (ExecuteMcpTeam(tool, args, promise)) return;
     if (ExecuteMcpPerception(tool, args, promise)) return;
 
     if (tool == "get_state") {

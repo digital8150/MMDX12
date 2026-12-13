@@ -1,6 +1,7 @@
 // See VideoReader.h. Media Foundation IMFSourceReader for the container formats it handles, a built-in RIFF AVI
 // reader for uncompressed rawvideo DIB AVIs (MMD's background-AVI format, which MF has no source for).
 #include "asset/VideoReader.h"
+#include "core/FileAccessLog.h"
 #include "core/Log.h"
 #include "core/TextUtil.h"
 
@@ -56,6 +57,7 @@ struct AviReader {
 
     bool Open(const std::filesystem::path& p, std::string* error) {
         path = p;
+        FileAccessLog::Record(p);
         file.open(p, std::ios::binary);
         if (!file) { if (error) *error = "cannot open AVI"; return false; }
 
@@ -426,6 +428,7 @@ bool VideoReader::IsVideoFile(const std::filesystem::path& path) { return IsVide
 bool VideoReader::Open(const std::filesystem::path& path, std::string* error) {
     Impl& impl = *impl_;
     Close();
+    FileAccessLog::Record(path);   // before the check: a video the job misses must show in the input check
     std::string localError;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {

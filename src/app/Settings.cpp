@@ -4,6 +4,7 @@
 
 #include "core/TextUtil.h"
 
+#include <windows.h>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -12,9 +13,51 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
+#include <atomic>
 #include <string>
 
 namespace mmdx {
+
+static std::filesystem::path gTeamJobRoot;
+static bool gTeamPathEscaped = false;
+
+void AppSettings::SetJobRoot(const std::filesystem::path& root) {
+    gTeamJobRoot = root.lexically_normal();
+    gTeamPathEscaped = false;
+}
+
+bool AppSettings::JobPathEscaped() {
+    return gTeamPathEscaped;
+}
+
+// In a segment child, a path setting that is absolute, or climbs with "..", must end up inside the job folder.
+static void CheckJobPath(const std::string& value) {
+    if (gTeamJobRoot.empty() || value.empty() || value == "-") return;
+    const std::filesystem::path p = Utf8ToPath(value);
+    bool climbs = false;
+    for (const auto& part : p) climbs = climbs || part == L"..";
+    if (!p.has_root_path() && !climbs) return;
+    const std::filesystem::path rel = p.lexically_normal().lexically_relative(gTeamJobRoot);
+    if (rel.empty() || *rel.begin() == L"..") gTeamPathEscaped = true;
+}
+
+static std::string ExpandTeamPath(const std::string& value) {
+    if (value.rfind("@job/", 0) != 0 && value.rfind("@job\\", 0) != 0) return value;
+    std::string rel = value.substr(5);
+    std::replace(rel.begin(), rel.end(), '/', '\\');
+    return PathToUtf8((gTeamJobRoot / Utf8ToPath(rel)).lexically_normal());
+}
+
+static bool RewriteSnapshotPath(std::string& value, const std::function<std::string(const std::filesystem::path&)>& mapper) {
+    if (value.empty() || value == "-") return true;
+    const std::filesystem::path path = Utf8ToPath(value);
+    if (!path.is_absolute()) return true;
+    const std::string jobPath = mapper(path);
+    if (jobPath.empty()) return false;
+    value = "@job/" + jobPath;
+    return true;
+}
 
 ShaderChoice AppSettings::CharacterShader(const std::string& id) const {
     auto it = characterShaders.find(id);
@@ -171,12 +214,58 @@ bool AppSettings::Load(const std::filesystem::path& file) {
         std::string key = Trim(line.substr(0, eq));
         std::string value = Trim(line.substr(eq + 1));
 
+        if (key == "libraryPath" || key == "characterShaderTextures" || key == "characterShaderMemo" ||
+            key == "packTextureFolder" || key == "effect" || key == "world" || key == "characterMme" ||
+            key == "stageMme" || key == "characterMaterial" || key == "mmeEffect") {
+            std::vector<std::string> parts;
+            size_t pos = 0;
+            while (pos <= value.size()) {
+                const size_t bar = value.find('|', pos);
+                const size_t end = bar == std::string::npos ? value.size() : bar;
+                parts.push_back(value.substr(pos, end - pos));
+                if (bar == std::string::npos) break;
+                pos = bar + 1;
+            }
+            size_t pathPart = std::string::npos;
+            if (key == "libraryPath") pathPart = 0;
+            else if (key == "characterShaderTextures") pathPart = 0;
+            else if (key == "characterShaderMemo" && parts.size() >= 4) pathPart = 2;
+            else if (key == "packTextureFolder" && parts.size() >= 2) pathPart = 1;
+            else if ((key == "effect" || key == "world") && parts.size() >= 4) pathPart = 3;
+            else if ((key == "characterMme" || key == "stageMme" || key == "characterMaterial") && parts.size() >= 3)
+                pathPart = 1;
+            else if (key == "mmeEffect" && parts.size() >= 2) pathPart = 1;
+            if (pathPart < parts.size()) {
+                parts[pathPart] = ExpandTeamPath(parts[pathPart]);
+                CheckJobPath(parts[pathPart]);
+            }
+            value.clear();
+            for (size_t part = 0; part < parts.size(); ++part) {
+                if (part) value += '|';
+                value += parts[part];
+            }
+        }
+
         bool b;
         int i;
         float f;
         // outside the chain below: it is at the compiler's nesting limit (C1061)
         if (key == "videoDlss") {
             if (ParseInt(value, i)) video.dlss = std::clamp(i, 0, 2);
+            continue;
+        }
+        // Team Render keys: their own chain (the main else-if chain is at MSVC's nesting limit)
+        if (key.rfind("team", 0) == 0) {
+            if (key == "teamServer") team.server = value;
+            else if (key == "teamNotice" && ParseInt(value, i)) team.noticeAccepted = i;
+            else if (key == "teamId") team.teamId = value;
+            else if (key == "teamOwnerToken") team.ownerToken = value;
+            else if (key == "teamJoinCode") team.joinCode = value;
+            else if (key == "teamWorkerTeam") team.workerTeamId = value;
+            else if (key == "teamWorkerId") team.workerId = value;
+            else if (key == "teamWorkerToken") team.workerToken = value;
+            else if (key == "teamWorkerCode") team.workerJoinCode = value;
+            else if (key == "teamRenderHere" && ParseBool(value, b)) team.renderHere = b;
             continue;
         }
         if (key == "libraryPath") libraryPath = value;
@@ -702,6 +791,12 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     if (_wfopen_s(&f, file.c_str(), L"w") != 0 || !f) return false;
 
     std::fprintf(f, "libraryPath=%s\n", libraryPath.c_str());
+    std::fprintf(f, "teamServer=%s\nteamNotice=%d\n", team.server.c_str(), team.noticeAccepted);
+    std::fprintf(f, "teamId=%s\nteamOwnerToken=%s\nteamJoinCode=%s\n", team.teamId.c_str(), team.ownerToken.c_str(),
+                 team.joinCode.c_str());
+    std::fprintf(f, "teamWorkerTeam=%s\nteamWorkerId=%s\nteamWorkerToken=%s\nteamWorkerCode=%s\n",
+                 team.workerTeamId.c_str(), team.workerId.c_str(), team.workerToken.c_str(), team.workerJoinCode.c_str());
+    std::fprintf(f, "teamRenderHere=%d\n", team.renderHere ? 1 : 0);
     std::fprintf(f, "nickname=%s\n", nickname.c_str());
     std::fprintf(f, "theme=%d\n", theme);
     std::fprintf(f, "vsync=%d\n", vsync ? 1 : 0);
@@ -861,6 +956,83 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "windowHeight=%d\n", windowHeight);
     std::fclose(f);
     return true;
+}
+
+std::string AppSettings::SnapshotForTeam(
+    const std::function<std::string(const std::filesystem::path&)>& toJobPath,
+    std::vector<std::filesystem::path>* referenced, std::string* error) const {
+    static std::atomic<uint64_t> serial{0};
+    const std::filesystem::path temp = std::filesystem::temp_directory_path() /
+        (L"mmdx12_team_settings_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(serial.fetch_add(1)) + L".ini");
+    AppSettings snapshotSettings = *this;
+    snapshotSettings.team = TeamConfig{};
+    snapshotSettings.readOnly = false;   // --classic protects the user's ini, not this throwaway copy
+    if (!snapshotSettings.Save(temp)) return {};
+
+    std::ifstream input(temp, std::ios::binary);
+    if (!input) return {};
+
+    std::ostringstream output;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = line.substr(0, eq);
+        std::string value = line.substr(eq + 1);
+
+        if (key.rfind("team", 0) == 0 || key == "nickname" || key == "mcp" || key == "libraryPath" ||
+            key == "leaderboardUrl" || key == "updateFeedUrl" || key == "nightlyNoticeShown" ||
+            key == "galleryIndex" || key == "lastCharacter" || key == "lastStage" || key == "lastSong" ||
+            key == "recentProject" || key == "recentAsset" || key == "windowWidth" || key == "windowHeight" ||
+            key == "videoProbe") {
+            continue;
+        }
+
+        std::vector<std::string> parts;
+        size_t pos = 0;
+        while (pos <= value.size()) {
+            const size_t bar = value.find('|', pos);
+            const size_t end = bar == std::string::npos ? value.size() : bar;
+            parts.push_back(value.substr(pos, end - pos));
+            if (bar == std::string::npos) break;
+            pos = bar + 1;
+        }
+        // Any absolute path, in any key (not a list of known keys: a new path setting is covered the day it lands).
+        bool mapped = true;
+        // a material name may look like a path: it is not one
+        if (key == "characterShaderMaterial") {
+            output << key << '=' << value << '\n';
+            continue;
+        }
+        for (std::string& part : parts) {
+            const std::filesystem::path path = Utf8ToPath(part);
+            if (part.empty() || part == "-" || !path.is_absolute()) continue;
+            if (!RewriteSnapshotPath(part, toJobPath)) {
+                if (error) *error = "settings " + key + ": " + PathToUtf8(path);
+                mapped = false;
+                break;
+            }
+            if (referenced) referenced->push_back(path);
+        }
+        if (!mapped) {
+            input.close();
+            std::error_code rec;
+            std::filesystem::remove(temp, rec);
+            return {};
+        }
+        value.clear();
+        for (size_t part = 0; part < parts.size(); ++part) {
+            if (part) value += '|';
+            value += parts[part];
+        }
+        output << key << '=' << value << '\n';
+    }
+    input.close();
+    std::error_code ec;
+    std::filesystem::remove(temp, ec);
+    return output.str();
 }
 
 } // namespace mmdx

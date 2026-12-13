@@ -316,7 +316,7 @@ void StageScreens::Clear(Dx12Context& ctx) {
 }
 
 void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, const FrameView& view,
-                          const FeedRender& renderFeed) {
+                          const FeedRender& renderFeed, uint64_t frameIndex) {
     Impl& impl = *impl_;
     if (!ctx.Device() || !cmd) return;
 
@@ -482,7 +482,8 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
             it = impl.programs.emplace(s.pack, std::move(pipe)).first;
         }
         if (it->second.failed) continue;   // the screen keeps its previous content (black before the first frame)
-        DrawProgramScreen(ctx, cmd, it->second, *pack, s.tex, view.sceneTime, ctx.FrameNumber(), view.screens[i].params,
+        const uint64_t programFrame = frameIndex != UINT64_MAX ? frameIndex : ctx.FrameNumber();
+        DrawProgramScreen(ctx, cmd, it->second, *pack, s.tex, view.sceneTime, programFrame, view.screens[i].params,
                           view.packInputs);
     }
 

@@ -1,6 +1,7 @@
 // MmeAssign.cpp: which effect files a model / accessory asks for (see MmeAssign.h). It reads MME's .emd sidecar and
 // the same-name / name[effect.fx] conventions; it changes no state and never throws.
 #include "asset/MmeAssign.h"
+#include "core/FileAccessLog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -294,7 +295,11 @@ std::filesystem::path FindMmeControllerFile(const std::filesystem::path& modelPa
         {
             std::lock_guard<std::mutex> lock(gControllerFileCacheMutex);
             const auto it = gControllerFileCache.find(key);
-            if (it != gControllerFileCache.end()) return it->second.file;
+            if (it != gControllerFileCache.end()) {
+                // A hit reads nothing: record the file again so Team Render still sees it as a scene input.
+                if (!it->second.file.empty()) FileAccessLog::Record(it->second.file);
+                return it->second.file;
+            }
         }
         std::filesystem::path found;
         auto accept = [&](const std::filesystem::path& candidate) -> bool {

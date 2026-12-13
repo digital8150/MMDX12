@@ -1,6 +1,10 @@
 #include <Windows.h>
 #include <shellapi.h>
 #include <cstdio>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
+#include <string>
 
 #include <dbghelp.h>
 
@@ -11,16 +15,39 @@
 
 namespace {
 
+void LogStack(CONTEXT ctx);
+
 // Symbolized crash report, written through the app logger (mmdx12.log is flushed by every line).
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
-    HANDLE proc = GetCurrentProcess();
-    SymInitialize(proc, nullptr, TRUE);
-
     const DWORD64 addr = (DWORD64)ep->ExceptionRecord->ExceptionAddress;
     LOG_ERROR("CRASH 0x%08lX at 0x%llX", (unsigned long)ep->ExceptionRecord->ExceptionCode,
               (unsigned long long)addr);
+    LogStack(*ep->ContextRecord);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 
-    CONTEXT ctx = *ep->ContextRecord;
+// abort() / std::terminate / CRT invalid parameter end in a fail-fast that skips the filter above: log the stack of
+// the thread that aborts first (an exception escaping a worker thread or a parallel algorithm lands here).
+void LogStackHere(const char* why) {
+    LOG_ERROR("CRASH %s", why);
+    CONTEXT ctx{};
+    RtlCaptureContext(&ctx);
+    LogStack(ctx);
+}
+
+void OnAbortSignal(int) { LogStackHere("abort"); }
+[[noreturn]] void OnTerminate() {
+    LogStackHere("std::terminate");
+    std::_Exit(3);
+}
+void OnInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+    LogStackHere("CRT invalid parameter");
+    std::_Exit(3);
+}
+
+void LogStack(CONTEXT ctx) {
+    HANDLE proc = GetCurrentProcess();
+    SymInitialize(proc, nullptr, TRUE);
     STACKFRAME64 sf{};
     sf.AddrPC.Offset = ctx.Rip;
     sf.AddrPC.Mode = AddrModeFlat;
@@ -54,7 +81,6 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
     }
 
     mmdx::LogCloseFile();
-    return EXCEPTION_EXECUTE_HANDLER;
 }
 
 } // namespace
@@ -66,8 +92,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         freopen_s(&f, "CONOUT$", "w", stderr);
     }
     SetUnhandledExceptionFilter(CrashFilter);
+    std::signal(SIGABRT, OnAbortSignal);
+    std::set_terminate(OnTerminate);
+    _set_invalid_parameter_handler(OnInvalidParameter);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i < argc; ++i)
+        if (std::wstring(argv[i]) == L"--team-segment") mmdx::LogSetFileName(L"mmdx12.segment.log");
     mmdx::AppOptions opt = mmdx::ParseCommandLine(argc, argv);
     LocalFree(argv);
     mmdx::App app;

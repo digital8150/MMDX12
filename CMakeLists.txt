@@ -94,7 +94,7 @@ if(NOT ANIM_SRC)
   set(ANIM_SRC ${CMAKE_SOURCE_DIR}/cmake/empty.cpp)
 endif()
 add_library(mmdx_anim STATIC ${ANIM_SRC})
-target_link_libraries(mmdx_anim PUBLIC mmdx_core PRIVATE bullet)
+target_link_libraries(mmdx_anim PUBLIC mmdx_core PRIVATE bullet Cabinet)
 
 # render: D3D12 device, GPU resources, render passes
 file(GLOB RENDER_SRC CONFIGURE_DEPENDS src/render/*.cpp)
@@ -113,7 +113,7 @@ target_link_libraries(mmdx_render PUBLIC
 target_link_options(mmdx_render INTERFACE /DELAYLOAD:libxess.dll)
 
 # app: window, screens, audio, benchmark, leaderboard
-file(GLOB APP_SRC CONFIGURE_DEPENDS src/app/*.cpp src/audio/*.cpp src/studio/*.cpp)
+file(GLOB APP_SRC CONFIGURE_DEPENDS src/app/*.cpp src/audio/*.cpp src/studio/*.cpp src/team/*.cpp)
 # studio/SceneLight.* is pure data + math and lives in mmdx_core (the asset layer's StageManifest uses it): never
 # compile it twice.
 list(REMOVE_ITEM APP_SRC ${CMAKE_SOURCE_DIR}/src/studio/SceneLight.cpp)
@@ -122,15 +122,41 @@ if(NOT APP_SRC)
 endif()
 add_library(mmdx_app STATIC ${APP_SRC})
 target_include_directories(mmdx_app PUBLIC ${EXT}/miniaudio)
+# Team Render build identity (team/TeamBuildId.cpp): a hash of the sources that decide a frame, the same on every PC
+# that builds the same tree (tools/source_id.py). Regenerated on every build; the header only changes with the id.
+find_package(Python3 COMPONENTS Interpreter)
+set(MMDX_GEN_DIR ${CMAKE_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${MMDX_GEN_DIR})
+if(Python3_Interpreter_FOUND)
+  add_custom_target(source_id ALL
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/source_id.py --root ${CMAKE_SOURCE_DIR}
+            --out ${MMDX_GEN_DIR}/MmdxSourceId.h
+    BYPRODUCTS ${MMDX_GEN_DIR}/MmdxSourceId.h
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    VERBATIM)
+  add_dependencies(mmdx_app source_id)
+else()
+  message(STATUS "Python 3 not found: Team Render build id falls back to the version alone")
+  file(WRITE ${MMDX_GEN_DIR}/MmdxSourceId.h "#pragma once\n#define MMDX12_SOURCE_ID \"unknown\"\n")
+endif()
+target_include_directories(mmdx_app PRIVATE ${MMDX_GEN_DIR})
 target_link_libraries(mmdx_app PUBLIC mmdx_core mmdx_anim mmdx_render imgui winhttp mfplat mfreadwrite mfuuid)
 
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/main.cpp)
   add_executable(MMDX12 WIN32 src/main.cpp)
   # dbghelp: the crash handler in main.cpp (SymInitialize / StackWalk64 / SymFromAddr).
   target_link_libraries(MMDX12 PRIVATE mmdx_app dbghelp)
-  # Shaders are compiled at runtime; keep the copy next to the exe in sync on every build.
-  add_custom_target(copy_shaders ALL
-    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/shaders ${CMAKE_BINARY_DIR}/bin/shaders)
+  # Shaders are compiled at runtime; keep the copy next to the exe in sync on every build. A mirror, not a copy: a file
+  # left over from an older commit would change the Team Render build id (team/TeamBuildId.cpp hashes this folder).
+  if(Python3_Interpreter_FOUND)
+    add_custom_target(copy_shaders ALL
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/mirror_dir.py ${CMAKE_SOURCE_DIR}/shaders
+              ${CMAKE_BINARY_DIR}/bin/shaders
+      VERBATIM)
+  else()
+    add_custom_target(copy_shaders ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/shaders ${CMAKE_BINARY_DIR}/bin/shaders)
+  endif()
   add_custom_target(copy_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets ${CMAKE_BINARY_DIR}/bin/assets)
   add_dependencies(MMDX12 copy_shaders copy_assets)
@@ -348,6 +374,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tools/bake_test.cpp)
   target_include_directories(bake_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
   target_link_libraries(bake_test PRIVATE mmdx_core mmdx_anim)
 endif()
+add_executable(team_test tools/team_test.cpp)
+target_include_directories(team_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${EXT}/json)
+target_link_libraries(team_test PRIVATE mmdx_app)
 if(EXISTS ${CMAKE_SOURCE_DIR}/tools/mmdx12_mcp.cpp)
   add_executable(mmdx12_mcp tools/mmdx12_mcp.cpp)
   target_include_directories(mmdx12_mcp PRIVATE ${CMAKE_SOURCE_DIR}/src)

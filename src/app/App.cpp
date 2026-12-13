@@ -1,5 +1,6 @@
 #include <future>
 #include <chrono>
+#include "core/ContentRoot.h"
 #include "core/I18n.h"
 #include "app/App.h"
 #include "asset/ImageLoader.h"
@@ -556,6 +557,20 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.mcp = 1;
         } else if (arg == L"--no-mcp") {
             opt.mcp = 0;
+        } else if (arg == L"--team-segment") {
+            opt.teamSegment = next();
+        } else if (arg == L"--team-export-job") {
+            opt.teamExportJob = next();
+        } else if (arg == L"--team-render") {
+            opt.teamRender = true;
+        } else if (arg == L"--team-join") {
+            opt.teamJoin = WideToUtf8(next());
+        } else if (arg == L"--team-merge") {
+            opt.teamMerge = next();
+        } else if (arg == L"--team-physics-selftest") {
+            opt.teamPhysicsSelftest = true;
+        } else if (arg == L"--team-merge-selftest") {
+            opt.teamMergeSelftest = next();
         } else {
             LOG_WARN("unknown command line argument: %s", WideToUtf8(arg).c_str());
         }
@@ -586,15 +601,22 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.applyUpdate) return updater::ApplyPendingUpdateAndRelaunch(options_.applyWaitPid, true);
     // --download-component: headless optional-component fetch (tools/components_e2e.py); no window.
     if (options_.componentDownload) return CliComponentE2e();
-    if (updater::HasPendingUpdate()) {
+    // --team-merge-selftest: headless segment merge verification; no window.
+    if (!options_.teamMergeSelftest.empty()) return TeamRunMergeSelftest();
+    if (!options_.teamMerge.empty()) return TeamRunMergeCli();
+    if (options_.teamSegment.empty() && updater::HasPendingUpdate()) {
         LOG_INFO("update: applying a staged update left by the previous run");
         return updater::ApplyPendingUpdateAndRelaunch(0, false);
     }
-    updater::CleanupUpdateLeftovers();
+    if (options_.teamSegment.empty()) updater::CleanupUpdateLeftovers();
 
     LOG_INFO("MMDX12 %s", MMDX12_VERSION);
-    settingsPath_ = ExecutableDir() / L"mmdx12.ini";
-    settings_.Load(settingsPath_);
+    if (!options_.teamSegment.empty()) {
+        if (!TeamSegmentInitEarly()) return 1;
+    } else {
+        settingsPath_ = ExecutableDir() / L"mmdx12.ini";
+        settings_.Load(settingsPath_);
+    }
     // M5-U: crash guard suspects from the previous run. A marker left by a crashed run names the non-built-in packs
     // that were compiling / drawn; quarantine them and report once.
     for (const std::string& suspect : packGuard_.TakeSuspects()) {
@@ -695,16 +717,14 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     GetClientRect(hwnd_, &rc);
     if (!ctx_.Initialize(hwnd_, (uint32_t)(rc.right - rc.left), (uint32_t)(rc.bottom - rc.top),
                          options_.debugLayer)) {
-        MessageBoxW(hwnd_, Utf8ToWide(Tr("Direct3D 12 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
+        LOG_ERROR("startup failed (graphics initialization)");
+        if (!HeadlessRun()) MessageBoxW(hwnd_, Utf8ToWide(Tr("Direct3D 12 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
         return 1;
     }
     startupPhase("device");
 
-    std::filesystem::path shaderDir = ExecutableDir() / L"shaders";
-    if (!std::filesystem::exists(shaderDir / L"mmd.hlsl")) {
-        std::filesystem::path found = FindUpward(ExecutableDir(), L"shaders/mmd.hlsl");
-        if (!found.empty()) shaderDir = found / L"shaders";
-    }
+    const std::filesystem::path shaderDir = RuntimeShaderDir();
+    if (teamSeg_.active) teamSeg_.shaderDir = shaderDir;
     // The renderer init (shader compile, upscaler SDKs) takes seconds: run it on a worker thread and keep pumping
     // window messages here, so the window paints the splash instead of going white / "not responding".
     loading_ = true;
@@ -738,7 +758,8 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     loading_ = false;
     if (!hwnd_) return 0;  // closed while loading
     if (!rendererOk) {
-        MessageBoxW(hwnd_, Utf8ToWide(Tr("렌더러 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
+        LOG_ERROR("startup failed (graphics initialization)");
+        if (!HeadlessRun()) MessageBoxW(hwnd_, Utf8ToWide(Tr("렌더러 초기화에 실패했습니다.")).c_str(), L"MMDX12", MB_ICONERROR);
         return 1;
     }
     {  // a resize during loading was deferred
@@ -768,6 +789,11 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     nicknameEdit_[sizeof(nicknameEdit_) - 1] = '\0';
     std::filesystem::path libPath = ResolveLibraryPath();
     RefreshColorLuts();
+    if (!options_.teamJoin.empty() && options_.teamSegment.empty() && rendererOk) {
+        // Passing the code on the command line is the same consent as pressing 참여 after the data notice.
+        TeamAcceptNotice();
+        TeamWorkerStart(options_.teamJoin);
+    }
     std::string libUtf8 = PathToUtf8(libPath);
     std::strncpy(libraryPathEdit_, libUtf8.c_str(), sizeof(libraryPathEdit_) - 1);
     libraryPathEdit_[sizeof(libraryPathEdit_) - 1] = '\0';
@@ -777,27 +803,42 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     QueryPerformanceCounter(&start);
     timeSeconds_ = (double)start.QuadPart / (double)freq.QuadPart;
 
-    InitUpdater();
+    if (!teamSeg_.active) InitUpdater();
     startupPhase("updater");
     InitMcp();
     startupPhase("mcp");
-    LibraryScanResult cachedResult;
-    if (LoadLibraryScanResult(libPath, cachedResult)) {
-        LOG_INFO("library: loaded cached library scan result (%d characters, %d stages, %d songs)",
-                 static_cast<int>(cachedResult.characters.size()),
-                 static_cast<int>(cachedResult.stages.size()),
-                 static_cast<int>(cachedResult.songs.size()));
-        library_ = std::move(cachedResult);
-        RestoreSelectionsFromSettings();
-        ApplyCommandLinePreselection();
-        ApplyStartScreen();
-        StartRevalidation();
+    if (teamSeg_.active) {
+        if (teamSeg_.kind == "studio") {
+            ApplyStartScreen();
+        } else {
+            StartScan();
+        }
         startupPhase("scan start");
     } else {
-        StartScan();
-        startupPhase("scan start");
+        LibraryScanResult cachedResult;
+        if (LoadLibraryScanResult(libPath, cachedResult)) {
+            LOG_INFO("library: loaded cached library scan result (%d characters, %d stages, %d songs)",
+                     static_cast<int>(cachedResult.characters.size()),
+                     static_cast<int>(cachedResult.stages.size()),
+                     static_cast<int>(cachedResult.songs.size()));
+            library_ = std::move(cachedResult);
+            RestoreSelectionsFromSettings();
+            ApplyCommandLinePreselection();
+            ApplyStartScreen();
+            StartRevalidation();
+            startupPhase("scan start");
+        } else {
+            StartScan();
+            startupPhase("scan start");
+        }
     }
     MainLoop();
+    TeamCoordinatorStop();
+    TeamWorkerStop();
+    TeamWorkerJoin();
+    if (teamSeg_.active && !teamSeg_.finished) {
+        TeamSegmentFinish(false, 0, Tr("구간 렌더가 완료되지 않고 종료되었습니다"));
+    }
     scanProgress_.cancel = true;   // a library scan still running (quit while scanning) stops instead of finishing
     revalidateProgress_.cancel = true;
     if (revalidateFuture_.valid()) revalidateFuture_.wait();
@@ -873,7 +914,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
 
     ctx_.Shutdown();
     if (hwnd_) DestroyWindow(hwnd_);
-    return 0;
+    return (teamSeg_.active || options_.teamPhysicsSelftest || !options_.teamExportJob.empty() || options_.teamRender) ? teamExitCode_ : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,7 +1112,9 @@ bool App::InitWindow(HINSTANCE instance, int width, int height) {
                             CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, instance, this);
     if (!hwnd_) return false;
     DragAcceptFiles(hwnd_, TRUE);   // shader pack zips (WM_DROPFILES)
-    ShowWindow(hwnd_, SW_SHOW);
+    // A Team Render segment child renders unseen: the app that started it (a worker, or the host rendering its own
+    // share) shows its progress and preview, so a PC never has two MMDX12 windows.
+    if (options_.teamSegment.empty()) ShowWindow(hwnd_, SW_SHOW);
     return true;
 }
 
@@ -1149,12 +1192,18 @@ void App::MainLoop() {
         }
         if (!running_) break;
         // An offline render (video/still) keeps going while minimized.
-        if (minimized_ && offline_.mode == OfflineMode::None && !shutdownPending_) {
+        const TeamRenderPhase teamPhase = TeamRenderState().phase;
+        const bool teamBusy = options_.teamRender || !options_.teamExportJob.empty() ||
+                              (teamPhase != TeamRenderPhase::Idle && teamPhase != TeamRenderPhase::Done &&
+                               teamPhase != TeamRenderPhase::Failed && teamPhase != TeamRenderPhase::Cancelled);
+        if (minimized_ && offline_.mode == OfflineMode::None && !teamBusy && !shutdownPending_) {
             PumpMcp(true);
             Sleep(16);
             continue;
         }
         RenderFrame();
+        // A Team Render child renders on this GPU: this window only shows its progress, a few frames a second.
+        if (teamSceneSuspended_) Sleep(60);
     }
 }
 
@@ -1219,9 +1268,14 @@ void App::RenderFrame() {
     PollStageStore();
     PollProbeScene();
     UpdateUpdate();
+    UpdateTeam();
     UpdateComponentUi();
 
-    switch (screen_) {
+    // A Team Render child renders on this GPU: only the render screen and the team dialogs are drawn.
+    // A local offline render records the scene every frame: its resources stay resident until it ends.
+    const bool suspendScene = TeamChildRendering() && offline_.mode == OfflineMode::None;
+    if (suspendScene != teamSceneSuspended_) TeamSuspendScene(suspendScene);
+    if (!teamSceneSuspended_) switch (screen_) {
     case Screen::Scanning: DrawScanning(); break;
     case Screen::Select:
         UpdateVideoProbe();
@@ -1261,6 +1315,8 @@ void App::RenderFrame() {
         DrawRayMmeConfirm();
         break;
     }
+    DrawTeamWorkerOverlay();   // this PC renders a segment of another PC's team render
+    DrawTeamDialogs();   // Team Render dialogs over any screen (a render keeps running behind them)
     DrawShutdownCountdown();
 
     ImGui::Render();
@@ -1271,13 +1327,20 @@ void App::RenderFrame() {
     ID3D12GraphicsCommandList* cmd = ctx_.BeginFrame();
     FrameView view;
     const bool inScene = scene_ && (screen_ == Screen::Play || screen_ == Screen::BenchRun);
-    if (screen_ == Screen::Offline && (scene_ || (offline_.studio && studio_))) {
+    if (teamSceneSuspended_) {
+        renderer_.ClearBackBuffer(cmd);   // evicted scene resources: nothing may record them
+    } else if (screen_ == Screen::Offline && (scene_ || (offline_.studio && studio_))) {
         RecordOfflineFrame(cmd);
     } else if (screen_ == Screen::BenchRender && scene_) {
         RecordRenderBenchFrame(cmd);
     } else if (offline_.background && scene_ && screen_ == Screen::Select) {
         RecordOfflineFrame(cmd);          // the sample render behind the dialog: nothing is presented
         renderer_.ClearBackBuffer(cmd);   // the UI draws on a clean surface as usual
+    } else if (teamBake_.active) {
+        // Team Render physics bake: the bake owns the models' poses and physics (TeamBakeStep). Updating the scene
+        // here would step their physics between bake frames (the recording would depend on frame timing), and
+        // drawing it only takes time from the bake. The team dialog shows the progress.
+        renderer_.ClearBackBuffer(cmd);
     } else {
         bool studioGi = false;
         if (screen_ == Screen::Studio && studio_) {
@@ -1380,7 +1443,8 @@ void App::RenderFrame() {
         else
             LOG_ERROR("capture: no scene image for %s", PathToUtf8(options_.capturePath).c_str());
     }
-    if (screen_ == Screen::Offline || (offline_.background && screen_ == Screen::Select)) AfterOfflineFrame();
+    if (teamSceneSuspended_) {}   // nothing was recorded
+    else if (screen_ == Screen::Offline || (offline_.background && screen_ == Screen::Select)) AfterOfflineFrame();
     else if (screen_ == Screen::BenchRender) AfterRenderBenchFrame();
 
     if (quit) {
@@ -1484,9 +1548,10 @@ void App::StartScan() {
     scanProgress_.cancel.store(false, std::memory_order_relaxed);
     const std::filesystem::path path = ResolveLibraryPath();
     const std::filesystem::path templateDir = ExecutableDir() / L"assets" / L"library_template";
-    const LibraryOverrides overrides = LoadLibraryOverrides();
-    scanFuture_ = std::async(std::launch::async, [this, path, templateDir, overrides] {
-        CreateLibrarySkeleton(path, templateDir);  // first run: suggest characters/ stages/ songs/
+    const LibraryOverrides overrides = teamSeg_.active ? TeamLibraryOverrides() : LoadLibraryOverrides();
+    const bool skipSkeleton = teamSeg_.active;
+    scanFuture_ = std::async(std::launch::async, [this, path, templateDir, overrides, skipSkeleton] {
+        if (!skipSkeleton) CreateLibrarySkeleton(path, templateDir);  // first run: suggest characters/ stages/ songs/
         return ScanLibrary(path, &scanProgress_, &overrides);
     });
 }
@@ -1527,6 +1592,10 @@ void App::RestoreSelectionsFromSettings() {
 }
 
 void App::ApplyStartScreen() {
+    if (teamSeg_.active) {
+        TeamSegmentOnLibraryReady();
+        return;
+    }
     screen_ = Screen::Select;
     if (options_.startScreen == "bench" || options_.startScreen == "bench-gi") {
         screen_ = Screen::BenchLobby;
@@ -1581,7 +1650,11 @@ void App::ApplyStartScreen() {
 
     // One-shot command line auto-actions.
     if (options_.autoplay && selCharacter_ >= 0 && selSong_ >= 0) {
-        StartLobbyLoad(LoadTarget::Play, false);
+        if (!options_.teamExportJob.empty() || options_.teamRender) {
+            TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
+        } else {
+            StartLobbyLoad(LoadTarget::Play, false);
+        }
         options_.autoplay = false;
     } else if (!options_.benchmarkCategory.empty()) {
         int cat = 0;
@@ -1867,7 +1940,7 @@ void App::ApplyRenderSettings() {
 }
 
 void App::RefreshColorLuts() {
-    luts_ = ListColorLuts({ExecutableDir() / L"luts", ResolveLibraryPath() / L"luts"});
+    luts_ = ListColorLuts({ContentDir() / L"luts", ResolveLibraryPath() / L"luts"});   // user content: a team job brings its own
     if (!options_.lut.empty()) {
         if (ToLowerAscii(options_.lut) == "none") {
             settings_.colorLut.clear();
@@ -1983,7 +2056,16 @@ void App::PollLoad() {
             loadError_ = Tr("GPU 리소스 생성 실패");
         }
         studioPackage_.reset();
+        if (ok && (!options_.teamExportJob.empty() || options_.teamRender)) {
+            TeamStartRender(options_.offlineRange[0], options_.offlineRange[1]);
+            return;
+        }
         if (!ok) LOG_ERROR("%s", loadError_.c_str());
+        if (teamSeg_.active) TeamSegmentOnSceneLoaded(ok, loadError_);
+        if (!ok && (options_.teamRender || !options_.teamExportJob.empty())) {
+            teamExitCode_ = 1;
+            running_ = false;
+        }
         return;
     }
     if (ok) {
@@ -1994,6 +2076,12 @@ void App::PollLoad() {
 
     if (!ok) {
         LOG_ERROR("%s", loadError_.c_str());
+        if (teamSeg_.active) TeamSegmentOnSceneLoaded(false, loadError_);
+        if (teamLoadingScene_) TeamCoordinatorSceneLoaded(false, loadError_);
+        if (options_.teamRender || !options_.teamExportJob.empty()) {
+            teamExitCode_ = 1;
+            running_ = false;
+        }
         return; // stay on Loading; DrawLoading shows the error + "돌아가기"
     }
 
@@ -2041,10 +2129,21 @@ void App::PollLoad() {
             options_.paused = false;
             SetPlaying(false);
         }
+        if (options_.teamPhysicsSelftest) {
+            TeamRunPhysicsSelftest();
+        }
         return;
     }
 
     if (loadTarget_ == LoadTarget::OfflineVideo) {
+        if (teamSeg_.active) {
+            TeamSegmentOnSceneLoaded(true, "");
+            return;
+        }
+        if (teamLoadingScene_) {
+            TeamCoordinatorSceneLoaded(true, "");
+            return;
+        }
         // Rendered straight away from the select screen: paused scene, no audio playback (the encoder
         // decodes the song itself)
         playTime_ = 0;
@@ -2359,6 +2458,7 @@ bool App::BuildSceneRuntime(ScenePackage& pkg) {
 
 void App::UnloadScene() {
     if (!scene_) return;
+    if (teamBake_.active) TeamCancelRender();   // the bake reads the scene
     if (offline_.background) CancelBackgroundProbe();
     bgProbe_.sceneKey = 0;
     if (offline_.mode != OfflineMode::None) {

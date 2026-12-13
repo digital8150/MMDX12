@@ -8,6 +8,8 @@
 #include "asset/VmdMotion.h"
 #include "core/AudioProbe.h"
 #include "core/Log.h"
+#include "core/ContentRoot.h"
+#include "core/FileAccessLog.h"
 #include "core/StorageInfo.h"
 #include "core/TextUtil.h"
 
@@ -15,6 +17,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -439,7 +442,16 @@ nlohmann::json ReadJsonFile(const std::filesystem::path& file) {
 
 } // namespace
 
+namespace {
+std::atomic<bool> gLibraryCachesWritable{true};
+}
+
+void SetLibraryCachesWritable(bool writable) {
+    gLibraryCachesWritable = writable;
+}
+
 bool SaveLibraryScanResult(const LibraryScanResult& result) {
+    if (!gLibraryCachesWritable) return false;
     const std::filesystem::path cacheDir = ExecutableDir() / L"cache";
     const std::filesystem::path resultFile = cacheDir / L"library_result.json";
     nlohmann::json j;
@@ -708,6 +720,7 @@ bool LibraryScanResultsEqual(const LibraryScanResult& a, const LibraryScanResult
 }
 
 LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress* progress, const LibraryOverrides* overrides) {
+    const FileAccessLog::Quiet quiet;
     const std::filesystem::path root = rootIn.lexically_normal();
     LibraryScanResult result;
     result.root = root;
@@ -1252,7 +1265,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
         nlohmann::json rootJ;
         rootJ["version"] = kProbeCacheVersion;
         rootJ["files"] = std::move(newFiles);
-        WriteJsonAtomically(probeCacheFile, rootJ);
+        if (gLibraryCachesWritable) WriteJsonAtomically(probeCacheFile, rootJ);
     }
 
     {
@@ -2272,7 +2285,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
             nlohmann::json fxRoot;
             fxRoot["version"] = kFxCacheVersion;
             fxRoot["files"] = std::move(fxFilesJson);
-            WriteJsonAtomically(fxCacheFile, fxRoot);
+            if (gLibraryCachesWritable) WriteJsonAtomically(fxCacheFile, fxRoot);
         }
     }
 
@@ -2283,7 +2296,7 @@ LibraryScanResult ScanLibrary(const std::filesystem::path& rootIn, ScanProgress*
     std::sort(result.characters.begin(), result.characters.end(), byLowerName);
     // Installed MMDX stages (`<exe>/stages`, prefix "stages:") join the stage list: their ids never collide.
     {
-        const std::vector<StageAsset> installed = ScanInstalledStages(ExecutableDir() / L"stages");
+        const std::vector<StageAsset> installed = ScanInstalledStages(ContentDir() / L"stages");
         result.stages.insert(result.stages.end(), installed.begin(), installed.end());
     }
     std::sort(result.stages.begin(), result.stages.end(), byLowerName);

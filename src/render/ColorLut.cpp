@@ -1,6 +1,7 @@
 // Colour LUTs (see ColorLut.h): six procedural built-in looks and an Adobe/Resolve
 // .cube loader resampled into a (N*N) x N RGBA8 strip.
 #include "render/ColorLut.h"
+#include "core/FileAccessLog.h"
 #include "core/Log.h"
 #include "core/TextUtil.h"
 #include <algorithm>
@@ -180,6 +181,7 @@ bool BuildColorLut(const ColorLutEntry& entry, ImageRGBA8& strip) {
     const std::string pathUtf8 = PathToUtf8(entry.file);
     const char* path = pathUtf8.c_str();
 
+    FileAccessLog::Record(entry.file);
     std::ifstream in(entry.file, std::ios::binary);
     if (!in) {
         LOG_WARN("color LUT: cannot open %s", path);

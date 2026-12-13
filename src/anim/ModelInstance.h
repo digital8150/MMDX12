@@ -60,6 +60,11 @@ public:
         physicsResetPending_ = true;
         physicsResetClock_ = windClock;
     }
+    // The rigid-body results applied by the last UpdatePose (empty when no physics ran).
+    const std::vector<PhysicsWorld::BoneResult>& LastPhysicsResults() const { return physicsOut_; }
+    // While non-null, UpdatePose never steps or resets Bullet and applies *frame through the exact
+    // same write-back as RunPhysics. Null restores normal simulation. An empty frame applies nothing.
+    void SetPhysicsPlayback(const std::vector<PhysicsWorld::BoneResult>* frame) { physicsPlayback_ = frame; }
 
     // Evaluates morphs -> bones (hierarchy, append, IK) -> physics advanced by physicsDt seconds
     // (if enabled) -> after-physics bones -> skinning matrices.
@@ -102,6 +107,7 @@ private:
     void SolveIk(int ikBone);
     void EvaluateAppendAndIk(int bone);
     void RunPhysics(float dt);
+    void ApplyPhysicsResults(const std::vector<PhysicsWorld::BoneResult>& results);
     XMFLOAT4 AnimRotation(int bone) const;     // morphR * animR (before append/IK)
     XMFLOAT3 AnimTranslation(int bone) const;
 
@@ -133,6 +139,7 @@ private:
     std::vector<XMFLOAT4X4> physicsPose_;   // scratch: animated bone worlds handed to physics
     std::vector<PhysicsWorld::BoneResult> physicsOut_;  // scratch: simulated bone worlds
     std::vector<int> physicsResult_;        // scratch: per bone, index into physicsOut_ or -1
+    const std::vector<PhysicsWorld::BoneResult>* physicsPlayback_ = nullptr;
 };
 
 } // namespace mmdx

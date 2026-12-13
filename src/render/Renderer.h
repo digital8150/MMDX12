@@ -69,6 +69,10 @@ public:
     }
 
     void SetSettings(const RenderSettings& s) { settings_ = s; }
+    // Sets the temporal index used for TAA/upscaler jitter, SceneConstants::frameIndex and time-based noise.
+    // Video renders key it to the absolute job frame index so segments match a single-PC render.
+    void SetTemporalIndex(uint32_t index) { temporalIndex_ = index; }
+    uint32_t TemporalIndex() const { return temporalIndex_; }
     // Colour LUT for PostPass (strip layout in render/ColorLut.h); null or empty clears it.
     // Uploads and waits for the GPU: call outside of frame recording.
     void SetColorLut(const ImageRGBA8* strip);
