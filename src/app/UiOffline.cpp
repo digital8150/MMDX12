@@ -665,15 +665,7 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         const uint32_t stride = (cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2)
                                     ? std::max(1u, kVideoRealtimeQualities[q].ptSteadyPasses)
                                     : 1u;
-        // A warm-up frame takes more passes than the stride: its indices end where its own steady slot ends, so no
-        // two frames share one (frame 0 starts at 0, steady frames follow it).
-        int warmPasses = (int)stride;
-        if (cfg.Renderer() == VideoRenderer::PathTraced)
-            warmPasses = (int)(EffectiveVideoDlss(cfg) == 2
-                                   ? std::min(kVideoRrWarmupPasses, kVideoRealtimeQualities[q].ptPasses)
-                                   : kVideoRealtimeQualities[q].ptPasses);
-        const int lead = std::max(0, warmPasses - std::max(1, offline_.iterCount));
-        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)(lead + offline_.iter));
+        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)offline_.iter);
     }
     renderer_.Render(cmd, view);
     // The last pass of this video frame is recorded: queue its copy into the readback ring inside this command
