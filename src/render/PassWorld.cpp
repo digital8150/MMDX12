@@ -316,6 +316,7 @@ struct WorldPass::Impl {
     bool offlineVpSet = false;        // the depth map's SRV (t19 space0)
     Texture groundFallback;                                // 1x1 R32_FLOAT, bound without a map
     uint32_t groundFallbackSrv = DescriptorHeap::kInvalid;
+    uint32_t groundDraws = 0;   // ground-map draws recorded so far
     uint64_t groundVersion = ~0ull;                       // the models / pose the map was rendered from
     bool groundValid = false;
     XMFLOAT4 groundMapParams{0, 0, 0, 0};                 // x: the map size (texels), y: 1/size, z,w: the origin
@@ -768,6 +769,7 @@ void WorldPass::Impl::RenderGroundMap(PassContext& pc) {
     }
 
     if (groundValid && version == groundVersion) return;   // nothing moved
+    ++groundDraws;
 
     const float cx = (bmin.x + bmax.x) * 0.5f;
     const float cz = (bmin.z + bmax.z) * 0.5f;
@@ -1517,6 +1519,19 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
         state.colliderVersion = curColliderVer;
         state.initialized = true;
 
+        // A late team-render segment or a long seek replays minutes of steps: submit every kStepsPerSubmit of them
+        // (every step below binds its own root signature and arguments, only the heap has to be set again).
+        constexpr uint32_t kStepsPerSubmit = 240;
+        uint32_t recorded = 0;
+        const auto splitSubmit = [&]() {
+            // only when the frame's list holds nothing but the simulation: later passes keep no state across a split
+            if (!pc.view.worldsOnly || ++recorded < kStepsPerSubmit) return;
+            recorded = 0;
+            if (!ctx.SubmitAndContinue(cmd)) return;
+            ID3D12DescriptorHeap* heaps[] = {ctx.SrvHeap().Heap()};
+            cmd->SetDescriptorHeaps(1, heaps);
+        };
+
         // 1. Persistent fields: re-simulate from 0 on their own grid (step k at time k / rate), the same grid live
         // playback follows below, so a seek and continuous playback reach the same field at the same time
         for (size_t fi = 0; fi < state.fields.size(); ++fi) {
@@ -1525,7 +1540,10 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
             const double pDt = 1.0 / fTex.rate;
             const uint64_t pSteps = (uint64_t)std::floor(inst.time / pDt + 1e-6);
             if (pSteps == 0) stepPersistent(fi, 0, true);   // no step yet: still start from a zero field
-            for (uint64_t k = 1; k <= pSteps; ++k) stepPersistent(fi, k, k == 1);
+            for (uint64_t k = 1; k <= pSteps; ++k) {
+                splitSubmit();
+                stepPersistent(fi, k, k == 1);
+            }
             fTex.persistentSimTime = (double)pSteps * pDt;
         }
 
@@ -1584,6 +1602,7 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
 
         uint64_t kCur = kStart;
         for (uint32_t s = 0; s < steps; ++s) {
+            splitSubmit();
             const double tCur = (double)kCur * stepD;
             const double tNext = (double)(kCur + 1) * stepD;
             ++kCur;
@@ -2168,6 +2187,30 @@ void WorldPass::ReleaseTargets(Dx12Context& ctx) {
     impl_->instances.clear();
 }
 
+uint32_t WorldPass::GroundDraws() const { return impl_->groundDraws; }
+
+void WorldPass::SimulateOnly(PassContext& pc, const void* sceneConstants, size_t bytes) {
+    pc.sceneConstants = impl_->Upload(sceneConstants, bytes, 256);
+    if (pc.view.worlds.empty() || !pc.sceneConstants) return;
+    Simulate(pc);
+}
+
+void WorldPass::Simulate(PassContext& pc) {
+    // 0. The ground map (world.ground): the stage's real surfaces, before the simulation.
+    impl_->EnsureGround(pc);
+
+    for (const WorldInstance& inst : pc.view.worlds) {
+        const ShaderPack* pack = ShaderPacks().Find(inst.pack);
+        if (!pack || pack->type != PackType::World || !pack->world) continue;
+
+        auto* pipes = impl_->GetOrCompilePipelines(pc.ctx, *pack);
+        if (!pipes) continue;
+
+        auto& state = impl_->GetOrCreateInstanceState(pc.ctx, inst, *pack);
+        impl_->SimulateInstance(pc, inst, *pack, *pipes, state);
+    }
+}
+
 void WorldPass::Execute(PassContext& pc) {
     // Zero-cost rule: when no world instances exist, return immediately with zero GPU work
     if (pc.view.worlds.empty()) return;
@@ -2182,20 +2225,8 @@ void WorldPass::Execute(PassContext& pc) {
     Dx12Context& ctx = pc.ctx;
     RenderTargets& t = pc.targets;
 
-    // 0. The ground map (world.ground): the stage's real surfaces, before the simulation.
-    impl_->EnsureGround(pc);
-
     // 1. Simulation Phase (Compute)
-    for (const WorldInstance& inst : pc.view.worlds) {
-        const ShaderPack* pack = ShaderPacks().Find(inst.pack);
-        if (!pack || pack->type != PackType::World || !pack->world) continue;
-
-        auto* pipes = impl_->GetOrCompilePipelines(ctx, *pack);
-        if (!pipes) continue;
-
-        auto& state = impl_->GetOrCreateInstanceState(ctx, inst, *pack);
-        impl_->SimulateInstance(pc, inst, *pack, *pipes, state);
-    }
+    Simulate(pc);
 
     // 2. Render Phase (Graphics)
     // Setup Render Targets

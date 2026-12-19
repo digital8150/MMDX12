@@ -71,7 +71,8 @@ public:
     void SetSettings(const RenderSettings& s) { settings_ = s; }
     // Sets the temporal index used for TAA/upscaler jitter, SceneConstants::frameIndex and time-based noise.
     // Video renders key it to the absolute job frame index so segments match a single-PC render.
-    void SetTemporalIndex(uint32_t index) { temporalIndex_ = index; }
+    // `phaseShift` moves only the jitter and noise phases of this pass (the scene time stays that of `index`)
+    void SetTemporalIndex(uint32_t index, uint32_t phaseShift = 0) { temporalIndex_ = index; phaseShift_ = phaseShift; }
     uint32_t TemporalIndex() const { return temporalIndex_; }
     // Colour LUT for PostPass (strip layout in render/ColorLut.h); null or empty clears it.
     // Uploads and waits for the GPU: call outside of frame recording.
@@ -85,6 +86,13 @@ public:
     // viewport/scissor cover the whole back buffer and ctx.SrvHeap() is the bound heap,
     // so the caller can draw UI (ImGui) directly afterwards.
     void Render(ID3D12GraphicsCommandList* cmd, const FrameView& view);
+    // Offline GI's counterpart of a FrameView::worldsOnly frame: steps the particle state its images draw.
+    // True when the last worlds-only frame recorded a ground-map draw: it reads the models' current pose buffers,
+    // so they must not be written again before the command list is submitted.
+    bool WorldsFrameDrewGround() const { return worldsDrewGround_; }
+    // False when the last worlds-only request returned before simulating (no render targets).
+    bool WorldsFrameSimulated() const { return worldsSimulated_; }
+    void SimulateOfflineWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t width, uint32_t height);
     // The menu surface Render() leaves without models: the back buffer cleared and bound for the UI. Used
     // after background work (a headless sample render) in the same frame; keeps temporal history.
     void ClearBackBuffer(ID3D12GraphicsCommandList* cmd);
@@ -220,6 +228,8 @@ private:
     void RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t w, uint32_t h,
                      uint32_t cbSlot, uint64_t frame, bool offscreen);
     // Fills jitterPx_ (render pixels, FSR convention) for this frame and the constants.
+    void SimulateWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t w, uint32_t h,
+                        class WorldPass* world, bool offscreen);
     void FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h, bool offscreen, SceneConstants& sc);
     RenderPath EffectivePath() const;          // settings_.renderPath, or Raster without DXR support
     IUpscaler* EffectiveUpscaler() const;      // null for None or an unavailable upscaler
@@ -320,6 +330,7 @@ private:
     int64_t lastFrameQpc_ = 0;
     float frameTimeMs_ = 16.7f;
     std::vector<std::unique_ptr<IRenderPass>> passes_;
+    class WorldPass* worldPass_ = nullptr;   // owned by passes_
     uint32_t pipelineMsaa_ = 0;
     // per-frame scene constants + punctual lights (UPLOAD heap, persistently mapped):
     // kCbSlots slots (on-screen frames + RenderToImage), the extra views of a quad view, then the S5 camera feeds
@@ -457,6 +468,9 @@ private:
     DirectX::XMFLOAT3 prevEye_{};
     bool havePrev_ = false, prevTaa_ = false;
     uint32_t temporalIndex_ = 0;
+    uint32_t phaseShift_ = 0;
+    bool worldsDrewGround_ = false;
+    bool worldsSimulated_ = false;
     // UI backdrop SRV (persistent, for ImGui)
     uint32_t backdropSrv_ = DescriptorHeap::kInvalid;
     ID3D12Resource* backdropSrvRes_ = nullptr;

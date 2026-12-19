@@ -113,6 +113,9 @@ struct OfflineJobDesc {
     // frameSeed instead of the process-local Begin() counter.
     bool hasFrameSeed = false;
     uint32_t frameSeed = 0;
+    // Team Render: each sample's seed comes from its sample number, not from the running dispatch counter, which
+    // depends on how many samples this GPU takes per batch (two workers would draw different noise).
+    bool stableSampleSeeds = false;
 };
 
 struct OfflineProgress {
@@ -169,6 +172,9 @@ public:
                const EmissiveTable& emissive = {}, MmeRuntime* mme = nullptr, MmeSkin* mmeSkin = nullptr,
                const GpuGobo* gobos = nullptr);
     // Records this frame's share of work (no-op when Idle or Done).
+    // The world-pack simulation of the offline images (its own instance, apart from the real-time passes).
+    class WorldPass* Worlds();
+
     void Render(ID3D12GraphicsCommandList* cmd, TransientDescriptors& transient, const BuiltinTextures* builtin,
                 RtScene& rt);
     // Draws the current image (preview or final) fitted into `area` (x, y, w, h in back-buffer pixels), cleared to

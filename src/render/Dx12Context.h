@@ -92,6 +92,11 @@ public:
     void EndFrameFrameGen(bool vsync, int generatedCount, ID3D12Resource* const* generated,
                           ID3D12Resource* real, float frameTimeMs);
     void WaitForGpu();
+    // Inside a recorded frame: submits what `cmd` holds so far, waits for the GPU and reopens the list, so a long
+    // run of dispatches (world-pack re-simulation) never sits in one submission long enough to trip the driver's
+    // timeout. Only the frame's own list is split (false otherwise); the caller rebinds its descriptor heaps and
+    // pipeline state.
+    bool SubmitAndContinue(ID3D12GraphicsCommandList* cmd);
 
     // True once the device is lost (Present / ResizeBuffers returned DEVICE_REMOVED / DEVICE_RESET, or
     // GetDeviceRemovedReason is a failure). The first detection logs the reason + DRED data; while it is set,

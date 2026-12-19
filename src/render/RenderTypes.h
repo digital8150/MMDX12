@@ -466,6 +466,9 @@ struct ScreenView {
 };
 
 struct FrameView {
+    // Draw nothing: only step the world-pack particles with this frame's camera, lights and world entries. A team
+    // segment runs the frames before its own this way, so its particles have the history of a whole-job render.
+    bool worldsOnly = false;
     CameraParams camera;
     // Where `camera` is drawn (fractions of the render target). With extraViews it is one quadrant of the target.
     float mainRect[4] = {0, 0, 1, 1};

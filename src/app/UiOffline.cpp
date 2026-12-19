@@ -665,7 +665,10 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         const uint32_t stride = (cfg.Renderer() == VideoRenderer::PathTraced && EffectiveVideoDlss(cfg) != 2)
                                     ? std::max(1u, kVideoRealtimeQualities[q].ptSteadyPasses)
                                     : 1u;
-        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + (uint32_t)offline_.iter);
+        // A warm-up frame takes more passes than the stride, so its extra passes would repeat the next frames' jitter
+        // and noise phases: they are shifted to another part of both cycles. Steady passes are unchanged.
+        const uint32_t pass = (uint32_t)offline_.iter;
+        renderer_.SetTemporalIndex((uint32_t)absFrame * stride + pass, pass >= stride ? 36u : 0u);
     }
     renderer_.Render(cmd, view);
     // The last pass of this video frame is recorded: queue its copy into the readback ring inside this command
@@ -679,7 +682,78 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         ++offline_.renderedFrame;    }
 }
 
+bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
+    offline_.worldWarming = false;
+    const int firstFrame = offline_.realtime ? offline_.renderedFrame : offline_.frame;
+    if (!offline_.teamSegment || !offline_.beginPending || firstFrame != 0 || !TeamSceneHasWorlds()) return false;
+    if (!offline_.realtime && renderer_.OfflineSupported() && !renderer_.OfflineReady()) return false;
+    // The collider track is built in the background. Particles stepped before it arrives would be recomputed from the
+    // job start with the arrival frame's inputs, so nothing is simulated (or drawn) until it is there.
+    bool pending = false;
+    if (offline_.studio) {
+        StudioPumpColliders();
+        pending = studio_ && !studio_->worlds.empty() &&
+                  (studioColliderFuture_.valid() || studioColliderVersion_ != studioColliderPendingVersion_);
+    } else {
+        PumpColliderTrack();
+        pending = scene_ && scene_->colliderFuture.valid();
+    }
+    if (pending) {
+        if (timeSeconds_ - offline_.startWall > 120.0)
+            TeamSegmentFinish(false, 0, Tr("월드 팩 렌더를 준비할 수 없습니다"));
+        offline_.worldWarming = true;
+        renderer_.ClearBackBuffer(cmd);
+        return true;
+    }
+    if (offline_.worldWarmFrame >= offline_.frameOffset) return false;
+    // particles are the only state carried from frame to frame: everything else a frame shows comes from its time
+    constexpr int kFramesPerBatch = 32;
+    const int end = std::min(offline_.frameOffset, offline_.worldWarmFrame + kFramesPerBatch);
+    for (; offline_.worldWarmFrame < end; ++offline_.worldWarmFrame) {
+        playTime_ = offline_.jobStartSeconds + (double)offline_.worldWarmFrame / offline_.video.fps;
+        const float frame = (float)(playTime_ * (offline_.studio ? kMmdFps : scene_->motionFps));
+        TeamSegmentApplyPhysics(offline_.worldWarmFrame);
+        OfflinePose(frame);
+        FrameView view;
+        OfflineView(frame, view);
+        view.worldsOnly = true;
+        view.effectDt = 1.0f / (float)offline_.video.fps;
+        if (offline_.realtime) renderer_.Render(cmd, view);
+        else renderer_.SimulateOfflineWorlds(cmd, view, teamSeg_.videoWidth & ~1u, teamSeg_.videoHeight & ~1u);
+        if (!renderer_.WorldsFrameSimulated()) {   // no render targets: the frame cannot be counted
+            TeamSegmentFinish(false, 0, Tr("월드 팩 렌더를 준비할 수 없습니다"));
+            break;
+        }
+        if (renderer_.WorldsFrameDrewGround()) {   // a moving stage: this pose stays until the batch is submitted
+            ++offline_.worldWarmFrame;
+            break;
+        }
+    }
+    if (offline_.worldWarmFrame >= offline_.frameOffset) {
+        LOG_INFO("team segment: world packs stepped through %d earlier frames", offline_.frameOffset);
+        lastRenderedTime_ = -1.0;   // the first drawn frame has no temporal history, as before
+        if (offline_.studio) studio_->physicsFrame = -1.0f;
+        else scene_->physicsFrame = -1.0f;
+    }
+    offline_.worldWarming = true;
+    renderer_.ClearBackBuffer(cmd);
+    return true;
+}
+
+bool App::TeamSceneHasWorlds() const {
+    if (offline_.studio) {
+        if (!studio_) return false;
+        if (!studio_->worlds.empty()) return true;
+        for (const auto& stage : studio_->stages)
+            if (stage.manifest && !stage.manifest->packs.empty()) return true;
+        return false;
+    }
+    if (!settings_.worldStack.empty()) return true;
+    return scene_ && scene_->stage && scene_->stage->Valid() && !scene_->stage->Manifest()->packs.empty();
+}
+
 void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
+    if (WarmTeamWorlds(cmd)) return;
     if (offline_.realtime) {
         // every frame was recorded; the readback ring / encoder is draining (AfterOfflineFrame finishes the job).
         // Keep the current back buffer (UI only) until it does.
@@ -766,6 +840,7 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
         renderer_.SetTemporalIndex((uint32_t)absFrame);
         jd.hasFrameSeed = true;
         jd.frameSeed = (uint32_t)absFrame;
+        jd.stableSampleSeeds = offline_.teamSegment;
     }
     jd.sceneTime = view.sceneTime;   // effect time = the rendered frame's timeline seconds
     // the irradiance cache prepass is the render's GI: every image, video frames included

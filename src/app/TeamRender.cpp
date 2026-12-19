@@ -784,13 +784,13 @@ bool App::TeamSegmentInitEarly() {
         return earlyFail(Tr("팀 렌더에서는 투명 배경(알파) 출력을 지원하지 않습니다"));
     }
 
-    // Load physics chunks covering [renderStart, end).
+    // Load physics chunks covering [0, end): the frames before renderStart are posed too (world-pack warm-up).
     if (man.contains("physics") && man["physics"].is_array()) {
         for (const auto& entry : man["physics"]) {
             const int cStart = entry.value("start", 0);
             const int cEnd = entry.value("end", 0);
             const std::string sha = entry.value("sha", "");
-            if (cEnd <= teamSeg_.renderStart || cStart >= teamSeg_.end) continue;
+            if (cStart >= teamSeg_.end) continue;
             if (sha.empty()) return earlyFail(Tr("물리 트랙 정보가 올바르지 않습니다"));
             const std::filesystem::path physPath = teamSeg_.rootDir / L"physics" / Utf8ToPath(sha + ".bin");
             std::string pBytes;
@@ -810,7 +810,7 @@ bool App::TeamSegmentInitEarly() {
             std::vector<std::pair<int, int>> ranges;
             for (const PhysicsTrack& tr : teamSeg_.physicsChunks) ranges.push_back({tr.start, tr.end});
             std::sort(ranges.begin(), ranges.end());
-            int covered = teamSeg_.renderStart;
+            int covered = 0;
             for (const auto& [first, last] : ranges)
                 if (first <= covered) covered = std::max(covered, last);
             if (covered < teamSeg_.end) return earlyFail(Tr("물리 트랙 정보가 올바르지 않습니다"));

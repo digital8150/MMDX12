@@ -195,6 +195,7 @@ bool Renderer::Initialize(Dx12Context& ctx, const std::filesystem::path& shaderD
     passes_.push_back(std::unique_ptr<ScenePass>(scenePass));
     auto* worldPass = new WorldPass();   // also owned by passes_; WorldParticlesPass holds a non-owning pointer
     passes_.push_back(std::unique_ptr<WorldPass>(worldPass));
+    worldPass_ = worldPass;
     passes_.push_back(std::make_unique<ResolvePass>());
     passes_.push_back(std::make_unique<PathTracePass>());
     passes_.push_back(std::make_unique<SsaoPass>());
@@ -1208,7 +1209,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     float jxPx = 0, jyPx = 0;
     if (jitter) {
         const uint32_t phases = upscaler ? IUpscaler::JitterPhaseCount(w, targets_.outWidth) : 8u;
-        const uint32_t idx = temporalIndex_ % phases + 1;
+        const uint32_t idx = (temporalIndex_ + phaseShift_) % phases + 1;
         jxPx = Halton(idx, 2) - 0.5f;
         jyPx = Halton(idx, 3) - 0.5f;
     }
@@ -1372,7 +1373,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.invViewportSize = {1.0f / w, 1.0f / h};
     sc.nearZ = cam.nearZ;
     sc.farZ = cam.farZ;
-    sc.frameIndex = (float)(temporalIndex_ % 64);
+    sc.frameIndex = (float)((temporalIndex_ + phaseShift_) % 64);
     // AutoLuminous (そぼろ): the global glow switch (settings_.autoLuminous) reaches every path through SceneConstants.
     // y = RT glass reflections traced in the scene PS (reflections on, RayTraced path)
     sc.autoLumParams = {settings_.autoLuminous ? 1.0f : 0.0f,
@@ -2148,9 +2149,35 @@ void Renderer::ClearBackBuffer(ID3D12GraphicsCommandList* cmd) {
     cmd->RSSetScissorRects(1, &fullScissor);
 }
 
+void Renderer::SimulateOfflineWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t width,
+                                     uint32_t height) {
+    worldsSimulated_ = worldsDrewGround_ = false;
+    if (!cmd || !ctx_ || !width || !height) return;
+    EnsureOffline();
+    if (!offline_) return;
+    ID3D12DescriptorHeap* heaps[] = {ctx_->SrvHeap().Heap()};
+    cmd->SetDescriptorHeaps(1, heaps);
+    transient_.Begin(ctx_->FrameSlot());
+    SimulateWorlds(cmd, view, width, height, offline_->Worlds(), true);
+}
+
+void Renderer::SimulateWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t w, uint32_t h,
+                              WorldPass* world, bool offscreen) {
+    SceneConstants sc{};
+    FillSceneConstants(view, w, h, offscreen, sc);
+    PassContext pc{*ctx_, cmd, view, settings_, targets_, stats_, transient_, 0, 0, ctx_->FrameNumber(), false,
+                   offscreen, &builtin_, RenderPath::Raster, nullptr, nullptr, 0.0f, 0.0f, frameTimeMs_};
+    const uint32_t drawsBefore = world ? world->GroundDraws() : 0;
+    if (world) world->SimulateOnly(pc, &sc, sizeof(sc));
+    worldsDrewGround_ = world && world->GroundDraws() != drawsBefore;
+    worldsSimulated_ = world != nullptr;
+    havePrev_ = false;   // nothing was drawn: the next drawn frame has no temporal history
+}
+
 void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     if (!cmd || !ctx_) return;
     stats_.frameGenMultiplier = 0;
+    worldsSimulated_ = worldsDrewGround_ = false;
     ID3D12DescriptorHeap* heaps[] = {ctx_->SrvHeap().Heap()};
     cmd->SetDescriptorHeaps(1, heaps);
     transient_.Begin(ctx_->FrameSlot());
@@ -2160,6 +2187,7 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     D3D12_RECT fullScissor{0, 0, (LONG)bw, (LONG)bh};
 
     if (view.models.empty() && !view.studioFloor) {
+        worldsSimulated_ = true;   // a whole-job frame without models simulates nothing either
         // Menus: nothing to render, just a clean surface for the UI.
         sceneVisible_ = false;
         havePrev_ = false;
@@ -2226,6 +2254,12 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     EnsureTargets(w, h, outW, outH, msaa);
     EnsureShadowMap(settings_.shadowMapSize);
     if (!targets_.colorMsaa) return;
+
+    if (view.worldsOnly) {
+        SimulateWorlds(cmd, view, w, h, worldPass_, false);
+        ClearBackBuffer(cmd);   // the ground map left its own target and viewport bound
+        return;
+    }
 
     // 3. GPU timer for the previous frame of this slot, then the begin timestamp.
     ReadGpuTimer();

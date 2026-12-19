@@ -1674,6 +1674,7 @@ const Entry kEnglish[] = {
     {"물리 트랙 정보가 올바르지 않습니다", "Invalid physics track info"},
     {"물리 트랙 파일을 읽을 수 없습니다", "Could not read physics track file"},
     {"물리 트랙 파일이 손상되었습니다", "Physics track file is corrupted"},
+    {"월드 팩 렌더를 준비할 수 없습니다", "Could not prepare the world pack render"},
     {"설정 스냅샷 파일을 읽을 수 없습니다", "Could not read settings snapshot file"},
     {"스튜디오 프로젝트 경로가 비어 있습니다", "Studio project path is empty"},
     {"스튜디오 프로젝트 파일을 읽을 수 없습니다", "Could not read studio project file"},
