@@ -316,6 +316,7 @@ struct WorldPass::Impl {
     bool offlineVpSet = false;        // the depth map's SRV (t19 space0)
     Texture groundFallback;                                // 1x1 R32_FLOAT, bound without a map
     uint32_t groundFallbackSrv = DescriptorHeap::kInvalid;
+    uint32_t groundDraws = 0;   // ground-map draws recorded so far
     uint64_t groundVersion = ~0ull;                       // the models / pose the map was rendered from
     bool groundValid = false;
     XMFLOAT4 groundMapParams{0, 0, 0, 0};                 // x: the map size (texels), y: 1/size, z,w: the origin
@@ -768,6 +769,7 @@ void WorldPass::Impl::RenderGroundMap(PassContext& pc) {
     }
 
     if (groundValid && version == groundVersion) return;   // nothing moved
+    ++groundDraws;
 
     const float cx = (bmin.x + bmax.x) * 0.5f;
     const float cz = (bmin.z + bmax.z) * 0.5f;
@@ -2184,6 +2186,8 @@ void WorldPass::ReleaseTargets(Dx12Context& ctx) {
     }
     impl_->instances.clear();
 }
+
+uint32_t WorldPass::GroundDraws() const { return impl_->groundDraws; }
 
 void WorldPass::SimulateOnly(PassContext& pc, const void* sceneConstants, size_t bytes) {
     pc.sceneConstants = impl_->Upload(sceneConstants, bytes, 256);

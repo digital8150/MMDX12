@@ -686,6 +686,7 @@ bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
     offline_.worldWarming = false;
     const int firstFrame = offline_.realtime ? offline_.renderedFrame : offline_.frame;
     if (!offline_.teamSegment || !offline_.beginPending || firstFrame != 0 || !TeamSceneHasWorlds()) return false;
+    if (!offline_.realtime && renderer_.OfflineSupported() && !renderer_.OfflineReady()) return false;
     // The collider track is built in the background. Particles stepped before it arrives would be recomputed from the
     // job start with the arrival frame's inputs, so nothing is simulated (or drawn) until it is there.
     bool pending = false;
@@ -717,6 +718,10 @@ bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
         view.effectDt = 1.0f / (float)offline_.video.fps;
         if (offline_.realtime) renderer_.Render(cmd, view);
         else renderer_.SimulateOfflineWorlds(cmd, view, teamSeg_.videoWidth & ~1u, teamSeg_.videoHeight & ~1u);
+        if (renderer_.WorldsFrameDrewGround()) {   // a moving stage: this pose stays until the batch is submitted
+            ++offline_.worldWarmFrame;
+            break;
+        }
     }
     if (offline_.worldWarmFrame >= offline_.frameOffset) {
         LOG_INFO("team segment: world packs stepped through %d earlier frames", offline_.frameOffset);

@@ -66,9 +66,12 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
    preroll. Preroll per renderer: raster 8, rt 8, pt 32, GI 0 (GI frames are independent) unless the code shows a
    longer temporal memory.
 6. Workers without a capability the job needs (DXR for rt/pt/gi, DLSS for a DLSS video option) never claim it.
-7. World packs: a segment child sets `SetWorldResimOrigin(job start)`, so the first particle re-simulation of a segment
-   runs from the job's first frame minus the pack's rewind window (what a whole-job render did) instead of from its
-   own start. Persistent fields already re-simulate from t = 0.
+7. World packs: particles are the only state carried between frames. A segment child sets `SetWorldResimOrigin(job
+   start)` and steps the world packs through every job frame before its own (`App::WarmTeamWorlds`,
+   `FrameView::worldsOnly`; offline GI has its own `WorldPass`, `SimulateOfflineWorlds`), with each frame's camera,
+   lights, params and stage pose, after the collider track is ready. A frame that redraws the ground map ends the
+   batch (the draw reads the pose buffers). Physics chunks are therefore loaded from frame 0. About 18,000 frames
+   (a segment 5 minutes in) take a few seconds with the snow pack on a static stage.
 8. The child never writes the app's caches: `SetLibraryCachesWritable(false)` (library_result.json, probes.json,
    fx_probes.json) and the settings snapshot is read-only.
 Different GPU models can still round differently; that is accepted.

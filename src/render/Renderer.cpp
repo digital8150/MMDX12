@@ -2166,7 +2166,9 @@ void Renderer::SimulateWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& v
     FillSceneConstants(view, w, h, offscreen, sc);
     PassContext pc{*ctx_, cmd, view, settings_, targets_, stats_, transient_, 0, 0, ctx_->FrameNumber(), false,
                    offscreen, &builtin_, RenderPath::Raster, nullptr, nullptr, 0.0f, 0.0f, frameTimeMs_};
+    const uint32_t drawsBefore = world ? world->GroundDraws() : 0;
     if (world) world->SimulateOnly(pc, &sc, sizeof(sc));
+    worldsDrewGround_ = world && world->GroundDraws() != drawsBefore;
     havePrev_ = false;   // nothing was drawn: the next drawn frame has no temporal history
 }
 
