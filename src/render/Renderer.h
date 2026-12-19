@@ -90,6 +90,8 @@ public:
     // True when the last worlds-only frame recorded a ground-map draw: it reads the models' current pose buffers,
     // so they must not be written again before the command list is submitted.
     bool WorldsFrameDrewGround() const { return worldsDrewGround_; }
+    // False when the last worlds-only request returned before simulating (no render targets).
+    bool WorldsFrameSimulated() const { return worldsSimulated_; }
     void SimulateOfflineWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t width, uint32_t height);
     // The menu surface Render() leaves without models: the back buffer cleared and bound for the UI. Used
     // after background work (a headless sample render) in the same frame; keeps temporal history.
@@ -468,6 +470,7 @@ private:
     uint32_t temporalIndex_ = 0;
     uint32_t phaseShift_ = 0;
     bool worldsDrewGround_ = false;
+    bool worldsSimulated_ = false;
     // UI backdrop SRV (persistent, for ImGui)
     uint32_t backdropSrv_ = DescriptorHeap::kInvalid;
     ID3D12Resource* backdropSrvRes_ = nullptr;

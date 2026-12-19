@@ -698,7 +698,9 @@ bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
         PumpColliderTrack();
         pending = scene_ && scene_->colliderFuture.valid();
     }
-    if (pending && timeSeconds_ - offline_.startWall < 120.0) {
+    if (pending) {
+        if (timeSeconds_ - offline_.startWall > 120.0)
+            TeamSegmentFinish(false, 0, Tr("월드 팩 렌더를 준비할 수 없습니다"));
         offline_.worldWarming = true;
         renderer_.ClearBackBuffer(cmd);
         return true;
@@ -718,6 +720,10 @@ bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
         view.effectDt = 1.0f / (float)offline_.video.fps;
         if (offline_.realtime) renderer_.Render(cmd, view);
         else renderer_.SimulateOfflineWorlds(cmd, view, teamSeg_.videoWidth & ~1u, teamSeg_.videoHeight & ~1u);
+        if (!renderer_.WorldsFrameSimulated()) {   // no render targets: the frame cannot be counted
+            TeamSegmentFinish(false, 0, Tr("월드 팩 렌더를 준비할 수 없습니다"));
+            break;
+        }
         if (renderer_.WorldsFrameDrewGround()) {   // a moving stage: this pose stays until the batch is submitted
             ++offline_.worldWarmFrame;
             break;

@@ -2151,6 +2151,7 @@ void Renderer::ClearBackBuffer(ID3D12GraphicsCommandList* cmd) {
 
 void Renderer::SimulateOfflineWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t width,
                                      uint32_t height) {
+    worldsSimulated_ = worldsDrewGround_ = false;
     if (!cmd || !ctx_ || !width || !height) return;
     EnsureOffline();
     if (!offline_) return;
@@ -2169,12 +2170,14 @@ void Renderer::SimulateWorlds(ID3D12GraphicsCommandList* cmd, const FrameView& v
     const uint32_t drawsBefore = world ? world->GroundDraws() : 0;
     if (world) world->SimulateOnly(pc, &sc, sizeof(sc));
     worldsDrewGround_ = world && world->GroundDraws() != drawsBefore;
+    worldsSimulated_ = world != nullptr;
     havePrev_ = false;   // nothing was drawn: the next drawn frame has no temporal history
 }
 
 void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     if (!cmd || !ctx_) return;
     stats_.frameGenMultiplier = 0;
+    worldsSimulated_ = worldsDrewGround_ = false;
     ID3D12DescriptorHeap* heaps[] = {ctx_->SrvHeap().Heap()};
     cmd->SetDescriptorHeaps(1, heaps);
     transient_.Begin(ctx_->FrameSlot());
@@ -2184,6 +2187,7 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     D3D12_RECT fullScissor{0, 0, (LONG)bw, (LONG)bh};
 
     if (view.models.empty() && !view.studioFloor) {
+        worldsSimulated_ = true;   // a whole-job frame without models simulates nothing either
         // Menus: nothing to render, just a clean surface for the UI.
         sceneVisible_ = false;
         havePrev_ = false;
@@ -2253,6 +2257,7 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
 
     if (view.worldsOnly) {
         SimulateWorlds(cmd, view, w, h, worldPass_, false);
+        ClearBackBuffer(cmd);   // the ground map left its own target and viewport bound
         return;
     }
 
