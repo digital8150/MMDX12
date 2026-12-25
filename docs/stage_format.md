@@ -193,7 +193,7 @@ Falloff curves (all windowed to 0 at `range`): `none` = 1 / (1 + (d / 50)^2), `l
 same intensity values work after switching the curve (the peak near the source is capped at 4x).
 
 S9 haze fields: `values.volumetric` (0..20, how much of the light shows in the volumetric haze; 1 = the physical share,
-0 = the light is invisible in the medium) and `volumetricG` (the light's Henyey-Greenstein anisotropy, -0.9..0.95; absent
+0 = the light is invisible in the medium; on a `sky` / `ambient` light: its share of the haze's own glow, which knows no roof, so an indoor stage under a sky lowers it, next engine release) and `volumetricG` (the light's Henyey-Greenstein anisotropy, -0.9..0.95; absent
 = the fog's own, from `environment.fog.anisotropy`). A `fog_volume` light is a local participating-medium volume: it lights
 no surface, `values.position` is its centre, `values.extent` the half size, `values.intensity` the extra density as a multiple of the
 base haze density (`fog.density`) added inside it (4 = five times as hazy there), `values.color` the medium tint, `fogShape` (`box` / `sphere`) the shape and `fogEdge` (0..1) the soft

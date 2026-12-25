@@ -607,6 +607,9 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         }
         // the asset pointers stay valid: leaving a screen does not rescan the library
         if (!McpLeaveScreen(args, *promise)) return;
+        // like --stage-variant: for this run only, the saved choice stays ("" = back to the saved choice)
+        if (args.contains("stage_variant") && args["stage_variant"].is_string())
+            options_.stageVariant = args["stage_variant"].get<std::string>();
         // the lobby selection follows (the play overlay's title, get_state and the lobby after leaving read it)
         selCharacter_ = (int)(ch - library_.characters.data());
         selStage_ = st ? (int)(st - library_.stages.data()) : -1;

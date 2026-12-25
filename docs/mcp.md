@@ -127,7 +127,7 @@ Add to your project or user MCP settings:
 9. `set_screen`: Changes the active screen (`select`, `studio` = a new empty project, `shaders`, `bench`).
 
 ### Playback & Scene Loading
-10. `load_scene`: Loads a character, stage, and song by name or substring into Play mode (returns when loaded). The lobby selection follows.
+10. `load_scene`: Loads a character, stage, and song by name or substring into Play mode (returns when loaded). The lobby selection follows. `stage_variant` picks a variant of an MMDX stage for this run (`open_studio` too). The stage's `stage.json` is read again on every load.
 11. `open_studio`: Launches Studio with an empty project, a preloaded character/stage/song, or a `project` file.
 12. `play`: Starts or resumes playback.
 13. `pause`: Pauses playback.

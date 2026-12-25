@@ -1207,9 +1207,9 @@ void App::DrawStudioLightInspector(float w) {
         ImGui::Dummy(ImVec2(w, Dp(6.0f)));
     }
 
-    // S9: haze (every light that shows in the medium: sun, point, spot, area)
+    // S9: haze (every light that shows in the medium; the sky's / ambient light's share is the whole haze's own glow)
     if (light->kind == LightKind::Sun || light->kind == LightKind::Point || light->kind == LightKind::Spot ||
-        light->kind == LightKind::Area) {
+        light->kind == LightKind::Area || light->kind == LightKind::Sky || light->kind == LightKind::Ambient) {
         separator(8.0f);
         SectionLabel(Tr("안개"));
 
@@ -1220,7 +1220,8 @@ void App::DrawStudioLightInspector(float w) {
         // unchecked = the fog's own anisotropy (-1); checked = this light's g (negative values scatter backwards)
         bool ownG = light->volumetricG > -0.99f;
         float aniso = ownG ? light->volumetricG : 0.6f;
-        basePropEdit(Tr("산란 방향"),
+        if (light->kind != LightKind::Sky && light->kind != LightKind::Ambient)   // those come from every side
+            basePropEdit(Tr("산란 방향"),
             [&] {
                 bool changed = ImGui::Checkbox("##volumetricgown", &ownG);
                 ImGui::SameLine();

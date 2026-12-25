@@ -192,6 +192,7 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         out.skyHorizon = ambient->skyHorizon;
         out.groundColor = ambient->groundColor;
         out.hemiStrength = ambient->v.intensity;
+        out.skyVolumetric = std::max(ambient->v.volumetric, 0.0f);
     } else {
         out.hemiStrength = 0.0f;  // the default sky colours stay
     }
@@ -215,6 +216,7 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         in.sunDirToScene = out.direction;
         EvaluatePhysicalSky(in, out.sky);
         out.physicalSky = true;
+        out.skyVolumetric = std::max(v.volumetric, 0.0f);
         out.skyZenith = out.sky.skyZenith;
         out.skyHorizon = out.sky.skyHorizon;
         out.groundColor = out.sky.groundColor;

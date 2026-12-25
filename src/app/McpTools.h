@@ -254,6 +254,10 @@ R"json({
    "stage": {
     "description": "Stage name or ID substring (or 'none')",
     "type": "string"
+   },
+   "stage_variant": {
+    "description": "Variant id of an MMDX stage for this run (empty string: the saved choice)",
+    "type": "string"
    }
   },
   "required": [
@@ -285,6 +289,10 @@ R"json({
    },
    "stage": {
     "description": "Stage name or ID substring",
+    "type": "string"
+   },
+   "stage_variant": {
+    "description": "Variant id of an MMDX stage for this run (empty string: the saved choice)",
     "type": "string"
    }
   },

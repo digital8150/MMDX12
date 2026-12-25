@@ -1070,7 +1070,7 @@ void OfflineRenderer::Impl::Volumetric(PassContext& pc) {
     const float sunShare = (off & kLightOffSun) ? 0.0f : view.light.sunVolumetric;
     const float spotBoost = (off & kLightOffPunctual) ? 0.0f : 3.0f;
     const float pointBoost = (off & kLightOffPunctual) ? 0.0f : 0.45f;
-    const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f;
+    const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f * view.light.skyVolumetric;
     const float c0[16] = {med.sigma0, med.falloff, med.radius, med.sunG,
                           (float)width, (float)height, spotBoost, med.g,
                           (float)(seedBase & 0xFFFFu), ambient, pointBoost, med.tint.z,

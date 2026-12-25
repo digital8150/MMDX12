@@ -308,6 +308,7 @@ struct LightParams {
     DirectX::XMFLOAT3 rimColor{1.0f, 0.97f, 0.92f};
     std::vector<PunctualLight> punctual;  // up to Renderer::kMaxPunctualLights used
     float sunVolumetric = 1.0f;           // S9: the sun's share of the haze (LightValues::volumetric)
+    float skyVolumetric = 1.0f;           // the sky / ambient light's share of the haze: under a roof the haze sees less sky
     float sunVolumetricG = -1.0f;         // S9: the sun's scattering anisotropy (-1 = the fog's)
     std::vector<FogVolume> fogVolumes;    // S9: local medium volumes, up to Renderer::kMaxFogVolumes used
     // S9: the global medium (a stage's environment.fog fills these; BuildSceneLighting leaves the defaults, which are the
