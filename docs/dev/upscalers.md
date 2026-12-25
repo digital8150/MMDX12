@@ -2,7 +2,7 @@
 
 `--render`, DLSS SR / RR / Frame Generation. Index: [CLAUDE.md](../../CLAUDE.md).
 
-- Render path / upscaler from the CLI: `--render raster|rt|pt`, `--rtao-rays <n>` (1..64), `--studio-renderer raster|rt|pt|gi` (studio viewport: lit single view), `--upscaler none|dlss|fsr|xess`, `--upscale-quality native|quality|balanced|performance|ultra`,
+- Render path / upscaler from the CLI: `--render raster|rt|pt`, `--rtao-rays <n>` (1..64), `--rtgi off|low|medium|high` (traced GI of the rt path, RT videos too: any level = on), `--studio-renderer raster|rt|pt|gi` (studio viewport: lit single view), `--upscaler none|dlss|fsr|xess`, `--upscale-quality native|quality|balanced|performance|ultra`,
   `--dlss-model auto|cnn|transformer|transformer2`, `--dlss-rr 0|1` (DLSS Ray Reconstruction on the RayTraced / PathTraced
   paths with DLSS; it replaces the RT AO / reflection filtering and the PT denoiser, and runs instead of TAA),
   `--offline-dlss off|dlaa|rr`: real-time RT / PT **video** renders only (`VideoRenderConfig::dlss`, dialog section

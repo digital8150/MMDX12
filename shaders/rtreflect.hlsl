@@ -40,6 +40,44 @@ static const uint kMaxMirrorBounces = 3u;
 #define REFLECT_LIGHT_T ReflLight
 #include "reflect_hit.hlsli"
 
+// The traced GI (gRtgi) of a pixel of this frame: rgb, a = view z of the surface it belongs to. a <= 0 = none.
+float4 GiTexel(float2 uv) {
+    if (gRtgi.x < 0.0) return float4(-1.0, -1.0, -1.0, 0.0);
+    return gBindlessTex[NonUniformResourceIndex(SafeSrvU((uint)gRtgi.x))].Load(int3(uv * gRtgi.zw, 0));
+}
+// The light at a reflection hit: the screen's own value where the hit is visible, else that of the reflecting pixel
+// (the nearest known sample of the room's light, instead of a sky fill the room may not see).
+float3 GiAtHit(float3 hitPos, float2 uv) {
+    const float4 own = GiTexel(uv);
+    if (gRtgi.x < 0.0) return own.rgb;
+    const float4 c = mul(float4(hitPos, 1.0), gViewProjNoJitter);
+    if (c.w > gNearZ) {
+        const float2 huv = c.xy / c.w * float2(0.5, -0.5) + 0.5;
+        if (all(huv > 0.0) && all(huv < 1.0)) {
+            const float4 g = GiTexel(huv);
+            if (g.a > 0.0 && abs(g.a - c.w) < 0.02 * c.w + 0.1) return g.rgb;
+        }
+    }
+    return max(own.rgb, 0.0);
+}
+// A mirror pixel's traced light, upsampled by the view z of the image seen in the mirror.
+float3 MirrorGi(float2 uv, float z) {
+    if (gRtgi.x < 0.0) return -1.0;
+    const float2 pos = uv * gRtgi.zw - 0.5;
+    const float2 f = frac(pos);
+    float3 sum = 0.0;
+    float ws = 0.0;
+    [unroll] for (int y = 0; y < 2; ++y)
+    [unroll] for (int x = 0; x < 2; ++x) {
+        const float4 g = GiTexel((clamp(floor(pos) + float2(x, y), 0.0, gRtgi.zw - 1.0) + 0.5) / gRtgi.zw);
+        if (g.a <= 0.0) continue;
+        const float k = ((x ? f.x : 1.0 - f.x) * (y ? f.y : 1.0 - f.y) + 1e-3) * (exp(-abs(g.a - z) / (0.02 * z + 0.1)) + 1e-4);
+        sum += g.rgb * k;
+        ws += k;
+    }
+    return ws > 0.0 ? sum / ws : 0.0;
+}
+
 [numthreads(8, 8, 1)]
 void CSReflect(uint3 id : SV_DispatchThreadID) {
     uint w, h;
@@ -72,7 +110,7 @@ void CSReflect(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    gReflOut[p] = float4(ReflectHitRadiance(hit, R), pbr ? 1.0 : lerp(0.8, 0.35, saturate(hit.t / 300.0)));
+    gReflOut[p] = float4(ReflectHitRadiance(hit, R, GiAtHit(OffsetRayOrigin(wp, wn) + R * hit.t, uv)), pbr ? 1.0 : lerp(0.8, 0.35, saturate(hit.t / 300.0)));
 }
 
 // Full-resolution mirror pixels: one sharp ray, fully opaque output, refraction-free mirror bounces. The caller
@@ -102,6 +140,7 @@ void CSReflectMirror(uint3 id : SV_DispatchThreadID) {
     float3 color;
     RtHit hit;
     uint bounces = 0u;
+    float travelled = length(wp - gEyePos);
     [loop] for (;;) {
         if (!TraceClosest(origin, R, 0.0, gP0.z, 0.5, hit)) {
             color = throughput * SkyColor(R);
@@ -109,7 +148,8 @@ void CSReflectMirror(uint3 id : SV_DispatchThreadID) {
         }
         RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
         if ((g.flags & MAT_MIRROR) == 0) {
-            color = throughput * ReflectHitRadiance(hit, R);
+            // the GI pass followed the same mirrors: this pixel already holds the light of the surface seen here
+            color = throughput * ReflectHitRadiance(hit, R, MirrorGi(uv, (travelled + hit.t) * dot(V, float3(gView[0][2], gView[1][2], gView[2][2]))));
             break;
         }
         // A mirror hit continues the ray: tint by its linear base colour and reflect about its shading normal.
@@ -124,6 +164,7 @@ void CSReflectMirror(uint3 id : SV_DispatchThreadID) {
             tint = SrgbToLinear(g.diffuse.rgb);
         }
         throughput *= tint;
+        travelled += hit.t;
         if (++bounces >= kMaxMirrorBounces) {   // the last mirror shows its own tint only
             color = throughput;
             break;

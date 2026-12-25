@@ -50,6 +50,7 @@ static const float kGiSunCos = 0.99996;      // pathtrace.hlsl kSunCosMax
 static const float kGiAmbientEmission = 0.5; // pathtrace.hlsl kAmbientEmission
 static const uint kGiMaxLights = 256u;
 static const uint kGiGlassCrossings = 4u;
+static const uint kGiMirrors = 3u;           // rtreflect.hlsl kMaxMirrorBounces
 
 struct GiVertex {
     float3 pos, prevPos, n, faceN;
@@ -317,8 +318,29 @@ void CSRtgi(uint3 id : SV_DispatchThreadID) {
         gMotionOut[p] = 0.0;
         return;
     }
-    const float4 cur = mul(float4(v.pos, 1.0), gViewProjNoJitter);
-    const float4 prev = mul(float4(v.prevPos, 1.0), gPrevViewProjNoJitter);
+    // A mirror shows another surface: the pixel holds the light of what is seen in it (the mirror pass of rtreflect.hlsl
+    // reads it), and the denoiser is given the surface's mirror image, which moves and lies on the screen like one.
+    float3 seenDir = dir;
+    float4 mirrorPlane[kGiMirrors];
+    uint mirrors = 0u;
+    [loop] while (v.mirror && mirrors < kGiMirrors) {
+        const float3 mn = dot(v.n, seenDir) < 0.0 ? v.n : v.faceN;
+        const float3 r = reflect(seenDir, mn);
+        GiVertex next;
+        float3 behind = 1.0;
+        if (dot(r, v.faceN) <= 0.0 || !TraceSurface(OffsetRayOrigin(v.pos, v.faceN), r, 0.0, 0.5, 2.0, next, behind)) break;
+        mirrorPlane[mirrors++] = float4(mn, dot(mn, v.pos));
+        v = next;
+        seenDir = r;
+    }
+    float3 seenPos = v.pos, seenPrev = v.prevPos;
+    [loop] for (int m = (int)mirrors - 1; m >= 0; --m) {
+        const float4 pl = mirrorPlane[m];
+        seenPos -= 2.0 * (dot(seenPos, pl.xyz) - pl.w) * pl.xyz;
+        seenPrev -= 2.0 * (dot(seenPrev, pl.xyz) - pl.w) * pl.xyz;
+    }
+    const float4 cur = mul(float4(seenPos, 1.0), gViewProjNoJitter);
+    const float4 prev = mul(float4(seenPrev, 1.0), gPrevViewProjNoJitter);
     gZOut[p] = cur.w;
     gMotionOut[p] = float4((cur.xy / cur.w - prev.xy / max(prev.w, 1e-4)) * float2(0.5, -0.5), prev.w, 0.0);
 
@@ -327,11 +349,13 @@ void CSRtgi(uint3 id : SV_DispatchThreadID) {
     float3 n = v.n, faceN = v.faceN, pos = v.pos;
     const bool flat = (v.flags & MAT_FLAT) != 0;
     if (flat) {
-        n = normalize(float3(-dir.x, 0.0, -dir.z) + float3(0.0, 0.6, 0.0));
+        n = normalize(float3(-seenDir.x, 0.0, -seenDir.z) + float3(0.0, 0.6, 0.0));
         faceN = n;
         pos += n * 0.8;
     }
-    gNormalOut[p] = float4(OctEncode(n), flat ? 1.0 : 0.0, 1.0);
+    float3 seenN = n;
+    [loop] for (int k1 = (int)mirrors - 1; k1 >= 0; --k1) seenN = reflect(seenN, mirrorPlane[k1].xyz);
+    gNormalOut[p] = float4(OctEncode(seenN), flat ? 1.0 : 0.0, 1.0);
 
     uint rng = RngSeed(p, (uint)gP1.x, 7u);
     // first direction: an R2 sequence over the frames with a per-pixel shift, so the history averages a well-spread set

@@ -15,7 +15,8 @@
 // Punctual-light irradiance at a reflection hit (colour * shadow * attenuation * diffuse term), summed over the
 // frame's lights (every light: a light out of range or outside its cone is skipped before any shadow ray). The
 // caller multiplies by the hit's linear albedo.
-float3 ReflectPunctualLights(const RtSurface s) {
+// `lambert`: plain N.L (a stage surface under traced GI, mmd.hlsl StagePunctualSoft) instead of the toon step.
+float3 ReflectPunctualLights(const RtSurface s, bool lambert) {
     float3 sum = 0;
     const uint n = min((uint)gNumLights, REFLECT_MAX_LIGHTS);
     [loop] for (uint i = 0; i < n; ++i) {
@@ -39,7 +40,8 @@ float3 ReflectPunctualLights(const RtSurface s) {
         }
         if (atten <= 0.0) continue;
 
-        float diff = smoothstep(-0.05, 0.25, dot(s.normal, ld));
+        const float ndp = dot(s.normal, ld);
+        const float diff = lambert ? saturate(ndp) : smoothstep(-0.05, 0.25, ndp);
         float3 shadowFactor = 1.0;
         // the direct path's shadow condition (mmd.hlsl SpotShadow / PointShadowRt): a light without a shadow slice
         // lights its surfaces unshadowed there, so its reflection must not trace one either
@@ -56,7 +58,8 @@ float3 ReflectPunctualLights(const RtSurface s) {
 
 // Radiance of one reflection hit: the MMD material model (texture / PBR albedo / emissive, the sun with its traced
 // shadow, the hemisphere) plus the punctual lights. `R` is the direction of the ray that hit it.
-float3 ReflectHitRadiance(RtHit hit, float3 R) {
+// `gi` = the traced diffuse light at the hit (rtgi.hlsl); negative = none, the sky / ground fill.
+float3 ReflectHitRadiance(RtHit hit, float3 R, float3 gi) {
     RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
     RtSurface s = FetchSurface(g, hit.prim, hit.bary);
     if (dot(s.faceNormal, R) > 0) s.faceNormal = -s.faceNormal;
@@ -66,9 +69,11 @@ float3 ReflectHitRadiance(RtHit hit, float3 R) {
     // A hit with a PBR record takes its PBR albedo (and emissive) instead of the PMX texture (no full PBR at hits).
     // tex.rgb stays gamma-space: the reflect shading below decodes it like MaterialAlbedo/MaterialLit expect.
     float3 pbrEmissive = 0;
+    float3 recordAlbedo = -1.0;   // linear: PbrAlbedo already holds the base colour, MaterialAlbedo would multiply it again
     if (g.pbrIndex != 0xFFFFFFFFu) {
         GpuPbrMaterial pm = PbrLoadMaterial((int)g.pbrSrv, g.pbrIndex);
-        tex.rgb = LinearToSrgb(saturate(PbrAlbedo(pm, s.uv, g.diffuse.rgb)));
+        recordAlbedo = saturate(PbrAlbedo(pm, s.uv, g.diffuse.rgb));
+        tex.rgb = LinearToSrgb(recordAlbedo);
 #ifdef REFLECT_HDR_EMISSIVE
         pbrEmissive = PbrEmissive(pm, s.uv);   // a full-resolution reflection keeps an HDR emitter's strength
 #else
@@ -85,10 +90,19 @@ float3 ReflectHitRadiance(RtHit hit, float3 R) {
     float3 lightTerm = shTrans * smoothstep(-0.1, 0.2, ndl);
     float3 lit = MaterialLit(g, tex.rgb);
     float3 c = lerp(lit * 0.62, lit, lightTerm);
-    float3 albedoLin = SrgbToLinear(saturate(MaterialAlbedo(g, tex.rgb)));
+    float3 albedoLin = recordAlbedo.x >= 0.0 ? recordAlbedo : SrgbToLinear(saturate(MaterialAlbedo(g, tex.rgb)));
+    if (gi.x >= 0.0 && (g.flags & MAT_SCREEN) == 0u) {
+        // the same light the surface has when it is seen directly (mmd.hlsl GiStageDirect / AmbientFill)
+        if (g.flags & MAT_STAGE)
+            return SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * 0.5 + pbrEmissive +
+                   albedoLin * (SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) * shTrans + gi +
+                                ReflectPunctualLights(s, true));
+        return SrgbToLinear(saturate(c)) * gSunIntensity + pbrEmissive +
+               albedoLin * (gi * 0.6 + ReflectPunctualLights(s, false));   // 0.6 = mmd.hlsl kGiToon
+    }
     float3 hemi = lerp(gGroundColor, gSkyZenith, saturate(s.normal.y * 0.5 + 0.5)) * gSunIntensity;
     return SrgbToLinear(saturate(c)) * gSunIntensity + albedoLin * hemi * gHemiStrength + pbrEmissive +
-           albedoLin * ReflectPunctualLights(s);
+           albedoLin * ReflectPunctualLights(s, false);
 }
 
 #endif

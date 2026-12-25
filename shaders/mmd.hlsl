@@ -84,7 +84,7 @@ SamplerComparisonState gShadowCmp : register(s2);
 
 // RT glass: what the interface mirrors. One sharp ray from the glass pixel; another transmissive surface on the
 // way is crossed (at most twice), a miss shows the sky. Call it last in the pixel: it resets the PBR uv gradients.
-float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V) {
+float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V, float3 gi) {
     float3 R = reflect(-V, n);
     // a mapped normal may send the ray behind the surface: the vertex normal's reflection then
     if (dot(R, ng) <= 0.0) R = reflect(-V, ng);
@@ -98,7 +98,7 @@ float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V) {
         if ((g.flags & RTG_TRANSMISSIVE) == 0u || k == 2) break;
         origin += R * (hit.t + 0.02);
     }
-    return ReflectHitRadiance(hit, R);
+    return ReflectHitRadiance(hit, R, gi);
 }
 #endif
 
@@ -415,6 +415,10 @@ float3 Hemisphere(float3 n) {
     return lerp(gGroundColor, gSkyZenith, saturate(n.y * 0.5 + 0.5)) * gSunIntensity;
 }
 
+// How soft the punctual terminator is: MMD's wide toon step, or plain N.L on a stage surface under traced GI (what the
+// path tracer and the GI rays themselves use: with the toon step a grazing spot lights a floor several times too much).
+float StagePunctualSoft() { return (GI_ON && (gFlags & MAT_STAGE)) ? 0.0 : 1.0; }
+
 // The diffuse ambient a surface multiplies by its albedo (gHemiStrength included). Flat materials take an even fill
 // (no sky / ground gradient modelling the face).
 float3 AmbientFill(float3 n, float flat) {
@@ -453,7 +457,10 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
         // S7b: a spot's gobo multiplies the light's colour
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
-        sum += SrgbToLinear(saturate(lc)) * shadowTerm * atten * PbrSpecularGGX(n, V, ld, rough, f0);
+        // traced GI: the light's linear colour, like its diffuse and the path tracer
+        const float3 lcSpec = (GI_ON && (gFlags & MAT_STAGE)) ? lc : SrgbToLinear(saturate(lc));
+        const float cosL = (GI_ON && (gFlags & MAT_STAGE)) ? saturate(dot(n, ld)) : 1.0;
+        sum += lcSpec * shadowTerm * atten * cosL * PbrSpecularGGX(n, V, ld, rough, f0);
     }
     return sum;
 }
@@ -606,7 +613,7 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
                                            gLightColor * sh)) * gSunIntensity;
     }
     color += albedoLin * AmbientFill(n, flat);
-    color += albedoLin * PunctualDiffuse(i.worldPos, n, 1.0, flat);
+    color += albedoLin * PunctualDiffuse(i.worldPos, n, StagePunctualSoft(), flat);
     // S8b: the stage screens' area-light term (LED walls / video surfaces light the performer and the floor). Zero cost
     // without a screen light in the frame.
     if (!GI_ON) color += albedoLin * ScreenLightsDiffuse(i.worldPos, n);   // the GI rays see the screens themselves
@@ -748,7 +755,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     if (GI_ON && (gFlags & MAT_STAGE) && !celLike)
         color = GiStageDirect(diffLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
     color += diffLin * AmbientFill(n, flat) * ao;
-    color += diffLin * PunctualDiffuse(i.worldPos, n, 1.0, flat) * ao;
+    color += diffLin * PunctualDiffuse(i.worldPos, n, celLike ? 1.0 : StagePunctualSoft(), flat) * ao;
     // S8b: the screen area lights (one-sided, unshadowed; the same average-colour scale as the screen's emission)
     if (!GI_ON) color += diffLin * ScreenLightsDiffuse(i.worldPos, n) * ao;
 
@@ -822,8 +829,10 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     float reflectivity = celLike ? gReflectivity
                                  : saturate(dot(f0, float3(0.2126, 0.7152, 0.0722)) * (1.0 - rough));
     if (gFlags & MAT_STAGE) {
-        color += PunctualSpecular(i.worldPos, n, V, 48.0) * reflectivity;
-        color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 48.0) * reflectivity;
+        if (!GI_ON || celLike) {   // the GGX lobes above are the whole highlight of a record, as in the path tracer
+            color += PunctualSpecular(i.worldPos, n, V, 48.0) * reflectivity;
+            color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 48.0) * reflectivity;
+        }
     } else {
         // Rim stays; metals tint it by F0 (lerp toward F0's luminance).
         float rim = pow(1.0 - saturate(dot(n, V)), 4.0);
@@ -888,7 +897,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
 #endif
 #ifdef RT_SHADOWS
         if (traced) {
-            color += GlassReflection(i.worldPos, n, n0, V) * (glassGloss * fres / max(coverage, 1e-3));
+            color += GlassReflection(i.worldPos, n, n0, V, GI_ON ? gGiFill : float3(-1, -1, -1)) * (glassGloss * fres / max(coverage, 1e-3));
             color = max(color, 0.0);
         }
         // RT glass never takes the reflection pass's ray, rough glass included (no second reflection where the fade ends)
