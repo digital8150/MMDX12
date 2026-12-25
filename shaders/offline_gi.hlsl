@@ -93,8 +93,12 @@ static const float kSunCosMax = 0.99978;      // ~1.2 degree sun: soft, contact-
 // lights: the wide disc would melt a stained glass picture that the other paths draw. There the disc is the path
 // tracer's (pathtrace.hlsl kSunCosMax).
 float GiSunCos() { return gAutoLumParams.z > 0.5 ? 0.99996 : kSunCosMax; }
+// The shafts in the air there take the real sun (0.27 degrees): they run for hundreds of units behind the window, and the
+// real-time haze draws them with a point sun.
+float GiShaftCos() { return gAutoLumParams.z > 0.5 ? 0.999989 : kSunCosMax; }
 static const float kFloorExtent = 900.0;      // same as mmd.hlsl
 static const float kAmbientEmission = 0.7;    // stage ambient emitted as light (raster unlit stage ~0.62 of lit)
+float GiStageGlow() { return gAutoLumParams.z > 0.5 ? 0.5 : kAmbientEmission; }   // under a roof: the real-time paths' share
 static const float kToonIndirect = 0.6;       // GI fill on characters, on top of the toon key light
 static const float kFlatGatherSkip = 1.5;     // faces: fill rays ignore geometry closer than this
 static const uint kMaxDepth = 12u;
@@ -328,8 +332,8 @@ bool TraceScene(float3 o, float3 d, float tMin, inout uint rng, float lod, out S
 #endif
         s.emission = (s.character || packShaded)
                          ? 0.0
-                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity *
-                               ((g.flags & MAT_MIRROR) != 0 ? 0.0 : kAmbientEmission);   // a mirror has no glow of its own
+                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() *
+                               ((g.flags & MAT_MIRROR) != 0 ? 0.0 : GiStageGlow());   // a mirror has no glow of its own
         // AutoLuminous (そぼろ) / S5 screens: the emission terms the emissive-triangle pick table samples as well (see
         // emissive_nee.hlsli). Kept apart from the ambient term: only this part takes the emissive MIS weight.
         s.tableEmission = EmissionAt(g, SrgbToLinear(saturate(tex.rgb)), 0.0, false);
@@ -400,23 +404,68 @@ float MediumShadowT(float3 o, float3 d, float tMax, inout uint rng) {
     return MediumOn() ? MediumTransmittance(o, d, tMax, rng) : 1.0;
 }
 
+// The haze's phase function for a light sampled in it. Under a roof (environment.shade "physical") the three octaves of
+// volumetric_froxel.hlsl VolPhaseMS and its spot boost, so the shafts hang in the air as brightly as in the real-time view.
+float MediumPhase(float c, float g) {
+    if (gAutoLumParams.z < 0.5) return HgEval(c, g);
+    return HgEval(c, g) + 0.5 * HgEval(c, g * 0.5) + 0.25 * HgEval(c, g * 0.25);
+}
+float MediumSpotBoost() { return gAutoLumParams.z > 0.5 ? 6.0 : kMediumSpotBoost; }
+
+// The sun's in-scattered radiance at p towards a path that travels along d (phase x tinted visibility): the same soft cone
+// the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch).
+float3 MediumSunAt(float3 p, float3 d, inout uint rng) {
+    if (LightOff(kLightOffSun)) return 0;
+    const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(GiShaftCos()));
+    float3 visSun = 1.0;
+    if (gSunShadowParams.x >= 0.5) {
+        visSun = ShadowTransmissionRgb(TraceShadowRayTinted(p, sd, 1e5, 0xFFu), gSunShadowParams.z, gSunShadowColor.rgb);
+        if (all(visSun <= 0.0)) return 0;
+    }
+    visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the point and the sun
+    const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
+    return sunCol * (gMedium[0].sunVolumetric * MediumPhase(dot(d, sd), gMedium[0].sunG)) * visSun;
+}
+
+// The sun's in-scattering on the segment [0, tEnd], sampled along it rather than at the path's scattering events. In a
+// thin haze an event is rare (5 % of the paths) and each one carries the sun's whole forward lobe, far above the
+// per-sample clamp (kFirefly): the shafts lost more than half their light and the rest came out as noise.
+// The camera's segment takes stratified samples; a bounce segment is sampled one time in four.
+static const uint kMediumSunSamples = 3u;
+float3 MediumSunSegment(float3 o, float3 d, float tEnd, bool primary, inout uint rng) {
+#ifdef MMDX_MEDIUM_SINGLE_EVENT
+    return 0;   // validation: the event's NEE
+#endif
+    if (gMedium[0].sunVolumetric <= 0.0 || gSunIntensity <= 0.0 || LightOff(kLightOffSun)) return 0;
+    const float2 seg = MediumRange(o, d, tEnd);
+    if (seg.x >= seg.y) return 0;
+    uint n = kMediumSunSamples;
+    float scale = 1.0;
+    if (!primary) {
+        if (Rand(rng) >= 0.25) return 0;
+        n = 1u;
+        scale = 4.0;
+    }
+    const float dt = (seg.y - seg.x) / float(n);
+    float3 L = 0;
+    [loop] for (uint i = 0u; i < n; ++i) {
+        const float t = seg.x + (float(i) + Rand(rng)) * dt;
+        const float3 p = o + d * t;
+        const float3 sigmaS = MediumAlbedo(p) * MediumSigma(p);
+        if (all(sigmaS <= 0.0)) continue;
+        L += sigmaS * MediumSunAt(p, d, rng) * (MediumTransmittance(o, d, t, rng) * dt);
+    }
+    return L * scale;
+}
+
 // In-scattered radiance at a medium collision p looking along d (the path's direction): next-event estimation to the
 // sun and (S9c-2: only in the validation build) to one punctual light. The visibility is the tinted mesh shadow ray
 // times the medium transmittance along it.
 float3 MediumNee(float3 p, float3 d, inout uint rng) {
     float3 L = 0;
-    // sun: the same soft cone the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch)
-    if (!LightOff(kLightOffSun)) {
-        const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(GiSunCos()));
-        float3 visSun = 1.0;
-        if (gSunShadowParams.x >= 0.5) {
-            visSun = ShadowTransmissionRgb(TraceShadowRayTinted(p, sd, 1e5, 0xFFu), gSunShadowParams.z,
-                                           gSunShadowColor.rgb);
-        }
-        visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the event and the sun
-        const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
-        L += sunCol * (gMedium[0].sunVolumetric * HgEval(dot(d, sd), gMedium[0].sunG)) * visSun;
-    }
+#ifdef MMDX_MEDIUM_SINGLE_EVENT
+    L += MediumSunAt(p, d, rng);   // the app takes the sun per segment (MediumSunSegment)
+#endif
     // S9c-2: the punctual / spot lights are equiangular light samples per segment (MediumPunctualSegment), not events:
     // their in-scattering is not a density along the path, so the deltas-tracking estimator does not own it. Only the
     // S9c validation build (which compares against the single pass's march) keeps the event's punctual NEE.
@@ -559,7 +608,7 @@ float3 MediumPunctualLight(PtLight l, uint lightIndex, float3 o, float3 d, float
     else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
     if (atten <= 0.0) return 0;
     const float g = l.aniso > -0.99 ? l.aniso : gMedium[0].g;
-    const float boost = l.cosOuter > -1.0 ? kMediumSpotBoost : kMediumPointBoost;
+    const float boost = l.cosOuter > -1.0 ? MediumSpotBoost() : kMediumPointBoost;
     // the tinted mesh shadow ray and the medium between the sample and the light (as MediumNee's punctual part)
     float3 vis = 1.0;
     if (l.shadowType != 0.0) {
@@ -572,7 +621,7 @@ float3 MediumPunctualLight(PtLight l, uint lightIndex, float3 o, float3 d, float
     // S7b: a spot's gobo dims / tints its in-scattering at the sample point (+1 mip: the volume is noisy)
     const float3 lc = l.cosOuter > -1.0 ? l.color * GoboSample(GoboOf(lightIndex), p, l.pos, l.dir, l.cosOuter, 1.0)
                                         : l.color;
-    const float3 Li = lc * (atten * (boost * l.volumetric)) * HgEval(dot(d, ld), g);
+    const float3 Li = lc * (atten * (boost * l.volumetric)) * MediumPhase(dot(d, ld), g);
     return sigmaS * Li * (Tview * scale * vis / pdf);
 }
 
@@ -643,6 +692,7 @@ int MediumStep(inout float3 o, inout float3 d, float tEnd, inout float3 T, inout
     // events (they are delta lights: no path can hit them, so this is the whole in-scattering they add here). Outside
     // the event budget: it is not a scattering event, so a spent budget (transmittance only) still keeps it.
     radiance += T * MediumPunctualSegment(o, d, tEnd, rng);
+    radiance += T * MediumSunSegment(o, d, tEnd, primary, rng);
 #ifdef MMDX_MEDIUM_SINGLE_EVENT
     // Validation build (the S9c correctness check): ONE event per path, sun + punctual NEE only. The event adds its NEE
     // (and the sky's isotropic fill the fast pass adds as ambient * (1 - T), on the camera segment) and the path then

@@ -221,6 +221,11 @@ float3 SkyColor(float3 dir) {
 // with traced GI the reflection finds the room itself. The scene PS adds this share, the composite takes it back out.
 float SkyMirrorShare() { return (gAutoLumParams.z > 0.5 && gRtgi.x < 0.0) ? saturate(gHemiStrength) : 1.0; }
 
+// How bright a stage material's own ambient glow is (MMD's ambient colour, the stand-in for light nobody traced): it follows
+// the sun outdoors. Under a roof (environment.shade "physical") it stays at the plain MMD level, as the characters' shaded
+// side does (ToonSunLevelAt): a strong sun behind a window must not make every wall in the room glow and bury the shafts.
+float StageGlowLevel() { return gAutoLumParams.z > 0.5 ? min(gSunIntensity, 1.0) : gSunIntensity; }
+
 // The sun's strength on a character's MMD shading. The MMD model has no fill light: the shaded side is the sun-lit colour,
 // a little darker, times the same sun. That holds for a sun of about 1; under the bright sun of a stage with
 // `environment.shade: "physical"` it lights the shaded side from nowhere (a sun of 6 behind the singer: a glowing front).

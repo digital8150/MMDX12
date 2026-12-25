@@ -106,7 +106,7 @@ GiVertex MeshVertex(RtHit hit, RtGeometry g, float3 dir, float lod) {
     }
     v.emission = EmissionAt(g, texLin, pbrEmissive, pbr);
     if (pbr) v.emission += EmissionAt(g, texLin, 0.0, false);
-    if (g.flags & MAT_STAGE) v.ambient = SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kGiAmbientEmission;
+    if (g.flags & MAT_STAGE) v.ambient = SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() * kGiAmbientEmission;
     return v;
 }
 

@@ -472,6 +472,8 @@ and the offline renderer.
 It also says the stage has a roof, in every path: the app's own distance haze (a share of the horizon colour) stays out
 (the air is what `environment.fog` sets), and in the paths without traced global illumination a glossy surface mirrors
 the sky with the ambient light's `intensity` where its reflection finds nothing.
+A material's own ambient colour stays at the level of a sun of 1 in every path there, however strong the sun is, so light
+shafts keep their contrast; raise the ambient / sky light when the shade is too dark.
 Characters keep their MMD look there, with one difference: their shaded side stays at the plain MMD level (a sun of 1)
 and only the sun-lit side follows the Sun's intensity, so a strong sun behind the singer does not light the face.
 

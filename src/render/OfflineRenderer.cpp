@@ -133,6 +133,7 @@ struct OfflineRenderer::Impl {
     ComputePipeline volMarch, volBlur;
     FftBloom fft;                      // convolution bloom (BloomFft.h)
     bool volReady = false;             // volA holds this image's volumetric light (CSFinalize adds it)
+    bool volLayerOnly = false;         // the paths computed the image's haze: volA hazes the outline / particle layer only
     Texture volA, volB;                // half image size RGBA16F
     // offline_edge.hlsl (FXC, 4x MSAA raster)
     ComPtr<ID3D12RootSignature> edgeRootSig;
@@ -309,7 +310,7 @@ void OfflineRenderer::Impl::DispatchPost(PassContext& pc, const ComputePipeline&
     D3D12_GPU_DESCRIPTOR_HANDLE uav = pc.transient.UavTable(*ctx, {target});
     // c16[10] -> gP2.z: transparent-export coverage; c16[11] -> gP2.w: the debug view (CSFinalize, OfflineDebug);
     // gP3 = (minSamples, maxSamples, error threshold) for its heat maps, w = the colour LUT's intensity
-    float c16[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
+    float c16[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? (volLayerOnly ? -1.0f : 1.0f) : 0.0f, lit,
                      job.exportAlpha ? 1.0f : 0.0f, (float)job.debugView,
                      (float)job.minSamples, (float)job.maxSamples, job.errorThreshold, lut ? job.lutIntensity : 0.0f};
     pipe.Dispatch(pc, srv, uav, c16, 16, groupsX, groupsY);
@@ -1068,7 +1069,8 @@ void OfflineRenderer::Impl::Volumetric(PassContext& pc) {
     // --light-debug: a class switched off leaves no haze either (sun shafts, spot / point beams, the sky's ambient)
     const uint32_t off = job.lightDebugOff;
     const float sunShare = (off & kLightOffSun) ? 0.0f : view.light.sunVolumetric;
-    const float spotBoost = (off & kLightOffPunctual) ? 0.0f : 3.0f;
+    const float roofSpot = view.light.physicalStageShade ? 6.0f : 3.0f;   // offline_gi.hlsl MediumSpotBoost
+    const float spotBoost = (off & kLightOffPunctual) ? 0.0f : roofSpot;
     const float pointBoost = (off & kLightOffPunctual) ? 0.0f : 0.45f;
     const float ambient = (off & kLightOffSky) ? 0.0f : 0.25f * view.light.skyVolumetric;
     const float c0[16] = {med.sigma0, med.falloff, med.radius, med.sunG,
@@ -1126,7 +1128,11 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
 
     // S9c: in full mode the GI paths computed the medium (no single-scatter composite: no double counting).
     const bool singlePass = job.volumetric && MediumFor(view, job).mode == 0;
-    if (singlePass && volMarch && volA) Volumetric(pc);
+    // The outlines and the packs' particles are rasterised over that image, without the haze between them and the camera:
+    // against a bright shaft the petals in it turned black. Under a roof (environment.shade "physical") the layer takes the
+    // single-scatter haze at the surface behind it, as the real-time frame's order gives it (the stages before keep theirs).
+    volLayerOnly = job.volumetric && !singlePass && view.light.physicalStageShade && !view.worlds.empty();
+    if ((singlePass || volLayerOnly) && volMarch && volA) Volumetric(pc);
 
     // Shader packs (job.effects; none = nothing below changes). The pre-bloom share runs on the lit HDR image, in the
     // real-time frame's order: albedo, volumetric light and outlines composed in (CSLitCompose). Bloom then reads the

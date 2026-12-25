@@ -102,7 +102,7 @@ float3 ReflectHitRadiance(RtHit hit, float3 R, float3 gi) {
     if (gi.x >= 0.0 && (g.flags & MAT_SCREEN) == 0u) {
         // the same light the surface has when it is seen directly (mmd.hlsl GiStageDirect / AmbientFill)
         if (g.flags & MAT_STAGE)
-            return SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * 0.5 + pbrEmissive +
+            return SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() * 0.5 + pbrEmissive +
                    albedoLin * (SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) * shTrans + gi +
                                 ReflectPunctualLights(s, true));
         return SrgbToLinear(saturate(c)) * toonSun + pbrEmissive +
@@ -110,7 +110,7 @@ float3 ReflectHitRadiance(RtHit hit, float3 R, float3 gi) {
     }
     float3 hemi = lerp(gGroundColor, gSkyZenith, saturate(s.normal.y * 0.5 + 0.5)) * gSunIntensity;
     if (gAutoLumParams.z > 0.5 && (g.flags & MAT_STAGE) && (g.flags & MAT_SCREEN) == 0u)   // environment.shade: "physical"
-        return SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * 0.5 + pbrEmissive +
+        return SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() * 0.5 + pbrEmissive +
                albedoLin * (SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) * shTrans +
                             hemi * gHemiStrength + ReflectPunctualLights(s, true));
     return SrgbToLinear(saturate(c)) * toonSun + albedoLin * hemi * gHemiStrength + pbrEmissive +

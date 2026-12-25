@@ -340,7 +340,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                     if (!screenMat && !isPtPackHit) {
                         if ((g.flags & MAT_MIRROR) == 0)   // a mirror shows what it reflects, not a glow of its own, and
                                                            // glass only has the share it does not let through (offline GI)
-                            radiance += throughput * SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kAmbientEmission *
+                            radiance += throughput * SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() * kAmbientEmission *
                                         (isPbrHit ? saturate(1.0 - pbr.transmission) : 1.0);
                         emission += EmissionAt(g, hitTexLin, 0.0, false);
                     }

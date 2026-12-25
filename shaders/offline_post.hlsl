@@ -4,7 +4,7 @@
 //   t4 outline accumulation RGBA32F (sum of per-iteration layers: premultiplied linear colour, a = coverage)
 //   t5 denoiser input (CSDenoise, iteration > 0) / denoised result (CSFinalize) / outline layer (CSEdgeAccum)
 //   t6 bloom input (CSBloomBlur) / bloom result at quarter resolution (CSFinalize)
-//   t7 volumetric light at half resolution (CSFinalize, gP2.x > 0.5)
+//   t7 volumetric light at half resolution (CSFinalize, gP2.x > 0.5; < -0.5 = for the outline / particle layer alone)
 //   u0 output
 // Root constants:
 //   every kernel gP2 = (volumetric ready, lit, transparent export, debug view), gP3 = (minSamples, maxSamples,
@@ -183,6 +183,13 @@ float4 VolUpsample(int2 p, int2 size) {
     return sum / wsum;
 }
 
+// The rasterised layer (outlines, pack particles; premultiplied) behind the haze, when the paths computed the image's own.
+float4 HazeLayer(float4 e, int2 p, int2 size) {
+    if (gP2.x > -0.5 || e.a <= 0.0) return e;
+    const float4 vol = VolUpsample(p, size);
+    return float4(e.rgb * saturate(vol.a) + vol.rgb * e.a, e.a);
+}
+
 // Debug heat map: 0 blue, 0.25 cyan, 0.5 green, 0.75 yellow, 1 red (display colours, no grade).
 float3 Heat(float t) {
     t = saturate(t) * 4.0;
@@ -239,7 +246,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID) {
     }
     if (gP0.y > 0.5) c += gBloomT.SampleLevel(gLinear, (float2(p) + 0.5) / float2(size), 0).rgb * gP0.z;
     if (gP1.w > 0.0 && !lit && !SeesGlass(p, size)) {
-        float4 e = gEdgeT.Load(int3(p, 0)) / gP1.w;   // mean outline layer over the iterations
+        float4 e = HazeLayer(gEdgeT.Load(int3(p, 0)) / gP1.w, p, size);   // mean outline layer over the iterations
         c = c * (1.0 - e.a) + e.rgb;
     }
     c = max(c, 0.0) * gP0.w;
@@ -275,7 +282,7 @@ void CSLitCompose(uint3 id : SV_DispatchThreadID) {
         c = c * saturate(vol.a) + vol.rgb;
     }
     if (gP1.w > 0.0 && !SeesGlass(p, size)) {
-        float4 e = gEdgeT.Load(int3(p, 0)) / gP1.w;
+        float4 e = HazeLayer(gEdgeT.Load(int3(p, 0)) / gP1.w, p, size);
         c = c * (1.0 - e.a) + e.rgb;
     }
     gOut[p] = float4(max(c, 0.0), 1.0);

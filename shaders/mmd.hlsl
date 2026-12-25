@@ -491,7 +491,7 @@ void GiBegin(float4 curClip, float3 n) {}
 // A stage material's direct light and own glow, in the path tracer's units (Lambert, sun irradiance / PI = 3 x the
 // light's colour): with the shadows' fill traced, the MMD shade colour that stood in for it would light them twice.
 float3 GiStageDirect(float3 albedoLin, float3 ambient, float ndl, ShadowVis rawSh) {
-    return ambient * gSunIntensity * 0.5 +
+    return ambient * StageGlowLevel() * 0.5 +
            albedoLin * SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) *
                ShadowTransmissionRgb(rawSh, gSunShadowParams.z, gSunShadowColor.rgb);
 }
