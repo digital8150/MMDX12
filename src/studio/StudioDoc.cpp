@@ -404,10 +404,11 @@ StudioStageOverrides StageOverridesAt(const StudioStage& stage, float frame) {
 
 bool ImportStageCues(StudioStage& stage) {
     if (!stage.manifest || stage.manifest->cues.empty()) return false;
+    const StageVariant* variant = stage.variant.empty() ? stage.manifest->DefaultVariant() : stage.manifest->FindVariant(stage.variant);
     bool any = false;
     for (const StageCue& cue : stage.manifest->cues) {
         const StageParam* p = stage.manifest->FindParam(cue.param);
-        if (!p || cue.keys.empty()) continue;
+        if (!p || cue.keys.empty() || !cue.RunsIn(variant ? variant->id : std::string())) continue;
         // the cue's own curve wins over keys the user had on this param: the cue becomes the keyed track
         stage.tracks.erase(std::remove_if(stage.tracks.begin(), stage.tracks.end(),
                                           [&](const EffectParamTrack& t) {

@@ -7,6 +7,7 @@
 // Everything relative in stage.json is relative to the stage folder. Colours are LINEAR 0..1 (glTF / light space),
 // positions and sizes are MMD world units, frames are song frames at 30 fps.
 #include <DirectXMath.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -224,7 +225,12 @@ struct StageCueKey {
 struct StageCue {
     std::string param;                   // required, a known param key
     bool stepped = false;                // "stepped": the last key at or before the frame wins (else linear)
+    std::vector<std::string> variants;   // the variants the track runs in; empty = every variant
     std::vector<StageCueKey> keys;       // sorted by frame, one key per frame
+
+    bool RunsIn(const std::string& variantId) const {
+        return variants.empty() || std::find(variants.begin(), variants.end(), variantId) != variants.end();
+    }
 };
 
 // L0 procedural layer: one driver modulates a param from the song's beat / bar / onset / energy / section or the clock

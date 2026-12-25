@@ -564,11 +564,15 @@ The evaluator never crashes on such a target: it reports it in its warnings and 
 ```json
 "cues": [
   {"param": "keyIntensity", "keys": [{"frame": 0, "value": 1.1}, {"frame": 300, "value": 1.5}]},
-  {"param": "fogDensity", "stepped": true, "keys": [{"frame": 0, "value": 0.004}, {"frame": 900, "value": 0.012}]}
+  {"param": "fogDensity", "variants": ["show"], "stepped": true, "keys": [{"frame": 0, "value": 0.004}, {"frame": 900, "value": 0.012}]}
 ]
 ```
 
-One track per param (two tracks for one param is an error), `keys` sorted by the parser, one key per frame (a repeated
+`variants` (optional, a list of variant ids) limits a track to those variants; without it the track runs in all of them.
+A cue beats the variant's own value, so a stage whose show drives the params its variants set lists the show's variants
+here, or every variant looks the same.
+
+One track per param and variant (two tracks for one param that can run in the same variant is an error), `keys` sorted by the parser, one key per frame (a repeated
 frame keeps the last). `stepped: true` holds the last key at or before the frame; otherwise the value is linear between
 the two neighbours (colours component-wise). `int` / `bool` / `enum` keys always hold (no interpolation). Before the
 first key and after the last, that key holds (as MMD does). Frames are 30 fps song frames: `frame = time * 30`.
