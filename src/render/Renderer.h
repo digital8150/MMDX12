@@ -331,6 +331,7 @@ private:
     float frameTimeMs_ = 16.7f;
     std::vector<std::unique_ptr<IRenderPass>> passes_;
     class WorldPass* worldPass_ = nullptr;   // owned by passes_
+    class RtgiPass* rtgiPass_ = nullptr;     // owned by passes_
     uint32_t pipelineMsaa_ = 0;
     // per-frame scene constants + punctual lights (UPLOAD heap, persistently mapped):
     // kCbSlots slots (on-screen frames + RenderToImage), the extra views of a quad view, then the S5 camera feeds

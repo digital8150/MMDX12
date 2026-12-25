@@ -126,6 +126,8 @@ cbuffer SceneCB : register(b0) {
     // gCloudParams2 = (scaleKm, windOffsetX_km, windOffsetZ_km, 0).
     float4 gCloudParams;
     float4 gCloudParams2;
+    // Real-time GI (ShaderInterop.h rtgiParams): x = result SRV (negative = off), y = its normals' SRV, zw = its size
+    float4 gRtgi;
 };
 
 static const float PI = 3.14159265;

@@ -360,11 +360,66 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
     return sum;
 }
 
+// ---- real-time GI (rtgi.hlsl, RayTraced path with RenderSettings::rtgiPaths > 0) ---------------------------------------
+// The entry points call GiBegin once; from then on the ambient of this pixel is the traced light instead of the sky /
+// ground fill. A frame without it (gRtgi.x < 0) and every raster shader keep the fill exactly as it was.
+#ifdef RT_SHADOWS
+static float3 gGiFill = 0.0;
+static bool gGiOn = false;
+void GiBegin(float4 curClip, float3 n) {
+    if (gRtgi.x < 0.0) return;
+    gGiOn = true;
+    const float2 pos = (curClip.xy / curClip.w * float2(0.5, -0.5) + 0.5) * gRtgi.zw - 0.5;
+    const float z = curClip.w;
+    const int2 base = (int2)floor(pos);
+    const float2 f = pos - base;
+    float3 sum = 0.0;
+    float ws = 0.0;
+    [unroll] for (int y = 0; y < 2; ++y)
+    [unroll] for (int x = 0; x < 2; ++x) {
+        const int3 q = int3(clamp(base + int2(x, y), 0, (int2)gRtgi.zw - 1), 0);
+        const float4 c = gPbrTex[NonUniformResourceIndex(SafeSrv(gRtgi.x))].Load(q);
+        if (c.a <= 0.0) continue;
+        const float4 g = gPbrTex[NonUniformResourceIndex(SafeSrv(gRtgi.y))].Load(q);
+        const float facing = g.z > 0.5 ? 1.0 : saturate(dot(OctDecode(g.xy), n));   // flat faces: one fill
+        // a thin strand no half-res texel hit still takes its neighbours' light: the weights never reach 0
+        const float k = ((x ? f.x : 1.0 - f.x) * (y ? f.y : 1.0 - f.y) + 1e-3) *
+                        (exp(-abs(c.a - z) / (0.02 * z + 0.1)) + 1e-4) * (facing * facing * facing * facing + 1e-2);
+        sum += c.rgb * k;
+        ws += k;
+    }
+    gGiFill = ws > 0.0 ? sum / ws : 0.0;
+}
+// A stage material's direct light and own glow, in the path tracer's units (Lambert, sun irradiance / PI = 3 x the
+// light's colour): with the shadows' fill traced, the MMD shade colour that stood in for it would light them twice.
+float3 GiStageDirect(float3 albedoLin, float3 ambient, float ndl, ShadowVis rawSh) {
+    return ambient * gSunIntensity * 0.5 +
+           albedoLin * SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) *
+               ShadowTransmissionRgb(rawSh, gSunShadowParams.z, gSunShadowColor.rgb);
+}
+#define GI_ON gGiOn
+#else
+#define GI_ON false
+#define gGiFill 0.0
+void GiBegin(float4 curClip, float3 n) {}
+float3 GiStageDirect(float3 albedoLin, float3 ambient, float ndl, ShadowVis rawSh) { return 0.0; }
+#endif
+static const float kGiToon = 0.6;   // offline_gi.hlsl kToonIndirect: the fill on top of a character's toon key light
+
 float3 Hemisphere(float3 n) {
+    // a shader pack asks for its ambient here and scales it by gHemiStrength: hand it the traced light in that unit
+    if (GI_ON) return gGiFill * (kGiToon / max(gHemiStrength, 0.05));
     // S9b-2: with a Physical Sky the ambient is the sky's real irradiance (order-2 SH, shaders/sky_env.hlsli). SkyColor
     // already carries gSunIntensity, so the coefficient sum does too: do not scale it again.
     if (SkyEnvOn()) return SkyShIrradiance(n) / PI;
     return lerp(gGroundColor, gSkyZenith, saturate(n.y * 0.5 + 0.5)) * gSunIntensity;
+}
+
+// The diffuse ambient a surface multiplies by its albedo (gHemiStrength included). Flat materials take an even fill
+// (no sky / ground gradient modelling the face).
+float3 AmbientFill(float3 n, float flat) {
+    if (GI_ON) return gGiFill * ((gFlags & MAT_STAGE) ? 1.0 : kGiToon);
+    return lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85) * gHemiStrength;
 }
 
 // GGX specular for the punctual lights (P3): the same attenuation / shadow term as PunctualSpecular, but with the
@@ -544,13 +599,17 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
 
     float3 albedoLin = SrgbToLinear(saturate(albedo));
     float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
-    // Flat materials take an even fill (no sky/ground gradient modelling the face).
-    float3 hemi = lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85);
-    color += albedoLin * hemi * gHemiStrength;
+    if (GI_ON && (gFlags & MAT_STAGE)) {
+        color = GiStageDirect(albedoLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
+        if (gSpecularPower > 0.0)
+            color += SrgbToLinear(saturate(pow(saturate(dot(normalize(L + V), n)), gSpecularPower) * gSpecular *
+                                           gLightColor * sh)) * gSunIntensity;
+    }
+    color += albedoLin * AmbientFill(n, flat);
     color += albedoLin * PunctualDiffuse(i.worldPos, n, 1.0, flat);
     // S8b: the stage screens' area-light term (LED walls / video surfaces light the performer and the floor). Zero cost
     // without a screen light in the frame.
-    color += albedoLin * ScreenLightsDiffuse(i.worldPos, n);
+    if (!GI_ON) color += albedoLin * ScreenLightsDiffuse(i.worldPos, n);   // the GI rays see the screens themselves
 
     float reflectivity = gReflectivity;
     if (gFlags & MAT_STAGE) {
@@ -686,11 +745,12 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     }
 
     // Hemispheric + punctual diffuse fill, scaled by (1 - metalness) and the PBR AO.
-    float3 hemi = lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85);
-    color += diffLin * hemi * gHemiStrength * ao;
+    if (GI_ON && (gFlags & MAT_STAGE) && !celLike)
+        color = GiStageDirect(diffLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
+    color += diffLin * AmbientFill(n, flat) * ao;
     color += diffLin * PunctualDiffuse(i.worldPos, n, 1.0, flat) * ao;
     // S8b: the screen area lights (one-sided, unshadowed; the same average-colour scale as the screen's emission)
-    color += diffLin * ScreenLightsDiffuse(i.worldPos, n) * ao;
+    if (!GI_ON) color += diffLin * ScreenLightsDiffuse(i.worldPos, n) * ao;
 
     // Environment specular: the sky the path tracer reflects (SkyColor at full radiance, not the hemiStrength fill),
     // seen along the GGX dominant direction and pre-blurred toward the normal's sky for rough lobes, weighted by the
@@ -707,6 +767,9 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         float3 R = reflect(-V, n);
         float3 Rd = normalize(lerp(n, R, (1.0 - pr) * (sqrt(1.0 - pr) + pr)));
         float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr);
+        // Traced GI: a rough lobe mirrors the light that is really there. The sky keeps exactly the share the reflection
+        // pass swaps for what its ray hits (pbrReflW's fade), so a closed room holds no sky glow.
+        if (GI_ON) env = lerp(SkyColor(Rd), gGiFill, smoothstep(0.3, 0.65, pr));
         const float3 dfg = PbrEnvBrdfApprox(f0, pr, nv);
         envSpec = dfg * env * ao;
         color += envSpec;
@@ -854,6 +917,7 @@ PSOut PSMain(VSOut i, bool front : SV_IsFrontFace) {
                                             : float4(1, 1, 1, 1);
     float alpha = gDiffuse.a * tex.a;
     if (alpha < 0.004) discard;
+    GiBegin(i.curClip, n);
 
     // S5: a stage screen surface shows only its bound texture, as HDR emission (see ScreenEmission).
     // nt.z = -1: emission takes no AO (RTAO's per-frame noise dimmed whole far screens in TAA-less video renders).
@@ -991,6 +1055,7 @@ PSOut PSPack(VSOut i, bool front : SV_IsFrontFace) {
     float occ = (1.0 - rawShadow) * gSunShadowParams.z;
     s.shadow = 1.0 - occ;
     PackHeadFrame(s);
+    GiBegin(i.curClip, s.N);
     PackResult r = PackShade(s);
     r.color += SrgbToLinear(saturate(gDiffuse.rgb * s.tex.rgb)) * gSunShadowColor.rgb * occ * gSunIntensity;
 #if defined(PACK_CAP_SURFACE_OUTPUT) && PACK_CAP_SURFACE_OUTPUT
@@ -1145,8 +1210,10 @@ PSOut PSFloor(VSOut i) {
     float3 sunLin = SrgbToLinear(gLightColor) * 1.65;
     float ndl = saturate(dot(n, L));
     float3 color = albedo * (sunLin * ndl * lerp((ShadowVis)0.42, (ShadowVis)1.0, sh) + Hemisphere(n) * 0.55) * gSunIntensity;
+    GiBegin(i.curClip, n);
+    if (GI_ON) color = GiStageDirect(albedo, 0.0, dot(n, L), sh) + albedo * gGiFill;
     color += albedo * PunctualDiffuse(i.worldPos, n, 0.0, 0.0);
-    color += albedo * ScreenLightsDiffuse(i.worldPos, n);   // S8b: the stage screens light the studio floor
+    if (!GI_ON) color += albedo * ScreenLightsDiffuse(i.worldPos, n);   // S8b: the stage screens light the studio floor
     float3 V = normalize(gEyePos - i.worldPos);
     color += PunctualSpecular(i.worldPos, n, V, 64.0) * 0.35;
     color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 64.0) * 0.35;

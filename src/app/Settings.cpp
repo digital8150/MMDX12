@@ -268,6 +268,11 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             else if (key == "teamRenderHere" && ParseBool(value, b)) team.renderHere = b;
             continue;
         }
+        // outside the chain below: it is at the compiler's nesting limit (C1061)
+        if (key == "rtgi") {
+            if (ParseInt(value, i)) rtgi = i;
+            continue;
+        }
         if (key == "libraryPath") libraryPath = value;
         else if (key == "nickname") nickname = value;
         else if (key == "theme" && ParseInt(value, i)) theme = std::clamp(i, 0, 2);
@@ -706,6 +711,7 @@ bool AppSettings::Load(const std::filesystem::path& file) {
     if (dlssFrameGen != 2 && dlssFrameGen != 3 && dlssFrameGen != 4) dlssFrameGen = 0;
     dlssModel = std::clamp(dlssModel, 0, 3);
     rtaoRays = std::clamp(rtaoRays, 1, 64);
+    rtgi = std::clamp(rtgi, 0, 3);
     ptSamples = std::clamp(ptSamples, 1, 4);
     ptBounces = std::clamp(ptBounces, 1, 6);
     dofAperture = std::clamp(dofAperture, 0.2f, 3.0f);
@@ -830,6 +836,7 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "dlssModel=%s\n", kDlssModels[std::clamp(dlssModel, 0, 3)]);
     std::fprintf(f, "dlssRayReconstruction=%d\n", dlssRayReconstruction ? 1 : 0);
     std::fprintf(f, "rtaoRays=%d\n", rtaoRays);
+    std::fprintf(f, "rtgi=%d\n", rtgi);
     std::fprintf(f, "ptSamples=%d\n", ptSamples);
     std::fprintf(f, "ptBounces=%d\n", ptBounces);
     std::fprintf(f, "dof=%d\ndofAperture=%.3f\n", dof ? 1 : 0, dofAperture);

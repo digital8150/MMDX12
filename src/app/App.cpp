@@ -277,6 +277,13 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             else LOG_WARN("unknown --volumetric-mode value: %s (want froxel|march)", v.c_str());
         } else if (arg == L"--rtao-rays") {
             opt.rtaoRays = _wtoi(next().c_str());
+        } else if (arg == L"--rtgi") {
+            const std::string v = ToLowerAscii(WideToUtf8(next()));
+            if (v == "off" || v == "0") opt.rtgi = 0;
+            else if (v == "low" || v == "1") opt.rtgi = 1;
+            else if (v == "medium" || v == "2") opt.rtgi = 2;
+            else if (v == "high" || v == "3") opt.rtgi = 3;
+            else LOG_WARN("unknown --rtgi value: %s (want off|low|medium|high)", v.c_str());
         } else if (arg == L"--volumetric-ms") {
             opt.volumetricMs = _wtoi(next().c_str()) != 0 ? 1 : 0;
         } else if (arg == L"--bloom-conv") {
@@ -646,6 +653,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.volumetricDensity > 0.0f) settings_.volumetricDensity = std::clamp(options_.volumetricDensity, 0.25f, 4.0f);
     if (options_.volumetricMode >= 0) settings_.volumetricMode = std::clamp(options_.volumetricMode, 0, 1);
     if (options_.rtaoRays >= 0) settings_.rtaoRays = std::clamp(options_.rtaoRays, 1, 64);
+    if (options_.rtgi >= 0) settings_.rtgi = options_.rtgi;
     if (options_.volumetricMs >= 0) settings_.volumetricMultiScatter = options_.volumetricMs != 0;
     if (options_.bloomConv >= 0) settings_.bloomConvolution = options_.bloomConv != 0;
     if (options_.bloomKernel >= 0) {
@@ -888,6 +896,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.volumetricDensity > 0.0f) settings_.volumetricDensity = persisted.volumetricDensity;
     if (options_.volumetricMode >= 0) settings_.volumetricMode = persisted.volumetricMode;
     if (options_.rtaoRays >= 0) settings_.rtaoRays = persisted.rtaoRays;
+    if (options_.rtgi >= 0) settings_.rtgi = persisted.rtgi;
     if (options_.volumetricMs >= 0) settings_.volumetricMultiScatter = persisted.volumetricMultiScatter;
     if (options_.bloomConv >= 0) settings_.bloomConvolution = persisted.bloomConvolution;
     if (options_.bloomKernel >= 0) {
@@ -1900,6 +1909,8 @@ void App::ApplyRenderSettings() {
     rs.dlssModel = (DlssModel)settings_.dlssModel;
     rs.dlssRayReconstruction = settings_.dlssRayReconstruction;
     rs.rtaoRays = (uint32_t)settings_.rtaoRays;
+    rs.rtgiPaths = settings_.rtgi <= 0 ? 0u : 1u << (settings_.rtgi - 1);   // 1, 2, 4
+    rs.rtgiBounces = 2;
     rs.ptSamples = (uint32_t)settings_.ptSamples;
     rs.ptBounces = (uint32_t)settings_.ptBounces;
     rs.dof = settings_.dof;

@@ -196,6 +196,9 @@ struct SceneConstants {               // b0, kSceneCbSize-byte slot per frame
     // 0 coverage leaves every frame byte-identical). cloudParams2 = (scaleKm, windOffsetX_km, windOffsetZ_km, 0).
     DirectX::XMFLOAT4 cloudParams;
     DirectX::XMFLOAT4 cloudParams2;
+    // Real-time GI (RtgiPass): x = SrvHeap index of the result (rgb = mean incoming radiance, a = view z; negative = off:
+    // the shaders keep the sky / ground ambient), y = SrvHeap index of its normals, zw = its size in texels.
+    DirectX::XMFLOAT4 rtgiParams;
 };
 static_assert(sizeof(SceneConstants) <= kSceneCbSize, "SceneConstants layout");
 

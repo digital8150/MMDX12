@@ -166,6 +166,11 @@ struct RenderSettings {
     float ssaoRadius = 2.2f;         // MMD units (1 unit ~ 8 cm)
     uint32_t rtaoRays = 4;   // RTAO rays per half-res pixel per frame (1..64)
     float rtaoHistoryMax = 32.0f;   // RTAO temporal history length cap (frames)
+    // Real-time ray-traced GI (RayTraced path): paths per half-res pixel per frame, 0 = off. It replaces the ambient fill
+    // and the ambient occlusion, and lights stage materials with the path tracer's sun (docs/dev/renderer.md).
+    uint32_t rtgiPaths = 0;
+    uint32_t rtgiBounces = 2;        // last frame's result carries the bounces after these
+    float rtgiHistoryMax = 32.0f;    // temporal history length cap (frames)
     float ssaoIntensity = 0.85f;     // 0..1 blend toward the occluded value
     bool ssr = true;
     float floorGloss = 0.35f;        // reflectivity of upward-facing stage surfaces

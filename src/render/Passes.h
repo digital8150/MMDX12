@@ -207,6 +207,32 @@ private:
     bool idTried_ = false;   // pipeId_ is built on the first frame with an ID target
 };
 
+// Real-time ray-traced global illumination (RayTraced path, RenderSettings::rtgiPaths > 0): the diffuse light reaching the
+// visible surfaces, traced and denoised at half resolution before the scene pass, whose shaders read it in place of the
+// sky / ground ambient fill. Renderer::RecordScene calls Prepare first and puts the result into
+// SceneConstants::rtgiParams; Execute runs when that is set.
+class RtgiPass final : public IRenderPass {
+public:
+    const char* Name() const override { return "RTGI"; }
+    bool CreatePipelines(Dx12Context& ctx, const std::filesystem::path& shaderDir, uint32_t msaa) override;
+    void OnResize(Dx12Context& ctx, RenderTargets&) override { ReleaseTargets(ctx); }   // Prepare makes them on use
+    void ReleaseTargets(Dx12Context& ctx) override;
+    // Makes the targets when needed. Returns SceneConstants::rtgiParams for this frame (x < 0 = unavailable).
+    DirectX::XMFLOAT4 Prepare(Dx12Context& ctx, const RenderTargets& targets);
+    void Execute(PassContext& pc) override;
+
+private:
+    static constexpr uint32_t kSrvs = 3;   // out_, normal_[0], normal_[1]
+    ComputePipeline trace_, temporal_, settle_, atrous_;
+    Texture raw_, motion_, slowTmp_, filterA_, filterB_;
+    Texture out_;                    // rgb = mean incoming radiance, a = view z
+    Texture normal_[2], z_[2];       // the primary surfaces of this and the previous frame
+    Texture slow_[2], fast_[2];      // the two histories, a = length
+    uint32_t srv_ = DescriptorHeap::kInvalid;
+    uint32_t cur_ = 0;
+    bool histValid_ = false;
+};
+
 class SsaoPass final : public IRenderPass {
 public:
     const char* Name() const override { return "SSAO"; }

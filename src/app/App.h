@@ -244,6 +244,7 @@ struct AppOptions {
     float volumetricDensity = -1.0f;                 // --volumetric-density (< 0 = settings)
     int volumetricMode = -1;                         // --volumetric-mode froxel|march (-1 = settings)
     int rtaoRays = -1;                               // --rtao-rays (-1 = settings)
+    int rtgi = -1;                                   // --rtgi off|low|medium|high (-1 = settings)
     int volumetricMs = -1;                           // --volumetric-ms 0|1 (-1 = settings)
     int offlineVolumetric = -1;                      // --offline-volumetric single|full (-1 = settings)
     std::string lut;           // --lut <substr|none>: override for this run (resolved against the LUT list)

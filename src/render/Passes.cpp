@@ -2654,7 +2654,9 @@ void SsaoPass::Execute(PassContext& pc) {
     RenderTargets& t = pc.targets;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
     t.ao = nullptr;
-    if (pc.path == RenderPath::PathTraced || !pc.settings.ssao || !out_) {
+    // real-time GI traces the occlusion itself: a second one on top would darken the direct light as well
+    const bool rtgi = pc.sceneConstantsCpu && pc.sceneConstantsCpu->rtgiParams.x >= 0.0f;
+    if (pc.path == RenderPath::PathTraced || rtgi || !pc.settings.ssao || !out_) {
         histValid_ = false;
         return;
     }

@@ -190,6 +190,10 @@ bool Renderer::Initialize(Dx12Context& ctx, const std::filesystem::path& shaderD
     passes_.push_back(std::make_unique<MmeOffscreenPass>());
     // S7c: the clustered light cull (a no-op unless the frame has more than kClusterMinLights lights)
     passes_.push_back(std::make_unique<LightCullPass>());
+    // Real-time GI: before the scene pass, whose shaders read it (a no-op unless RenderSettings::rtgiPaths is set)
+    auto* rtgiPass = new RtgiPass();
+    rtgiPass_ = rtgiPass;
+    passes_.push_back(std::unique_ptr<RtgiPass>(rtgiPass));
     auto* scenePass = new ScenePass();
     scenePass_ = scenePass;   // S5: the stage screen camera feeds draw through it (owned by passes_)
     passes_.push_back(std::unique_ptr<ScenePass>(scenePass));
@@ -1393,6 +1397,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.goboParams = {-1.0f, 0.0f, 0.0f, 0.0f};         // S7b: no gobos unless RecordScene filled the table
     // S8b: no screen lights unless RecordScene filled the table (a feed / extra view / RenderToImage keeps -1)
     sc.screenLightParams = {-1.0f, 0.0f, -1.0f, 0.0f};
+    sc.rtgiParams = {-1.0f, -1.0f, 0.0f, 0.0f};   // RecordScene sets it for the ray-traced main view
 }
 
 uint32_t Renderer::FillGpuLights(const LightParams& light, GpuLight* out, const std::vector<int>* spotSlices,
@@ -1903,6 +1908,8 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
     if (rt) {
         UpdateEmissiveTable(cbSlot);
         sc.emissiveParams = emissiveParams_;
+        if (rtgiPass_ && path == RenderPath::RayTraced && settings_.rtgiPaths > 0)
+            sc.rtgiParams = rtgiPass_->Prepare(*ctx_, targets_);
         memcpy(sceneCbMapped_ + (size_t)cbSlot * kSceneCbSize, &sc, sizeof(sc));
     }
     const bool quad = !offscreen && !view.extraViews.empty() && path == RenderPath::Raster;
