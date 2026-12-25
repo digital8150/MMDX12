@@ -324,7 +324,8 @@ bool TraceScene(float3 o, float3 d, float tMin, inout uint rng, float lod, out S
 #endif
         s.emission = (s.character || packShaded)
                          ? 0.0
-                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kAmbientEmission;
+                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity *
+                               ((g.flags & MAT_MIRROR) != 0 ? 0.0 : kAmbientEmission);   // a mirror has no glow of its own
         // AutoLuminous (そぼろ) / S5 screens: the emission terms the emissive-triangle pick table samples as well (see
         // emissive_nee.hlsli). Kept apart from the ambient term: only this part takes the emissive MIS weight.
         s.tableEmission = EmissionAt(g, SrgbToLinear(saturate(tex.rgb)), 0.0, false);
@@ -702,6 +703,11 @@ float3 PunctualUnshadowed(Surf s, uint li, bool toon, out float3 ld, out float d
 static const uint kGiAllLights = 64u;
 static const uint kGiCdfSamples = 4u;
 
+// The diffuse albedo a light sample multiplies. A plain surface splits its light between the lobes ((1 - pSpec) here,
+// pSpec in the specular one); a PBR record's lobes carry their own energy (pSpec only picks the continuation, which
+// divides by it): the full diffuse x AO, as in EmissiveLighting / SkyLighting and the path tracer.
+float3 DirectDiffuse(Surf s, float pSpec) { return s.pbr ? s.pb.diffuse * s.pb.ao : (1.0 - pSpec) * s.albedo; }
+
 // One punctual light's direct contribution at s: its unshadowed irradiance (PI * colour * atten * diff) and its
 // specular NEE radiance, both through the light's shadow ray (and the medium between). None of the picking weights:
 // the caller applies them.
@@ -764,7 +770,8 @@ void PunctualOne(Surf s, PtLight l, uint lightIndex, float3 V, bool toon, float 
                                           : l.color;
     if (evalDiff) diffIrradiance = PI * lc * atten * diff * vis;
     if (evalSpec)
-        specRadiance = pSpec * lc * atten * vis * (s.pbr ? PtPbrEvalSpecular(s.pb, V, ld) : (1.0 / omega));
+        specRadiance = lc * atten * vis *
+                       (s.pbr ? PtPbrEvalSpecular(s.pb, V, ld) * saturate(dot(s.pb.N, ld)) : (pSpec / omega).xxx);
 }
 
 // S8a: emissive-triangle next-event estimation at a shading point (one sample, IN ADDITION to the sun / punctual NEE):
@@ -792,12 +799,12 @@ float3 EmissiveLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mod
                       MediumShadowT(po, wi, max(es.dist - 0.05, 0.0), rng);
     // The BSDF the path's own continuation (or the cache read) applies, so both halves of the MIS estimate one integral:
     //   diffuse: cosine-sampled, weight albedo (x AO for a record, x kToonIndirect for a character's first diffuse
-    //   bounce); a record's continuation divides by its probability (the full lobe), the plain one does not ((1 - pSpec)),
-    //   and the cache read scales it by (1 - pSpec) for both (a flat face's cache fill is the full lobe);
+    //   bounce); a record's continuation divides by its probability and its cache read is not scaled (the full
+    //   lobe), the plain one does not / is ((1 - pSpec)); a flat face's cache fill is the full lobe;
     //   specular: a record's VNDF sample is the full GGX lobe (PbrSpecCosine), the plain cone is pSpec / omega.
     const float3 baseDiffuse = (s.pbr ? s.pb.diffuse * s.pb.ao : s.albedo) * (toonDiffuse ? kToonIndirect : 1.0);
     const bool flatFill = mode == 1 && s.character && s.flat;
-    const float diffuseShare = flatFill ? 1.0 : ((s.pbr && mode != 1) ? 1.0 : 1.0 - pSpec);
+    const float diffuseShare = flatFill ? 1.0 : (s.pbr ? 1.0 : 1.0 - pSpec);
     const float3 fd = diffuseShare * baseDiffuse / PI * cosS;
     float3 fs = 0.0;
     if (flatFill) {
@@ -834,7 +841,7 @@ float3 SkyLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mode, in
     const float vis = EmissiveVisible(po, wi, 1e7, max(Rand(rng), 0.004)) * MediumShadowT(po, wi, 1e4, rng);
     const float3 baseDiffuse = (s.pbr ? s.pb.diffuse * s.pb.ao : s.albedo) * (toonDiffuse ? kToonIndirect : 1.0);
     const bool flatFill = mode == 1 && s.character && s.flat;
-    const float diffuseShare = flatFill ? 1.0 : ((s.pbr && mode != 1) ? 1.0 : 1.0 - pSpec);
+    const float diffuseShare = flatFill ? 1.0 : (s.pbr ? 1.0 : 1.0 - pSpec);
     const float3 fd = diffuseShare * baseDiffuse / PI * cosS;
     float3 fs = 0.0;
     if (flatFill) {
@@ -1285,7 +1292,7 @@ float3 FresnelGlint(Surf s, float3 V, inout uint rng) {
 // stage, the punctual lights. `pSpec` is the probability of the specular continuation.
 float3 CameraDirect(Surf s, float3 V, float pSpec, inout uint rng) {
     float3 c = s.emission;
-    if (s.pbr) {
+    if (s.pbr && s.character) {
         // PBR record: MMD sun structure with GGX, like the raster / PT. No texture-hue skin heuristic here
         // (SkinWeight thresholds the mip-filtered base texture: blocky translucency patches on mapped skin); the
         // record's SKIN model carries its own SSS term.
@@ -1303,12 +1310,17 @@ float3 CameraDirect(Surf s, float3 V, float pSpec, inout uint rng) {
         float3 L = -gLightDir;
         float ndl = dot(s.n, L);
         if (!LightOff(kLightOffSun) && ndl > 0.0 && dot(s.faceN, L) > 0.0)
-            c += (1.0 - pSpec) * (s.pbr ? s.pb.diffuse : s.albedo) / PI * SunIrradiance() * ndl * SunVisibility(s, rng);
+        {
+            const float3 vis = SunVisibility(s, rng);
+            c += DirectDiffuse(s, pSpec) / PI * SunIrradiance() * ndl * vis;
+            if (s.pbr && pSpec > 0.0)   // a stage record's sun highlight, at the raster path's strength
+                c += PtPbrEvalSpecular(s.pb, V, L) * SrgbToLinear(gLightColor) * (gSunIntensity * ndl) * vis;
+        }
     }
     if (gNumLights >= 1.0) {
         float3 diffE = 0, specR = 0;
-        PunctualLighting(s, V, s.character || s.pbr, pSpec, rng, diffE, specR);
-        c += (1.0 - pSpec) * (s.pbr ? s.pb.diffuse : s.albedo) / PI * diffE + specR;
+        PunctualLighting(s, V, s.character, pSpec, rng, diffE, specR);
+        c += DirectDiffuse(s, pSpec) / PI * diffE + specR;
     }
     return c;
 }
@@ -2048,7 +2060,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
             float3 diffE = 0, specR = 0;
             if (gNumLights >= 1.0)
                 PunctualLighting(s, V, false, pSpec, rng, diffE, specR);
-            radiance += T * (hitEmission + (1.0 - pSpec) * (isPbrHit ? s.pb.diffuse : s.albedo) / PI * (sunE + diffE) + specR);
+            radiance += T * (hitEmission + DirectDiffuse(s, pSpec) / PI * (sunE + diffE) + specR);
             // S8a: the emissive triangles' direct light at the bounce vertex too (the same additive scheme as PT)
             if (EmissiveOn()) radiance += T * EmissiveLighting(s, V, pSpec, false, emisMode, rng);
             if (SkyEnvOn()) radiance += T * SkyLighting(s, V, pSpec, false, emisMode, rng);
@@ -2068,7 +2080,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                 }
                 float3 indAlbedo = isPbrHit ? s.pb.diffuse : s.albedo;
                 float indScale = (isPbrHit ? s.pb.ao : 1.0) * (toonSurf ? kToonIndirect : 1.0);
-                radiance += T * (1.0 - pSpec) * indAlbedo * indScale * Eic / PI;
+                radiance += T * (isPbrHit ? 1.0 : 1.0 - pSpec) * indAlbedo * indScale * Eic / PI;
                 if (Rand(rng) >= pSpec) break;
                 float3 sd;
                 if (isPbrHit) {

@@ -338,7 +338,8 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                     // S6b: a surface pack that shades this stage material owns its surface like a character's, so the
                     // engine's ambient-only stage term stays out (the pack composes its own direct term below).
                     if (!screenMat && !isPtPackHit) {
-                        radiance += throughput * SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kAmbientEmission;
+                        if ((g.flags & MAT_MIRROR) == 0)   // a mirror shows what it reflects, not a glow of its own
+                            radiance += throughput * SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kAmbientEmission;
                         emission += EmissionAt(g, hitTexLin, 0.0, false);
                     }
                     // S2a: a stage material's PBR emissive (KHR_materials_emissive_strength, HDR) is visible to a
@@ -592,6 +593,10 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
             float cosV = saturate(dot(n, -dir));
             float pSpec = refl > 0.001 ? saturate(refl + (1.0 - refl) * pow(1.0 - cosV, 5.0) * refl) : 0.0;
             if (isPbrHit) pSpec = PtPbrSpecProb(pbr, -dir);
+            // What a light sample adds: a plain surface splits its light between the lobes, (1 - pSpec) / pSpec. A PBR
+            // record's lobes carry their own energy (pSpec only picks the continuation, which divides by it), so its
+            // direct light is the full diffuse x AO plus the full GGX lobe, as its emissive / sky samples are.
+            const float3 directDiffuse = isPbrHit ? pbr.diffuse * pbr.ao : (1.0 - pSpec) * albedo;
 
             // sun next-event estimation (diffuse lobe)
             float3 L = -gLightDir;
@@ -604,7 +609,10 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                                     ? TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5, 0xFFu)
                                     : float3(1, 1, 1);
                 float3 visFactor = ShadowTransmissionRgb(saturate(rawVis), gSunShadowParams.z, gSunShadowColor.rgb);
-                radiance += throughput * (1.0 - pSpec) * (isPbrHit ? pbr.diffuse : albedo) / PI * SunIrradiance() * ndl * visFactor;
+                radiance += throughput * directDiffuse / PI * SunIrradiance() * ndl * visFactor;
+                if (isPbrHit && pSpec > 0.0)   // the record's sun highlight, at the raster path's strength
+                    radiance += throughput * PtPbrEvalSpecular(pbr, -dir, L) * SrgbToLinear(gLightColor) *
+                                (gSunIntensity * ndl) * visFactor;
             }
 
             // punctual-light NEE (one light per bounce: S7a power CDF when the frame has one, else uniform)
@@ -713,11 +721,11 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                                               ? l.color * GoboSample(GoboOf(li), pos, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
                         if (evalDiff) {
-                            radiance += throughput * (1.0 - pSpec) * (isPbrHit ? pbr.diffuse : albedo) * lc * shadowFactor * atten * diff * pickWeight;
+                            radiance += throughput * directDiffuse * lc * shadowFactor * atten * diff * pickWeight;
                         }
                         if (evalSpec) {
-                            if (isPbrHit)   // GGX (the lobe already carries N.L)
-                                radiance += throughput * pSpec * lc * shadowFactor * atten *
+                            if (isPbrHit)   // GGX (PbrSpecularGGX leaves N.L to its caller)
+                                radiance += throughput * lc * shadowFactor * atten * saturate(dot(pbr.N, ld)) *
                                             PtPbrEvalSpecular(pbr, -dir, ld) * pickWeight;
                             else
                                 radiance += throughput * pSpec * lc * shadowFactor * atten * (pickWeight / omega);
