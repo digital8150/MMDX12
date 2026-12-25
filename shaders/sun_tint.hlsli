@@ -2,7 +2,7 @@
 // feeds, planar reflections, the raster haze). ShadowPass draws the transmissive casters of every cascade into one map
 // (three tiles side by side) instead of the depth map: rgb = the product of what each sheet lets through (the shadow
 // rays' rule, pbr_common.hlsli TransmissiveTintAt), a = the depth of the sheet nearest to the sun.
-// Only a receiver behind that sheet is tinted. gSunShadowParams.w = 1 + the map's SRV index, 0 = no glass in the frame.
+// Only a receiver behind that sheet is tinted; one between two sheets takes the colour of both (the map has one layer). gSunShadowParams.w = 1 + the map's SRV index, 0 = no glass in the frame.
 #ifndef SUN_TINT_HLSLI
 #define SUN_TINT_HLSLI
 

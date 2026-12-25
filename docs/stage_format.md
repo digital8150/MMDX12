@@ -430,7 +430,7 @@ get a reflection per frame).
   their own reflection render.
 * **Flat glass** (raster, #31): a material with transmission > 0 whose triangles are coplanar (the same 1 % test; curved
   glass is skipped silently) is a candidate for the same two slots. Its reflection is weighted by the interface Fresnel
-  instead of a tint, and every visible mirror goes before glass (a mirror at `alpha` 0 takes no slot). `"mirror": false` on
+  instead of a tint, and every mirror that covers more than a speck of the screen goes before glass (a mirror at `alpha` 0 takes no slot). `"mirror": false` on
   the pane keeps it from asking for one: a stained window hardly shows its reflection, and each costs a scene render. RT / PT / GI reflect glass through their own paths (unchanged).
 * Zero cost without a mirror or flat glass material: no textures are created, no extra scene render runs, and the frame
   is identical.

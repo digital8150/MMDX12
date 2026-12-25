@@ -316,8 +316,9 @@ struct PackParticleShadeIn {
     follows the stage lighting; `PackAmbient()` is only the ground colour).
   - `PackSunShadow(worldPos)`: Sun shadow visibility factor in [0, 1], from the scene's cascaded shadow map in
     raster camera views and from a ray query against the scene TLAS in ray-traced / path-traced frames and offline GI;
-    1 where no shadow covers the point. Light through glass counts with its brightness here; `PackSunLight` carries
-    its colour as well (ray-traced / path-traced frames and offline GI).
+    1 where no shadow covers the point. In ray-traced / path-traced frames and offline GI light through glass counts with
+    its brightness here, and `PackSunLight` carries its colour as well. In raster frames glass does not change either:
+    the sun reaches a pack behind it at full strength and uncoloured.
   - `PackSunLight(posWorld)`, `PackPunctualCount()`, `PackPunctualLight(i, posWorld)` (`world.lights`): The scene's
     direct lights as `PackLightSample { L, radiance }`, where `radiance` already includes colour, intensity, distance
     falloff, spot cone and visibility (see §6.5).

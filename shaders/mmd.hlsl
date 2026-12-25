@@ -1426,6 +1426,9 @@ SunTintOut VSSunTint(VSIn v) {
 }
 
 float4 PSSunTint(SunTintOut i, bool towardSun : SV_IsFrontFace) : SV_Target0 {
+    // a hole in the glass does not colour the light (CandidateAlpha of the shadow rays, PSShadowAlpha of the depth map)
+    const float4 tex = (gFlags & MAT_HAS_TEXTURE) ? gTexture.Sample(gWrap, i.uv) : float4(1, 1, 1, 1);
+    if (gDiffuse.a * tex.a < 0.5) discard;
     const bool front = !towardSun;   // a shadow ray runs from the receiver to the sun: it meets the other side
     PbrSetUvGradients(ddx(i.uv), ddy(i.uv));
     const GpuPbrMaterial m = PbrLoadMaterial(gPbrSrv, gPbrIndex);

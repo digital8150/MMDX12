@@ -79,7 +79,8 @@
     Render cannot differ and studio edits never reach play mode. The effects panel edits it (one `LookCommand` undo step per
     switch / drag, `StudioCommitLookEdit`); PMM import and a fog stage's rig write it; `DrawStudio` re-applies after undo / MCP.
     A project without a saved look starts from `StudioStartLook` (play mode's choices with shadows, AO, SSR and RTGI
-    on). CLI effect flags win for the run (`ApplyRunLook`). A new look field also needs the GI path: `MakeJobDesc` ->
+    on). CLI effect flags win for the run (`ApplyRunLook`)
+    and are not saved (`WithoutRunLook`: list a new look field there too). A new look field also needs the GI path: `MakeJobDesc` ->
     `OfflineJobDesc` (exposure, LUT, outlines, bloom strength / threshold go through `CSFinalize`; the bloom's radius, energy blend
     and depth mask have no GI counterpart). Shadows are always on: the self-shadow track is their switch.
   - Viewport quality: the play graphics preset (`--quality`) never reaches the studio; `ApplyRenderSettings` pins 4x+ MSAA,

@@ -667,7 +667,8 @@ private:
     void StudioSetViewportSpeed(int resolution, int upscaler, int frameGen);
     std::string StudioViewportSpeedLabel();   // "67% · DLSS · 2x"
     void DrawStudioViewportSpeed(float right, float y);   // the pill left of the renderer pill + its popup
-    void StudioCommitLookEdit();   // an effects panel edit becomes one undo step when the control is released
+    // an effects panel edit becomes one undo step when the control is released (`now`: at once, before a save / close)
+    void StudioCommitLookEdit(bool now = false);
     void StudioSetViewportRenderer(int choice);        // settings_.studioRenderer + save (the transport combo's setter)
     void StudioTogglePhysics();                        // the transport's ##physics body
     void StudioSetLightSource(int source);             // 0 VMD link on, 1 preset lights, 2 custom (VMD link off)
@@ -729,6 +730,7 @@ private:
     void StudioPossess(bool on);
     void StudioViewportCameraHandles(bool hovered);  // eye / target handles of the camera (free view, camera selected)
     std::string iniPath_;                            // ImGui ini (panel layout); must outlive the context
+    std::optional<std::pair<ScreenLook, ScreenLook>> studioRunLook_;   // the project's look before / after ApplyRunLook
     std::optional<ScreenLook> studioLookBefore_;    // the project's look before the running effects panel edit
     ScreenLook appliedLook_;                        // the look ApplyRenderSettings last gave the renderer
     int lobbyVideoRenderer_ = -1;                   // the lobby dialog's renderer while the studio's dialog uses its own

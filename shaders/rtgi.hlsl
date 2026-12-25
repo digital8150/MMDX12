@@ -110,9 +110,12 @@ GiVertex MeshVertex(RtHit hit, RtGeometry g, float3 dir, float lod) {
     return v;
 }
 
-// The closest surface along a ray, looking through glass: every pane crossed multiplies `tint`. False = the sky.
-bool TraceSurface(float3 origin, float3 dir, float tMin, float alpha, float lod, out GiVertex v, inout float3 tint) {
+// The closest surface along a ray, looking through glass: every pane crossed multiplies `tint` and sets `glass`.
+// False = the sky.
+bool TraceSurface(float3 origin, float3 dir, float tMin, float alpha, float lod, out GiVertex v, inout float3 tint,
+                  out bool glass) {
     v = (GiVertex)0;
+    glass = false;
     float travelled = 0.0;
     [loop] for (uint i = 0u; i <= kGiGlassCrossings; ++i) {
         float tMax = 1e5;
@@ -130,6 +133,7 @@ bool TraceSurface(float3 origin, float3 dir, float tMin, float alpha, float lod,
         }
         const RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
         if ((g.flags & RTG_TRANSMISSIVE) != 0 && g.pbrIndex != 0xFFFFFFFFu && i < kGiGlassCrossings) {
+            glass = true;
             tint *= TransmissiveShadowTint(g, hit.prim, hit.bary, dir, hit.frontFace);
             if (dot(tint, 1.0) <= 1e-4) break;   // absorbed: a black vertex
             travelled += hit.t;
@@ -206,8 +210,9 @@ float3 DirectLight(float3 pos, float3 n, float3 faceN, uint flags, inout uint rn
 }
 
 // Light sampling of the emitters (screens, AutoLuminous, PBR emissive) and of the Physical / image sky, weighted
-// against the cosine-sampled ray that continues the path (MIS). Same unit as DirectLight.
-float3 SampledEmitters(float3 pos, float3 n, float3 faceN, inout uint rng) {
+// against the cosine-sampled ray that continues the path (MIS). `last` = no ray continues it: the full weight.
+// Same unit as DirectLight.
+float3 SampledEmitters(float3 pos, float3 n, float3 faceN, bool last, inout uint rng) {
     float3 e = 0.0;
     if (EmissiveOn()) {
         EmissiveSample es;
@@ -216,7 +221,7 @@ float3 SampledEmitters(float3 pos, float3 n, float3 faceN, inout uint rng) {
             const float cosS = dot(n, wi);
             const float3 Le = EmissiveSampleRadiance(es.tri, es.uv, 2.0);
             if (any(Le > 0.0))
-                e += Le * (cosS / PI * es.weight * MisWeightLight(es.pdf, cosS / PI) *
+                e += Le * (cosS / PI * es.weight * (last ? 1.0 : MisWeightLight(es.pdf, cosS / PI)) *
                            EmissiveVisible(OffsetRayOrigin(pos, faceN), wi, es.dist, max(Rand(rng), 0.004)));
         }
     }
@@ -227,7 +232,7 @@ float3 SampledEmitters(float3 pos, float3 n, float3 faceN, inout uint rng) {
             const float cosS = dot(n, wi);
             if (cosS > 0.0 && dot(faceN, wi) > 0.0) {
                 const float3 vis = TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), wi, 1e5, 0xFFu);
-                e += SkyColor(wi) * vis * (cosS / PI / pdf * MisWeightLight(pdf, cosS / PI));
+                e += SkyColor(wi) * vis * (cosS / PI / pdf * (last ? 1.0 : MisWeightLight(pdf, cosS / PI)));
             }
         }
     }
@@ -254,7 +259,7 @@ bool LastFrameGi(GiVertex v, out float3 gi) {
 
 // One path: the radiance arriving at (pos, n) along a cosine-distributed direction, plus the light samples at pos.
 float3 GiPath(float3 pos, float3 n, float3 faceN, float2 u, inout uint rng) {
-    float3 sum = SampledEmitters(pos, n, faceN, rng);
+    float3 sum = SampledEmitters(pos, n, faceN, false, rng);
     float3 thr = 1.0;
     float3 dir = CosineSampleHemisphere(u, n);
     float pdf = max(dot(dir, n), 0.0) / PI;
@@ -266,7 +271,8 @@ float3 GiPath(float3 pos, float3 n, float3 faceN, float2 u, inout uint rng) {
     [loop] for (uint step = 0u; step < bounces + 2u; ++step) {
         GiVertex v;
         float3 tint = 1.0;
-        const bool hit = TraceSurface(origin, dir, 0.0, max(Rand(rng), 0.004), 2.0, v, tint);
+        bool glass;
+        const bool hit = TraceSurface(origin, dir, 0.0, max(Rand(rng), 0.004), 2.0, v, tint, glass);
         thr *= tint;
         if (!hit) {
             const float w = SkyEnvOn() && pdf > 0.0 ? MisWeightBsdf(pdf, SkyEnvPdf(dir)) : 1.0;
@@ -274,7 +280,8 @@ float3 GiPath(float3 pos, float3 n, float3 faceN, float2 u, inout uint rng) {
         }
         if (any(v.emission > 0.0)) {
             float w = 1.0;
-            if (pdf > 0.0 && EmissiveOn() && v.mesh && v.frontFace && EmissiveBase(v.geometryId) != 0xFFFFFFFFu) {
+            // behind glass the light sample found nothing (EmissiveVisible): this ray is the whole estimate
+            if (!glass && pdf > 0.0 && EmissiveOn() && v.mesh && v.frontFace && EmissiveBase(v.geometryId) != 0xFFFFFFFFu) {
                 const float pl = EmissiveHitPdf(v.geometryId, v.prim, v.pos, from);
                 if (pl > 0.0) w = MisWeightBsdf(pdf, pl);
             }
@@ -292,8 +299,9 @@ float3 GiPath(float3 pos, float3 n, float3 faceN, float2 u, inout uint rng) {
         sum += thr * DirectLight(v.pos, v.n, v.faceN, v.flags, rng);
         float3 older;
         if (LastFrameGi(v, older)) return sum + thr * older;
-        if (++b >= bounces) return sum;
-        sum += thr * SampledEmitters(v.pos, v.n, v.faceN, rng);
+        const bool last = ++b >= bounces;
+        sum += thr * SampledEmitters(v.pos, v.n, v.faceN, last, rng);
+        if (last) return sum;
         dir = CosineSampleHemisphere(float2(Rand(rng), Rand(rng)), v.n);
         pdf = max(dot(dir, v.n), 0.0) / PI;
         if (dot(dir, v.faceN) <= 0.0) return sum;
@@ -317,7 +325,8 @@ void CSRtgi(uint3 id : SV_DispatchThreadID) {
     const float3 dir = normalize(mul(normalize(vv.xyz / vv.w), (float3x3)gInvView));
     GiVertex v;
     float3 tint = 1.0;
-    if (!TraceSurface(gEyePos, dir, gNearZ, 0.5, 2.0, v, tint) || v.t <= 0.0) {
+    bool glass;
+    if (!TraceSurface(gEyePos, dir, gNearZ, 0.5, 2.0, v, tint, glass) || v.t <= 0.0) {
         gGiOut[p] = 0.0;
         gNormalOut[p] = 0.0;
         gZOut[p] = 0.0;
@@ -334,7 +343,7 @@ void CSRtgi(uint3 id : SV_DispatchThreadID) {
         const float3 r = reflect(seenDir, mn);
         GiVertex next;
         float3 behind = 1.0;
-        if (dot(r, v.faceN) <= 0.0 || !TraceSurface(OffsetRayOrigin(v.pos, v.faceN), r, 0.0, 0.5, 2.0, next, behind) ||
+        if (dot(r, v.faceN) <= 0.0 || !TraceSurface(OffsetRayOrigin(v.pos, v.faceN), r, 0.0, 0.5, 2.0, next, behind, glass) ||
             next.t <= 0.0) break;   // t = 0: glass in the mirror took all the light, there is no surface (its normal is 0)
         mirrorPlane[mirrors++] = float4(mn, dot(mn, v.pos));
         v = next;

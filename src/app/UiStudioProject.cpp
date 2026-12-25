@@ -143,6 +143,7 @@ void App::StudioRequest(StudioAction a, const std::filesystem::path& file) {
         StudioRequest(StudioAction::OpenFile, picked);
         return;
     }
+    StudioCommitLookEdit(true);   // a slider still held counts as an unsaved change
     if (studio_ && studio_->Dirty()) {
         studioPending_ = a;
         studioPendingFile_ = file;
@@ -220,7 +221,8 @@ ProjectData App::StudioProjectData() const {
     pd.physicsEnv = d.physicsEnv;  // the gravity and the wind
     pd.mmePost = d.mmePost;   // M6b: the project's own MME post stack
     pd.effects = d.effects;   // Version 3: the project's own effect stack
-    pd.look = d.look;         // its screen effects
+    // its screen effects; what the command line set for this run is not the project's
+    pd.look = studioRunLook_ ? WithoutRunLook(d.look, studioRunLook_->first, studioRunLook_->second) : d.look;
     pd.worlds = d.worlds;     // Version 3: the project's world entities
     pd.stages = d.stages;     // Version 4: the project's MMDX stage entities
     pd.cameras = d.cameras;   // Version 5: the extra cameras (keys only; light / shadow / focus stay the main camera)
@@ -264,6 +266,7 @@ bool App::StudioSave(bool saveAs) {
 }
 
 bool App::StudioSaveTo(const std::filesystem::path& file) {
+    StudioCommitLookEdit(true);
     StudioDoc& d = *studio_;
     std::filesystem::path target = std::filesystem::absolute(file);
     if (target.extension().empty()) target += kProjectExtension;

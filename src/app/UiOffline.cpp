@@ -1352,6 +1352,7 @@ void App::ExecuteSystemShutdown() {
     }
     // Before Windows is told: the session may end at any moment after that.
     settings_.Save(settingsPath_);
+    StudioCommitLookEdit(true);
     if (studio_ && studio_->Dirty() && !StudioAutosave(true, true)) {
         LOG_ERROR("system shutdown stopped: the recovery file could not be written");
         toast_ = {Tr("시스템을 종료하지 못했습니다"), Tr("저장하지 않은 스튜디오 작업을 복구 파일에 쓰지 못했습니다"), {}, true,

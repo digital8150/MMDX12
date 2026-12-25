@@ -1139,8 +1139,10 @@ void Renderer::EnsureSunTint(const FrameView& view) {
     const float white[4] = {1, 1, 1, 1};
     if (!targets_.sunTint.Create(*ctx_, kTile * kShadowCascades, kTile, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                  D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
-                                 L"shadow.sunTint", 1, 1, white))
+                                 L"shadow.sunTint", 1, 1, white)) {
+        targets_.sunTint.Release(*ctx_);   // Create may leave the resource without its views; the next frame tries again
         return;
+    }
     if (targets_.sunTintSrv == DescriptorHeap::kInvalid) targets_.sunTintSrv = ctx_->SrvHeap().Allocate(1);
     if (targets_.sunTintSrv == DescriptorHeap::kInvalid) {
         targets_.sunTint.Release(*ctx_);

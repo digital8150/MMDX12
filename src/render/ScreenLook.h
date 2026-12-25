@@ -42,4 +42,46 @@ struct ScreenLook {
     bool operator==(const ScreenLook&) const = default;
 };
 
+// The look to save after a run whose command line turned `before` into `after`: every effect that still has the command
+// line's value goes back to the project's own, the ones changed since stay as they are now.
+inline ScreenLook WithoutRunLook(ScreenLook now, const ScreenLook& before, const ScreenLook& after) {
+    const auto back = [&](auto ScreenLook::*f) {
+        if (now.*f == after.*f) now.*f = before.*f;
+    };
+    const auto backBloom = [&](auto BloomLook::*f) {
+        if (now.bloomLook.*f == after.bloomLook.*f) now.bloomLook.*f = before.bloomLook.*f;
+    };
+    back(&ScreenLook::shadows);
+    back(&ScreenLook::ssao);
+    back(&ScreenLook::ssr);
+    back(&ScreenLook::bloom);
+    back(&ScreenLook::autoLuminous);
+    back(&ScreenLook::drawEdges);
+    back(&ScreenLook::exposure);
+    back(&ScreenLook::rtgi);
+    back(&ScreenLook::dof);
+    back(&ScreenLook::dofAperture);
+    back(&ScreenLook::volumetric);
+    back(&ScreenLook::volumetricDensity);
+    back(&ScreenLook::volumetricLightGain);
+    back(&ScreenLook::volumetricAmbientGain);
+    back(&ScreenLook::volumetricRange);
+    back(&ScreenLook::volumetricFull);
+    back(&ScreenLook::volumetricAnisotropy);
+    back(&ScreenLook::bloomConvolution);
+    back(&ScreenLook::bloomIntensity);
+    back(&ScreenLook::bloomThreshold);
+    backBloom(&BloomLook::radius);
+    backBloom(&BloomLook::blend);
+    backBloom(&BloomLook::depthMask);
+    // a kernel and its preset number belong together
+    if (now.bloomKernelPreset == after.bloomKernelPreset && now.bloomLook.kernel == after.bloomLook.kernel) {
+        now.bloomKernelPreset = before.bloomKernelPreset;
+        now.bloomLook.kernel = before.bloomLook.kernel;
+    }
+    back(&ScreenLook::colorLut);
+    back(&ScreenLook::lutIntensity);
+    return now;
+}
+
 } // namespace mmdx

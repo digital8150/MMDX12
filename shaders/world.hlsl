@@ -436,7 +436,11 @@ SurfacePsOut PSWorldSurface(SurfaceVsOut i) {
 
     float3 L = PackSunDir();
     float NdotL = saturate(dot(sout.normal, L));
+#ifdef RT_SHADOWS
+    float3 shadow = WorldSunShadowRgb(i.posWorld);   // sunlight through glass keeps its colour, as in PackSunLight
+#else
     float shadow = PackSunShadow(i.posWorld);
+#endif
     float3 sunColor = PackSunColor();
     // Ambient: the scene's sky / ground hemisphere (the same terms the lit scene shader uses), so the surface
     // matches the stage in every render path; the composite adds nothing on top (nt.z = -1 below).

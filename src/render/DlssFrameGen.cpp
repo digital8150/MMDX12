@@ -28,6 +28,7 @@ void Transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* res, D3D12_RESOU
 
 DlssFrameGen::~DlssFrameGen() {
     ReleaseResources();
+    ReleaseWindow();
 }
 
 bool DlssFrameGen::Initialize(Dx12Context& ctx) {
@@ -87,6 +88,7 @@ void DlssFrameGen::Shutdown() {
     }
     featureW_ = featureH_ = featureRW_ = featureRH_ = 0;
     ReleaseResources();
+    ReleaseWindow();
     if (params_) {
         NVSDK_NGX_D3D12_DestroyParameters((NVSDK_NGX_Parameter*)params_);
         params_ = nullptr;
@@ -107,6 +109,7 @@ void DlssFrameGen::SetActive(Dx12Context& ctx, bool active) {
     }
     featureW_ = featureH_ = featureRW_ = featureRH_ = 0;
     ReleaseResources();
+    ReleaseWindow();
 }
 
 void DlssFrameGen::ReleaseResources() {
@@ -115,8 +118,6 @@ void DlssFrameGen::ReleaseResources() {
         s.hudless.Reset();
         for (auto& g : s.generated) g.Reset();
         s.real.Reset();
-        s.window.Reset();
-        s.windowState = D3D12_RESOURCE_STATE_COMMON;
         s.finalState = D3D12_RESOURCE_STATE_COMMON;
         s.hudlessState = D3D12_RESOURCE_STATE_COMMON;
         s.realState = D3D12_RESOURCE_STATE_COMMON;
@@ -125,6 +126,13 @@ void DlssFrameGen::ReleaseResources() {
     width_ = height_ = 0;
     generatedCount_ = 0;
     currentSlot_ = 0;
+}
+
+void DlssFrameGen::ReleaseWindow() {
+    for (Slot& s : slots_) {
+        s.window.Reset();
+        s.windowState = D3D12_RESOURCE_STATE_COMMON;
+    }
 }
 
 bool DlssFrameGen::EnsureResources(Dx12Context& ctx, uint32_t width, uint32_t height) {
@@ -183,7 +191,7 @@ bool DlssFrameGen::EnsureWindow(Dx12Context& ctx, bool needed) {
     if (!needed) {
         if (slots_[0].window) {
             ctx.WaitForGpu();
-            for (Slot& s : slots_) { s.window.Reset(); s.windowState = D3D12_RESOURCE_STATE_COMMON; }
+            ReleaseWindow();
         }
         return true;
     }

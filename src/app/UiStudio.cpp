@@ -316,7 +316,12 @@ bool App::FinishStudioLoad() {
             if (doc->models[(size_t)i]->kind == ModelKind::Character) { doc->selectedModel = i; break; }
         doc->time = std::max(0.0, options_.seekSeconds);
     }
-    ApplyRunLook(doc->look);   // the CLI's overrides win over the project's effects for this run
+    // the CLI's overrides win over the project's effects for this run; a save keeps the project's own (StudioProjectData)
+    doc->look.shadows = true;
+    const ScreenLook projectLook = doc->look;
+    ApplyRunLook(doc->look);
+    studioRunLook_.reset();
+    if (!(doc->look == projectLook)) studioRunLook_.emplace(projectLook, doc->look);
     options_.seekSeconds = 0;
     if (options_.hasCamera) {
         const float* c = options_.camera;
@@ -411,6 +416,7 @@ void App::LeaveStudio() {
             if (stage.manifest) ShaderPacks().UnregisterStagePacks(stage.manifest->id);
     studio_.reset();
     studioLookBefore_.reset();
+    studioRunLook_.reset();
     if (lobbyVideoRenderer_ >= 0) settings_.video.renderer = lobbyVideoRenderer_;
     lobbyVideoRenderer_ = -1;
     audio_.Unload();
@@ -497,10 +503,12 @@ void App::UpdateStudio(double dt) {
         const auto pressed = [](ImGuiKey k, bool repeat = true) { return ImGui::IsKeyPressed(k, repeat); };
         const auto kbd2 = [&](const char* a) { return (ImGuiKey)settings_.KeyFor(a); };
         if (pressed(kbd2("togglePlay"), false)) StudioSetPlaying(!d.playing);
-        const bool redo = ctrl && (pressed(ImGuiKey_Y) || (shift && pressed(ImGuiKey_Z)));
+        // not while an effects slider is held: its edit is not in the history yet and would land on the undone state
+        const bool undoKeys = ctrl && !studioLookBefore_;
+        const bool redo = undoKeys && (pressed(ImGuiKey_Y) || (shift && pressed(ImGuiKey_Z)));
         // the selection refers to key frames that an undo/redo may have moved: drop it
         if (redo && d.history.CanRedo()) { d.history.Redo(); d.selection.clear(); d.rowsKey = ~0ull; }
-        else if (!redo && ctrl && pressed(ImGuiKey_Z) && d.history.CanUndo()) {
+        else if (!redo && undoKeys && pressed(ImGuiKey_Z) && d.history.CanUndo()) {
             d.history.Undo();
             d.selection.clear();
             d.rowsKey = ~0ull;

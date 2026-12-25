@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -150,7 +151,11 @@ std::filesystem::path ResolvePath(const std::string& s, const std::filesystem::p
 int ReadInt(const nlohmann::json& j, const char* key, int def) {
     const auto it = j.find(key);
     if (it == j.end() || !it->is_number()) return def;
-    return it->get<int>();
+    // clamped, not wrapped: 2^32 must not read as 0
+    constexpr int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+    if (it->is_number_float()) return (int)std::clamp(it->get<double>(), (double)lo, (double)hi);
+    if (it->is_number_unsigned()) return (int)std::min<uint64_t>(it->get<uint64_t>(), (uint64_t)hi);
+    return (int)std::clamp<int64_t>(it->get<int64_t>(), lo, hi);
 }
 double ReadDouble(const nlohmann::json& j, const char* key, double def) {
     const auto it = j.find(key);

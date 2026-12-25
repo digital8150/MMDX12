@@ -90,6 +90,7 @@ bool App::McpLeaveScreen(const nlohmann::json& args, McpPromise& promise) {
         return false;
     }
     if (screen_ == Screen::Studio && studio_) {
+        StudioCommitLookEdit(true);
         if (studio_->Dirty() && !args.value("discard_unsaved", false)) {
             promise.Reject("The studio project has unsaved changes: call studio_save first, or pass discard_unsaved: true");
             return false;
@@ -1054,15 +1055,20 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         std::vector<EffectStackEntry> worlds;
         if (args.contains("world_stack") && !parseStack("world_stack", PackType::World, "world", worlds)) return;
 
+        // read every remaining argument before anything changes: a wrongly typed one throws, and the project must not keep half
+        const bool dof = args.value("dof", look.dof);
+        const bool volumetric = args.value("volumetric", look.volumetric);
+        const bool bloomConv = args.value("bloom_conv", look.bloomConvolution);
+
         settings_.renderPath = renderPath;
         look.rtgi = rtgi;
         settings_.upscaler = upscaler;
         settings_.upscalerQuality = upscaleQuality;
         if (args.contains("lighting_preset")) PlaySetLighting(args["lighting_preset"].get<int>());
         if (args.contains("quality")) ApplyGraphicsPreset(args["quality"].get<int>());
-        if (args.contains("dof")) look.dof = args["dof"].get<bool>();
-        if (args.contains("volumetric")) look.volumetric = args["volumetric"].get<bool>();
-        if (args.contains("bloom_conv")) look.bloomConvolution = args["bloom_conv"].get<bool>();
+        if (args.contains("dof")) look.dof = dof;
+        if (args.contains("volumetric")) look.volumetric = volumetric;
+        if (args.contains("bloom_conv")) look.bloomConvolution = bloomConv;
         if (haveIntensity) look.bloomIntensity = bloomIntensity;
         if (haveThreshold) look.bloomThreshold = bloomThreshold;
         if (haveRadius) look.bloomLook.radius = bloomRadius;
@@ -1387,6 +1393,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "undo") {
+        StudioCommitLookEdit(true);
         if (studio_ && studio_->history.CanUndo()) {
             std::string name = studio_->history.UndoName();
             studio_->history.Undo();
@@ -1400,6 +1407,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "redo") {
+        StudioCommitLookEdit(true);
         if (studio_ && studio_->history.CanRedo()) {
             std::string name = studio_->history.RedoName();
             studio_->history.Redo();

@@ -511,7 +511,8 @@ void App::DrawStudioLightInspector(float w) {
         const int frame = d.Frame();
         LightKey* k = FindKey(light->keys, frame);
         const bool isKeyed = (k != nullptr);
-        const bool willKey = isKeyed || !light->keys.empty() || d.autoKey;
+        // the ambient light has no keys (SampleLightValues reads its base values)
+        const bool willKey = light->kind != LightKind::Ambient && (isKeyed || !light->keys.empty() || d.autoKey);
         const bool locked = field && stageOwns(field);
         if (locked) ImGui::BeginDisabled(true);
         bool changed = row(label, [&] { return widget(); });

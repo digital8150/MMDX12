@@ -506,7 +506,8 @@ bool App::TeamDescribeScene(const std::function<std::string(const std::filesyste
     extraFiles.clear();
 
     if (screen_ == Screen::Studio && studio_) {
-        const studio::ProjectData data = StudioProjectData();
+        studio::ProjectData data = StudioProjectData();
+        data.look = studio_->look;   // the workers render what this run shows, its command line included
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const std::filesystem::path tmpDir =
             std::filesystem::temp_directory_path() / (L"mmdx12_team_scene_" + std::to_wstring(stamp));

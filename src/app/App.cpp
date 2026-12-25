@@ -842,6 +842,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     // Studio work is never lost by closing the window: unsaved edits go to the recovery file, offered at the next
     // start (automated runs skip this, they would leave prompts behind for the next test).
     studioJobs_.clear();
+    StudioCommitLookEdit(true);
     if (studio_ && studio_->Dirty() && options_.quitAfterFrames == 0 && options_.uiScript.empty()) StudioAutosave(true, true);
     if (studioAutosave_.valid()) studioAutosave_.get();
     ShutdownMcp();
@@ -2273,6 +2274,7 @@ void App::PollLoad() {
     rs.shadowMapSize = 2048;
     rs.ssao = true;
     rs.ssr = true;
+    rs.rtgiPaths = 0;   // the leaderboard's RT scores are without traced GI
     rs.bloom = true;
     rs.taa = false;
     rs.exposure = 1.0f;
@@ -2980,13 +2982,15 @@ void App::BuildFrameView(float frame, FrameView& view) {
         // S9: a stage's environment.fog drives the haze's tint, density and height falloff while the stage is loaded; the
         // user's volumetric switch still decides whether the pass runs at all (the anisotropy is a render setting, set
         // when the scene loads).
-        view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
         ApplyStageFog(scene_->stage->Fog(), view.light);
     } else {
         // "스테이지 조명" without a stage rig (or a classic stage): the Studio preset, as before.
         BuildLighting(preset == LightingPreset::Stage ? LightingPreset::Studio : preset, playTime_, focus, view.light);
         ApplyHazeGains(view.light, settings_.volumetricLightGain, settings_.volumetricAmbientGain);
     }
+    // the roof is the stage's, whatever lights the user picked (as in the studio)
+    if (scene_->stage && scene_->stage->Valid() && screen_ != Screen::BenchRun)
+        view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
     if (settings_.volumetricRange >= 50.0f) view.light.volumetricRadius = settings_.volumetricRange;   // "안개 범위"
     // --classic: vanilla-MMD shading (plain toon key light): a hard-edged sun shadow, no rim / specular rim light
     if (classicLighting_) {

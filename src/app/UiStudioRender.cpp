@@ -154,8 +154,8 @@ void App::StudioRenderVideo() {
     videoDialogOpen_ = true;
 }
 
-void App::StudioCommitLookEdit() {
-    if (!studio_ || !studioLookBefore_ || ImGui::IsAnyItemActive()) return;
+void App::StudioCommitLookEdit(bool now) {
+    if (!studio_ || !studioLookBefore_ || (!now && ImGui::IsAnyItemActive())) return;
     StudioDoc& d = *studio_;
     if (!(*studioLookBefore_ == d.look))
         d.history.Push(std::make_unique<LookCommand>(d, Tr("화면 효과"), *studioLookBefore_, d.look));

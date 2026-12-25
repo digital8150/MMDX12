@@ -1213,10 +1213,10 @@ float3 PbrSunDirect(Surf s, float3 V, float3 sh) {
 
     if (p.model == 9u) {   // TONEBASED: hardness toon toward the customB shadow colour
         float hard = saturate(p.customA);
-        float litAmt = saturate(ndl * hard + 1.0 - hard) * max(sh.r, max(sh.g, sh.b));
+        float3 litAmt = saturate(ndl * hard + 1.0 - hard) * sh;   // per channel (coloured glass), as pathtrace.hlsl
         float3 c9 = SrgbToLinear(saturate(mddLight * s.tex.rgb)) * lerp(p.customB, 1.0, litAmt) * ToonSunLevelAt(litAmt);
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
-        c9 += gRimColor * rim9 * max(sh.r, max(sh.g, sh.b)) * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
+        c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
         return c9;
     }
 

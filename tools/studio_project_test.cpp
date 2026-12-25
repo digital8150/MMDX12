@@ -447,6 +447,22 @@ static void TestLook() {
     Check(LoadProject(projFile, loaded, &err, &warnings), "LoadProject with a look", "%s", err.c_str());
     Check(loaded.look && *loaded.look == look, "every screen effect round-trips");
 
+    // a run's command line effects are not saved, the user's edits during that run are
+    {
+        mmdx::ScreenLook run = look;
+        run.dof = false;
+        run.rtgi = 0;
+        run.bloomLook.blend = 0;
+        run.bloomKernelPreset = 1;
+        run.bloomLook.kernel = {};
+        run.colorLut.clear();
+        Check(mmdx::WithoutRunLook(run, look, run) == look, "an untouched run look saves as the project's own");
+        mmdx::ScreenLook now = run, wantRun = look;
+        now.rtgi = wantRun.rtgi = 2;
+        now.exposure = wantRun.exposure = 0.75f;
+        Check(mmdx::WithoutRunLook(now, look, run) == wantRun, "effects edited during the run are saved");
+    }
+
     ProjectData none;
     Check(SaveProject(projFile, none, &err) && LoadProject(projFile, loaded, &err, &warnings) && !loaded.look,
           "a project without a look loads without one");
@@ -462,6 +478,20 @@ static void TestLook() {
     want.exposure = 2.0f;
     Check(LoadProject(projFile, loaded, &err, &warnings) && loaded.look && *loaded.look == want,
           "bad look values are clamped or keep the default, shadows stay on");
+    {
+        std::ifstream in(projFile, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        nlohmann::json j = nlohmann::json::parse(text);
+        const auto rtgiOf = [&](const nlohmann::json& v) {
+            j["look"] = {{"rtgi", v}};
+            std::ofstream(projFile, std::ios::binary) << j.dump();
+            return LoadProject(projFile, loaded, &err, &warnings) && loaded.look ? loaded.look->rtgi : -1;
+        };
+        Check(rtgiOf(4294967296ll) == 3 && rtgiOf(1e300) == 3 && rtgiOf(18446744073709551615ull) == 3 &&
+                  rtgiOf(-4294967295ll) == 0 && rtgiOf(2.0) == 2,
+              "integers beyond 32 bits are clamped, not wrapped");
+    }
 }
 
 static void TestWorlds() {

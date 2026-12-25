@@ -97,7 +97,8 @@ private:
     bool EnsureWindow(Dx12Context& ctx, bool needed);
     void CopyRegion(ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer, ID3D12Resource* dst,
                     D3D12_RESOURCE_STATES& dstState, const FrameGenRegion& region);
-    void ReleaseResources();
+    void ReleaseResources();   // the region-sized ones (a viewport drag)
+    void ReleaseWindow();
     void ReleaseFeature(Dx12Context& ctx);
     ID3D12Device* device_ = nullptr;
     void* params_ = nullptr;    // NVSDK_NGX_Parameter*
