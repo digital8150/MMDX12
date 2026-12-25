@@ -73,3 +73,5 @@ Passes, GpuModel, ray tracing, resolution, device loss, offline GI renderer. Ind
   continuation. Light samples therefore add the full diffuse x AO and the full GGX lobe (`directDiffuse`, `DirectDiffuse`);
   only plain surfaces split by (1 - pSpec) / pSpec. `PbrSpecularGGX` does not contain N.L.
 - `MMDX12_PASS_TIMES=<n>` logs the GPU time of every pass each n frames (`PASS TIMES ms total=...`, `PassTimer.h`).
+- Cost (RTX 3060 Laptop, 1600x900, GPU ms of the RTGI pass at low / medium / high): glass garden prototype 5.8 / 10.5 / 19.1;
+  medium: closed test room 4.8, mirror_room 6.5, arena_round 11.4 (SSAO, about 1.2-1.4 ms, is saved).
