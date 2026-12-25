@@ -334,7 +334,8 @@ void CSRtgi(uint3 id : SV_DispatchThreadID) {
         const float3 r = reflect(seenDir, mn);
         GiVertex next;
         float3 behind = 1.0;
-        if (dot(r, v.faceN) <= 0.0 || !TraceSurface(OffsetRayOrigin(v.pos, v.faceN), r, 0.0, 0.5, 2.0, next, behind)) break;
+        if (dot(r, v.faceN) <= 0.0 || !TraceSurface(OffsetRayOrigin(v.pos, v.faceN), r, 0.0, 0.5, 2.0, next, behind) ||
+            next.t <= 0.0) break;   // t = 0: glass in the mirror took all the light, there is no surface (its normal is 0)
         mirrorPlane[mirrors++] = float4(mn, dot(mn, v.pos));
         v = next;
         seenDir = r;
