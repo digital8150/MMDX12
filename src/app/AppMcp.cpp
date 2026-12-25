@@ -1055,6 +1055,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         std::vector<EffectStackEntry> worlds;
         if (args.contains("world_stack") && !parseStack("world_stack", PackType::World, "world", worlds)) return;
 
+        StudioCommitLookEdit(true);   // a slider still held is its own undo step, before this one
         // read every remaining argument before anything changes: a wrongly typed one throws, and the project must not keep half
         const bool dof = args.value("dof", look.dof);
         const bool volumetric = args.value("volumetric", look.volumetric);

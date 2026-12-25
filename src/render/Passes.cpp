@@ -156,8 +156,9 @@ bool ShadowPass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& 
     pso.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoAlpha_)), "ShadowPass: PSO alpha"))
         return false;
-    // A sun caster nearer to the sun than its cascade's box (the end wall of a long hall, a roof) still shadows: its
-    // depth is clamped to the near plane instead of clipped there.
+    // Under a roof (environment.shade "physical") a sun caster nearer to the sun than its cascade's box (the end wall of a
+    // long hall, the roof) still shadows: its depth is clamped to the near plane instead of clipped there. Elsewhere it
+    // stays clipped: a sky dome or a far backdrop that casts would put the whole scene in its shadow.
     pso.RasterizerState.DepthClipEnable = FALSE;
     if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoSunAlpha_)), "ShadowPass: PSO sun alpha"))
         return false;
@@ -303,6 +304,7 @@ void ShadowPass::DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, 
         cmd->SetGraphicsRoot32BitConstants(4, 16, &m, 4);
     }
     const bool sun = matrixIndex < kShadowCascades && !overrideMatrix;
+    const bool clampNear = sun && pc.view.light.physicalStageShade;
     const bool sunTint = sun && pc.sceneConstantsCpu &&
                          pc.sceneConstantsCpu->sunShadowParams.w > 0.5f;
     for (GpuModel* model : pc.view.models) {
@@ -324,8 +326,8 @@ void ShadowPass::DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, 
             if (!m.castShadow || m.indexCount == 0) continue;
             // sunlight goes through glass: DrawSunTint has it (the spot / point slices keep it as a caster)
             if (sunTint && model->PbrTransmission((size_t)(&m - model->Materials().data())) > 0.0f) continue;
-            ID3D12PipelineState* want = sun ? (m.alphaTested ? psoSunAlpha_.Get() : psoSunOpaque_.Get())
-                                            : (m.alphaTested ? psoAlpha_.Get() : psoOpaque_.Get());
+            ID3D12PipelineState* want = clampNear ? (m.alphaTested ? psoSunAlpha_.Get() : psoSunOpaque_.Get())
+                                                  : (m.alphaTested ? psoAlpha_.Get() : psoOpaque_.Get());
             if (want != bound) {
                 cmd->SetPipelineState(want);
                 bound = want;

@@ -2991,6 +2991,8 @@ void App::BuildFrameView(float frame, FrameView& view) {
     // the roof is the stage's, whatever lights the user picked (as in the studio)
     if (scene_->stage && scene_->stage->Valid() && screen_ != Screen::BenchRun)
         view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
+    // the benchmark keeps the fixed sun shadow range of every earlier version (scores stay comparable)
+    if (screen_ == Screen::BenchRun) view.shadowDistance = RenderSettings{}.shadowDistance;
     if (settings_.volumetricRange >= 50.0f) view.light.volumetricRadius = settings_.volumetricRange;   // "안개 범위"
     // --classic: vanilla-MMD shading (plain toon key light): a hard-edged sun shadow, no rim / specular rim light
     if (classicLighting_) {
