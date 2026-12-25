@@ -390,6 +390,8 @@ StageTargetSpec::ValueType LightFieldType(const std::string& field) {
         {"sky.turbidity", StageTargetSpec::ValueType::Float}, {"sky.haze", StageTargetSpec::ValueType::Float},
         {"sky.intensity", StageTargetSpec::ValueType::Float}, {"sky.sunIntensity", StageTargetSpec::ValueType::Float},
         {"sky.ground", StageTargetSpec::ValueType::Color},
+        // the ambient light's gradient (sky.ground is its ground too)
+        {"sky.zenith", StageTargetSpec::ValueType::Color}, {"sky.horizon", StageTargetSpec::ValueType::Color},
         // S9b-3: the sky light's image: rotation degrees and radiance scale (the file / encoding / mirror are base
         // values, like the gobo's file)
         {"sky.mapRotation", StageTargetSpec::ValueType::Float}, {"sky.mapIntensity", StageTargetSpec::ValueType::Float},

@@ -922,17 +922,17 @@ void App::DrawStudioLightInspector(float w) {
         float zenith[3] = {light->skyZenith.x, light->skyZenith.y, light->skyZenith.z};
         basePropEdit(Tr("하늘 천정"),
             [&] { return ui::ColorField("##zenith", zenith); },
-            [&](SceneLight& l) { l.skyZenith = {zenith[0], zenith[1], zenith[2]}; });
+            [&](SceneLight& l) { l.skyZenith = {zenith[0], zenith[1], zenith[2]}; }, "sky.zenith");
 
         float horizon[3] = {light->skyHorizon.x, light->skyHorizon.y, light->skyHorizon.z};
         basePropEdit(Tr("하늘 지평선"),
             [&] { return ui::ColorField("##horizon", horizon); },
-            [&](SceneLight& l) { l.skyHorizon = {horizon[0], horizon[1], horizon[2]}; });
+            [&](SceneLight& l) { l.skyHorizon = {horizon[0], horizon[1], horizon[2]}; }, "sky.horizon");
 
         float ground[3] = {light->groundColor.x, light->groundColor.y, light->groundColor.z};
         basePropEdit(Tr("지면"),
             [&] { return ui::ColorField("##ground", ground); },
-            [&](SceneLight& l) { l.groundColor = {ground[0], ground[1], ground[2]}; });
+            [&](SceneLight& l) { l.groundColor = {ground[0], ground[1], ground[2]}; }, "sky.ground");
 
         float strength = light->v.intensity;
         basePropEdit(Tr("강도"),

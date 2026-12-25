@@ -2151,7 +2151,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
     }
 
     if (any(isnan(radiance)) || any(isinf(radiance))) radiance = 0;   // also guards the firefly clamp (inf * 0)
-    if (primHit) {
+    if (primHit && gAutoLumParams.z < 0.5) {   // not under the roof of a stage with physical shade (Renderer sc.fog)
         // aerial perspective toward the horizon colour, same curve as the raster haze
         float f = (1.0 - exp(-primT * kHaze * 0.0011)) * 0.85;
         radiance = lerp(radiance, SkyColor(float3(d0.x, max(d0.y, 0.0) * 0.3, d0.z)), f);

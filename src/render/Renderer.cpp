@@ -1032,8 +1032,10 @@ void Renderer::UpdateMirrors(ID3D12GraphicsCommandList* cmd, const FrameView& vi
             // projected size: world area x foreshortening / distance^2
             const float dist = std::max(XMVectorGetX(XMVector3Length(XMVectorSubtract(c, eye))), 1.0f);
             const float face = std::fabs(XMVectorGetX(XMVector3Dot(n, XMVector3Normalize(XMVectorSubtract(eye, c)))));
-            // #31: a glass plane reflects only its Fresnel share, so a mirror of similar size wins the slot
-            const float score = p.area * scale * scale * std::max(face, 0.05f) / (dist * dist) * (p.glass ? 0.25f : 1.0f);
+            // #31: a glass plane reflects only its Fresnel share and keeps the sky without a slot, while a mirror
+            // without one is a flat plate of its tint: a mirror that is more than a speck goes before any glass
+            float score = p.area * scale * scale * std::max(face, 0.05f) / (dist * dist);
+            if (!p.glass && score > 1e-3f) score += 1e3f;
             if (candCount < kMaxMirrorPlanes) {
                 cand[candCount].plane = {XMVectorGetX(n), XMVectorGetY(n), XMVectorGetZ(n),
                                          -XMVectorGetX(XMVector3Dot(n, c))};
@@ -1237,7 +1239,7 @@ static float SunShadowReach(const FrameView& view, float base) {
         performers = std::max(performers, d + r);
     }
     if (performers < 0.0f) performers = DirectX::XMVectorGetX(DirectX::XMVector3Length(eye));   // an empty stage: its centre
-    return std::clamp(performers + (pbrStage ? 240.0f : 60.0f), base, 1000.0f);
+    return std::clamp(performers + (pbrStage ? 480.0f : 60.0f), base, 1000.0f);
 }
 
 void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h, bool offscreen, SceneConstants& sc) {
@@ -1415,7 +1417,8 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.skyEnvParams = {(float)(int32_t)DescriptorHeap::kInvalid, (float)kSkyEnvW, (float)kSkyEnvH, 0.0f};
     sc.floorGloss = (settings_.ssr || EffectivePath() == RenderPath::PathTraced) ? settings_.floorGloss : 0.0f;
     sc.rimColor = lp.rimColor;
-    sc.fog = settings_.fog;
+    // a stage with physical shade has a roof and its own air (environment.fog): no outdoor haze on its walls
+    sc.fog = view.light.physicalStageShade ? 0.0f : settings_.fog;
     sc.viewportSize = {(float)w, (float)h};
     sc.edgeScale = (float)h / 1080.0f;
     sc.transparentBg = (settings_.transparentBackground || settings_.exportAlpha) ? 1.0f : 0.0f;

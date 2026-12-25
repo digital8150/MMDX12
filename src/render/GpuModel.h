@@ -293,9 +293,10 @@ public:
     // coplanar within 1 % of the material's extent is listed with valid = false (it shows its tint only).
     const std::vector<MirrorPlane>& MirrorPlanes() const { return mirrorPlanes_; }
     // #31: a mirror plane always takes part; a glass plane only while its material is transmissive (overrides
-    // included), so a binding that changes the transmission adds or removes its reflection render.
+    // included), so a binding that changes the transmission adds or removes its reflection render. A mirror at alpha 0
+    // is not drawn and takes no slot.
     bool MirrorPlaneActive(const MirrorPlane& p) const {
-        return p.valid && (!p.glass || PbrTransmission(p.material) > 0.0f);
+        return p.valid && (p.glass ? PbrTransmission(p.material) > 0.0f : materials_[p.material].visible);
     }
     // S8b: the fitted rectangles of the model's materials (stage parts only; model space - the caller applies the root
     // transform). A screen claims a material at frame time (StageScreens::SetMaterialScreen sets MatFlag_Screen), so the

@@ -875,7 +875,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         float pr = sqrt(saturate(rough));   // perceptual roughness (rough is GGX alpha)
         float3 R = reflect(-V, n);
         float3 Rd = normalize(lerp(n, R, (1.0 - pr) * (sqrt(1.0 - pr) + pr)));
-        float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr);
+        float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr) * SkyMirrorShare();
         // Traced GI: a rough lobe mirrors the light that is really there. The sky keeps exactly the share the reflection
         // pass swaps for what its ray hits (pbrReflW's fade), so a closed room holds no sky glow. It is the sky along R,
         // the direction the composite takes back out: Rd's bluer sky left a blue sheen on every floor under a roof.

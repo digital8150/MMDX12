@@ -199,7 +199,7 @@ no surface, `values.position` is its centre, `values.extent` the half size, `val
 base haze density (`fog.density`) added inside it (4 = five times as hazy there), `values.color` the medium tint, `fogShape` (`box` / `sphere`) the shape and `fogEdge` (0..1) the soft
 border band. Both keys are omitted from a written file while at their defaults, so older files are unchanged.
 
-Rules: at most one `sun` and one `ambient`; `coneInner <= coneOuter`; a `sun` cannot carry `keys` (use cues on its
+Rules: at most one `sun` and one `ambient` (another sky for a variant = bind `sky.zenith` / `sky.horizon` / `sky.ground`); `coneInner <= coneOuter`; a `sun` cannot carry `keys` (use cues on its
 `intensity` / `color` / `direction` instead). Play mode's lighting picker gains a "스테이지 조명" entry in S1b.
 
 ### `gobo` (S7b): a texture projected through a spot's cone
@@ -466,7 +466,10 @@ ground colours and hemisphere strength.
 no global illumination (raster, and RT with it off). `"mmd"` (default) fills the shade with the MMD shade colour, a share
 of the full sun: right for an open stage, but the inside of a building glows. `"physical"` leaves only what the lights and
 the ambient light bring (`lights` ambient `intensity` scales it), like the ray-traced global illumination, the path tracer
-and the offline renderer, which ignore this field.
+and the offline renderer.
+It also says the stage has a roof, in every path: the app's own distance haze (a share of the horizon colour) stays out
+(the air is what `environment.fog` sets), and in the paths without traced global illumination a glossy surface mirrors
+the sky with the ambient light's `intensity` where its reflection finds nothing.
 
 ## `packs`
 
@@ -552,7 +555,7 @@ order and applied in that order. Target paths:
 
 | path | value type |
 |---|---|
-| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
+| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
 | `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` (bool), `screen` (string) |
 | `screens.<id>.<field>` | `brightness` (float), `width` / `height` (int), `emitLight` / `enabled` (bool), `source` / `file` / `camera` (string) |
 | `packs.<index>.params.<key>` | float |

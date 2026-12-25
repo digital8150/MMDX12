@@ -216,6 +216,10 @@ float3 SkyColor(float3 dir) {
     if (gSkyParams.x > 0.5 && gSkyParams.x < 1.5) c = PhysicalSkyClouds(dir, c);
     return c * gSunIntensity;
 }
+// How much of the sky a surface mirrors where nothing else was found for it. A stage with `environment.shade:
+// "physical"` says how much sky reaches its inside (the ambient light's strength, which scales the diffuse fill too);
+// with traced GI the reflection finds the room itself. The scene PS adds this share, the composite takes it back out.
+float SkyMirrorShare() { return (gAutoLumParams.z > 0.5 && gRtgi.x < 0.0) ? saturate(gHemiStrength) : 1.0; }
 
 // Shared punctual light falloff curves (common.hlsli).
 // falloffType: 0 = None (today's curve), 1 = Linear, 2 = InverseSquare.
