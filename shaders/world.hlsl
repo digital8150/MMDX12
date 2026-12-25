@@ -212,9 +212,11 @@ RWTexture2D<float4> gFieldNext : register(u0);
 [numthreads(8, 8, 1)]
 void CSWorldFieldUpdate(uint3 id : SV_DispatchThreadID) {
     uint2 texel = id.xy;
-    // worldParams.z = field index (+16 on the first step of a re-simulation: the field starts from zero)
+    // worldParams.z = field index (+16 on the first step of a re-simulation: the field starts from zero; from bit 5 on,
+    // every field that does so in this step)
     uint fieldIndex = (uint)gWorldParams.z & 15u;
-    bool reset = (uint)gWorldParams.z >= 16u;
+    bool reset = ((uint)gWorldParams.z & 16u) != 0u;
+    gFieldFromZero = (uint)gWorldParams.z >> 5;
     uint size = (uint)gFieldExtent[fieldIndex].x;
     if (texel.x >= size || texel.y >= size) return;
     float2 uv = (float2(texel) + 0.5) / float(size);

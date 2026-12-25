@@ -1495,7 +1495,7 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
         cameraSpace = 0.0f;
         const auto cb = makeWorldCb((float)t, k ? (float)pDt : 0.0f, (float)(t - pDt), (uint32_t)k,
                                     (uint32_t)sampledColliders.size(), (uint32_t)state.fields.size(),
-                                    (uint32_t)fi + (reset ? 16u : 0u), fTex.size);
+                                    (uint32_t)fi + (reset ? 16u + (32u << fi) : 0u), fTex.size);
         cmd->SetComputeRootSignature(fieldComputeRootSig.Get());
         cmd->SetPipelineState(pipes.fields[fi].psoUpdate.Get());
         cmd->SetComputeRootConstantBufferView(0, pc.sceneConstants);
@@ -1610,6 +1610,10 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
             const D3D12_GPU_VIRTUAL_ADDRESS colVa = AllocColliders(sampledColliders);
 
             // Step transient fields
+            uint32_t fromZero = 0;   // the first step: the transient fields not stepped yet start from zero
+            if (s == 0)
+                for (size_t fi = 0; fi < std::min<size_t>(state.fields.size(), 4); ++fi)
+                    if (!state.fields[fi].persistent) fromZero |= 1u << fi;
             for (size_t fi = 0; fi < state.fields.size(); ++fi) {
                 auto& fTex = state.fields[fi];
                 if (fTex.persistent || pipes.fields[fi].psoUpdate == nullptr) continue;
@@ -1624,7 +1628,9 @@ void WorldPass::Impl::SimulateInstance(PassContext& pc, const WorldInstance& ins
                 wrapSize = 0.0f;   // a field step never runs in camera space
                 cameraSpace = 0.0f;
                 const auto cb = makeWorldCb((float)tNext, stepDt, (float)tCur, s, (uint32_t)sampledColliders.size(),
-                                            (uint32_t)state.fields.size(), (uint32_t)fi + (s == 0 ? 16u : 0u), fTex.size);
+                                            (uint32_t)state.fields.size(),
+                                            (uint32_t)fi + (s == 0 ? 16u + (fromZero << 5) : 0u), fTex.size);
+                fromZero &= ~(1u << fi);
                 const D3D12_GPU_VIRTUAL_ADDRESS cbVa = AllocWorldCb(cb);
 
                 cmd->SetComputeRootConstantBufferView(1, cbVa);

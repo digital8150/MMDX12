@@ -318,6 +318,9 @@ inline uint PackTexCount() { return (uint)PACK_TEX_COUNT; }
 
 // Fields (up to 4 2D textures)
 Texture2D<float4> gPackFields[4] : register(t0, space4);
+// The fields that start from zero in this very step (the first one of a re-simulation; one bit each): their textures
+// still hold an older simulation, which must not reach the new one through a neighbour's texel.
+static uint gFieldFromZero = 0u;
 
 // ---- performer-anchored fields (PACK_CAP_WORLD_ANCHOR) -----------------------------------
 #if defined(PACK_CAP_WORLD_ANCHOR) && PACK_CAP_WORLD_ANCHOR
@@ -326,7 +329,7 @@ inline float2 PackFieldCentre() { return gWorldExtra.zw; }
 #endif // PACK_CAP_WORLD_ANCHOR
 
 inline float4 PackFieldSample(uint fieldIndex, float2 posLocalXZ) {
-    if (fieldIndex >= 4u) return 0.0;
+    if (fieldIndex >= 4u || ((gFieldFromZero >> fieldIndex) & 1u) != 0u) return 0.0;
     float extent = gFieldExtent[fieldIndex].z;
     if (extent <= 0.0) return 0.0;
     // The local xz include the field's centre (the anchor), so the sample position is relative to it.
@@ -340,7 +343,7 @@ inline float4 PackFieldSample(uint fieldIndex, float2 posLocalXZ) {
 }
 
 inline float4 PackFieldLoad(uint fieldIndex, int2 texel) {
-    if (fieldIndex >= 4u) return 0.0;
+    if (fieldIndex >= 4u || ((gFieldFromZero >> fieldIndex) & 1u) != 0u) return 0.0;
     return gPackFields[fieldIndex].Load(int3(texel, 0));
 }
 
