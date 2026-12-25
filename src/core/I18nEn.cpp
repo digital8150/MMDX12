@@ -253,6 +253,8 @@ const Entry kEnglish[] = {
     {"파트 ", "Parts "},
     {"패스 트레이싱 · ", "Path tracing · "},
     {"RTAO 광선 수", "RTAO rays"},
+    {"실시간 전역 조명", "Real-time global illumination"},
+    {"벽과 바닥에 튕긴 빛까지 비춥니다", "Adds the light bounced off walls and floors"},
     {"패스 트레이싱 샘플", "Path tracing samples"},
     {"패스 트레이싱", "Path tracing"},
     {"평균 FPS", "Average FPS"},

@@ -20,8 +20,23 @@ using namespace ui;
 
 // ---- shared screen-effect block (the play panel's 효과 tab and the lobby 세부 tab) -----------------------------------
 
+// Real-time GI of the ray-traced path: shown only where that path draws (the lobby / play panel and the studio's effects).
+bool App::DrawRtgiControl(float width) {
+    SectionLabel(Tr("실시간 전역 조명"));
+    const char* labels[] = {Tr("끔"), Tr("낮음"), Tr("보통"), Tr("높음")};
+    int v = std::clamp(settings_.rtgi, 0, 3);
+    if (!Segmented("##rtgi", labels, 4, &v, width / Dpi(), 34.0f)) return false;
+    settings_.rtgi = v;
+    return true;
+}
+
 void App::DrawScreenEffectControls(float width) {
     const float chipW = (width / Dpi() - 8.0f) * 0.5f;
+    bool fx = false;
+    if (settings_.renderPath == 1) {
+        fx |= DrawRtgiControl(width);
+        Gap(14.0f);
+    }
     // bloom / auto-luminous leave the named graphics presets (as the lobby's toggles do); the rest is per-effect.
     bool preset = false;
     preset |= Switch("##bloom", Tr("블룸"), &settings_.bloom);
@@ -31,7 +46,7 @@ void App::DrawScreenEffectControls(float width) {
                      Tr("AutoLuminous 규격 재질의 자체 발광"));
     Gap(14.0f);
     SectionLabel(Tr("효과"));
-    bool fx = bloomFx;
+    fx |= bloomFx;
     fx |= Switch("##dof", Tr("피사계 심도"), &settings_.dof, Tr("캐릭터에 초점을 맞추고 배경을 흐림"));
     if (settings_.dof) { Gap(6.0f); fx |= SliderRow("##dofap", Tr("조리개"), &settings_.dofAperture, 0.2f, 3.0f, "%.2f"); Gap(6.0f); }
     // S9: a fog stage turns the haze on for its scene (stageFogVolumetric_); switching it here is the user's choice.

@@ -1910,6 +1910,7 @@ void App::ApplyRenderSettings() {
     rs.dlssRayReconstruction = settings_.dlssRayReconstruction;
     rs.rtaoRays = (uint32_t)settings_.rtaoRays;
     rs.rtgiPaths = settings_.rtgi <= 0 ? 0u : 1u << (settings_.rtgi - 1);   // 1, 2, 4
+    rs.rtgiCutPaths = 8;
     rs.rtgiBounces = 2;
     rs.ptSamples = (uint32_t)settings_.ptSamples;
     rs.ptBounces = (uint32_t)settings_.ptBounces;

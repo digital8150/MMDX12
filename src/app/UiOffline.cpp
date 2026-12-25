@@ -614,9 +614,9 @@ void App::RecordRealtimeVideoFrame(ID3D12GraphicsCommandList* cmd) {
         const VideoRenderConfig& cfg = offline_.video;
         const bool isPt = cfg.Renderer() == VideoRenderer::PathTraced;
         const int dlss = EffectiveVideoDlss(cfg);
-        // The jump-cut test is the PT's temporal reset; RT + DLSS needs it too (DLSS keeps its own history across a
-        // camera VMD cut), built-in RT does not and stays as it was.
-        if (isPt || dlss > 0) {
+        // The jump-cut test is the PT's temporal reset; RT + DLSS and RT + traced GI need it too (their history
+        // would run across a camera VMD cut), built-in RT does not and stays as it was.
+        if (isPt || dlss > 0 || cfg.RtgiActive()) {
             const int q = std::clamp(cfg.quality, 0, kVideoQualityCount - 1);
             bool jumpCut = false;
             if (offline_.renderedFrame > 0) {
@@ -1582,7 +1582,9 @@ VideoRenderConfig App::ActiveVideoConfig() const {
         c.volumetricFull = settings_.volumetricFull;
         c.dof = settings_.dof;
         c.dofAperture = settings_.dofAperture;
+        c.rtgi = settings_.rtgi > 0;
     }
+    if (options_.rtgi >= 0) c.rtgi = options_.rtgi > 0;
     if (options_.offlineFps == 24 || options_.offlineFps == 30 || options_.offlineFps == 60) c.fps = options_.offlineFps;
     if (options_.offlineBitrate > 0) c.bitrateMbps = options_.offlineBitrate;
     if (options_.offlineQuality >= 0) c.quality = options_.offlineQuality;
@@ -1638,6 +1640,8 @@ RenderSettings App::VideoRealtimeSettings(const VideoRenderConfig& cfg) const {
     rs.ssr = studio ? settings_.ssr : true;
     rs.rtaoRays = q.rtaoRays;
     rs.rtaoHistoryMax = 48.0f;
+    rs.rtgiPaths = cfg.RtgiActive() ? q.rtgiPaths : 0u;
+    rs.rtgiCutPaths = 16;   // a frame without history (the first, a cut) has to look finished on its own
     rs.ptSamples = q.ptSamples;
     rs.ptBounces = q.ptBounces;
     rs.ptHistoryMax = q.historyMax;

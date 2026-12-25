@@ -23,7 +23,7 @@ RWTexture2D<float4> gOut1 : register(u1);
 
 static const float kFastFrames = 6.0;
 
-// gP0.x = history usable, gP0.y = slow history cap (frames)
+// gP0.x = history usable, gP0.y = slow history cap (frames), gP0.z = frames a sample without history is worth
 [numthreads(8, 8, 1)]
 void CSTemporal(uint3 id : SV_DispatchThreadID) {
     uint w, h;
@@ -58,7 +58,12 @@ void CSTemporal(uint3 id : SV_DispatchThreadID) {
             wsum += k;
         }
     }
-    if (wsum < 0.05) { gOut0[p] = float4(c, 1.0); gOut1[p] = float4(c, 1.0); return; }
+    if (wsum < 0.05) {
+        const float n0 = max(gP0.z, 1.0);
+        gOut0[p] = float4(c, min(n0, max(gP0.y, 1.0)));
+        gOut1[p] = float4(c, min(n0, kFastFrames));
+        return;
+    }
     slow /= wsum;
     fast /= wsum;
     const float ns = min(slow.a + 1.0, max(gP0.y, 1.0));

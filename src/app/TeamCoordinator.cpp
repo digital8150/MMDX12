@@ -1088,7 +1088,7 @@ void App::UpdateTeamUnguarded() {
                             {"resultFile", PathToUtf8(output) + ".json"}};
                     };
                     const auto plans = team::PlanSegments(runtime.manifest.frameCount, 2, runtime.manifest.fps,
-                                                          RendererName(cfg));
+                                                          RendererName(cfg), cfg.RtgiActive());
                     bool written = true;
                     for (const auto& plan : plans) {
                         const std::string name = "seg_" + std::to_string(plan.index) + ".mp4";
@@ -1241,7 +1241,7 @@ void App::UpdateTeamUnguarded() {
                     workers = std::max(1, workers);
                 }
                 const auto plans = team::PlanSegments(runtime.manifest.frameCount, workers, runtime.manifest.fps,
-                                                      RendererName(cfg));
+                                                      RendererName(cfg), cfg.RtgiActive());
                 std::vector<team::Segment> segments;
                 for (const auto& plan : plans) segments.push_back({plan.index, plan.start, plan.end, plan.preroll});
                 team::Caps required;

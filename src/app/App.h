@@ -558,6 +558,7 @@ private:
     // The play-mode side panel (UiPlayPanel.cpp): the sliding window + tabs, and one method per tab body.
     void DrawPlayFxPanel();
     void DrawScreenEffectControls(float width);   // shared by the panel's 효과 tab and the lobby 세부 tab
+    bool DrawRtgiControl(float width);   // 실시간 전역 조명 (ray-traced path); true = changed
     void DrawBloomControls(float width, bool* changed);  // bloom detail rows shared by the play / studio effect panels
     void DrawPlayShaderTab(float width);          // the old ##shader popup body
     void DrawPlayMmeTab(float width);             // the old play MME panel body (draft logic unchanged)

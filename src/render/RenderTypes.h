@@ -169,6 +169,7 @@ struct RenderSettings {
     // Real-time ray-traced GI (RayTraced path): paths per half-res pixel per frame, 0 = off. It replaces the ambient fill
     // and the ambient occlusion, and lights stage materials with the path tracer's sun (docs/dev/renderer.md).
     uint32_t rtgiPaths = 0;
+    uint32_t rtgiCutPaths = 0;       // paths on a frame without history (cut, first frame); 0 = rtgiPaths
     uint32_t rtgiBounces = 2;        // last frame's result carries the bounces after these
     float rtgiHistoryMax = 32.0f;    // temporal history length cap (frames)
     float ssaoIntensity = 0.85f;     // 0..1 blend toward the occluded value

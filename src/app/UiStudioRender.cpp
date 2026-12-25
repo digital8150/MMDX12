@@ -167,6 +167,11 @@ void App::DrawStudioEffectsPanel(float x0, float y0, float x1, float y1) {
     if (visible) {
         bool changed = false;
 
+        if (std::clamp(settings_.studioRenderer, 0, 3) == 1 ||
+            settings_.video.Renderer() == VideoRenderer::RayTraced) {   // the viewport or the video is ray traced
+            changed |= DrawRtgiControl(ImGui::GetContentRegionAvail().x);
+            Gap(10.0f);
+        }
         SectionLabel(Tr("실시간 효과"));
         changed |= Switch("##bloom", Tr("블룸"), &settings_.bloom);
         DrawBloomControls(ImGui::GetContentRegionAvail().x, &changed);

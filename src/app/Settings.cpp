@@ -273,6 +273,10 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             if (ParseInt(value, i)) rtgi = i;
             continue;
         }
+        if (key == "videoRtgi") {
+            if (ParseBool(value, b)) video.rtgi = b;
+            continue;
+        }
         if (key == "libraryPath") libraryPath = value;
         else if (key == "nickname") nickname = value;
         else if (key == "theme" && ParseInt(value, i)) theme = std::clamp(i, 0, 2);
@@ -862,7 +866,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "videoVolumetricDensity=%.3f\nvideoVolumetricFull=%d\nvideoDof=%d\nvideoDofAperture=%.3f\n",
                  video.volumetricDensity, video.volumetricFull ? 1 : 0,
                  video.dof ? 1 : 0, video.dofAperture);
-    std::fprintf(f, "videoAlpha=%d\nvideoDlss=%d\n", video.alpha ? 1 : 0, video.dlss);
+    std::fprintf(f, "videoAlpha=%d\nvideoDlss=%d\nvideoRtgi=%d\n", video.alpha ? 1 : 0, video.dlss,
+                 video.rtgi ? 1 : 0);
     for (const VideoProbe& pr : videoProbes)
         std::fprintf(f, "videoProbe=%llx:%.4f\n", (unsigned long long)pr.key, pr.secondsPerFrame);
     std::fprintf(f, "leaderboardUrl=%s\n", leaderboardUrl.c_str());

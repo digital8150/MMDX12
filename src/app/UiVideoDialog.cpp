@@ -396,6 +396,8 @@ void App::DrawVideoRenderDialog() {
         SectionLabel(Tr("효과"));
 
         if (!studio) {
+        if (cfg.Renderer() == VideoRenderer::RayTraced)
+            Switch("##rtgi", Tr("실시간 전역 조명"), &cfg.rtgi, Tr("벽과 바닥에 튕긴 빛까지 비춥니다"));
         Switch("##bloom", Tr("블룸"), &cfg.bloom, Tr("밝은 부분이 부드럽게 번집니다"));
         if (cfg.bloom) {
             ImGui::Indent(Dp(16.0f));

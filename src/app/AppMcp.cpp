@@ -23,6 +23,7 @@
 namespace mmdx {
 
 namespace {
+const char* const kRtgiNames[] = {"off", "low", "medium", "high"};
 const char* const kBloomKernelNames[] = {"cinema", "starburst", "glow", "anamorphic"};
 } // namespace
 
@@ -693,6 +694,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         r["graphics_preset"] = settings_.graphicsPreset;
         r["shadows"] = settings_.shadows;
         r["ssao"] = settings_.ssao;
+        r["rtgi"] = kRtgiNames[std::clamp(settings_.rtgi, 0, 3)];
         r["ssr"] = settings_.ssr;
         r["bloom"] = settings_.bloom;
         r["taa"] = settings_.taa;
@@ -760,8 +762,9 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             return false;
         };
         int renderPath = settings_.renderPath, upscaler = settings_.upscaler, upscaleQuality = settings_.upscalerQuality;
+        int rtgi = settings_.rtgi;
         if (!pick("render_path", {"raster", "rt", "pt"}, renderPath) ||
-            !pick("upscaler", {"none", "dlss", "fsr", "xess"}, upscaler) ||
+            !pick("rtgi", {"off", "low", "medium", "high"}, rtgi) || !pick("upscaler", {"none", "dlss", "fsr", "xess"}, upscaler) ||
             !pick("upscale_quality", {"native", "quality", "balanced", "performance", "ultra"}, upscaleQuality))
             return;
         int ptDebug = options_.ptDebug;
@@ -1038,6 +1041,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         if (args.contains("world_stack") && !parseStack("world_stack", PackType::World, "world", worlds)) return;
 
         settings_.renderPath = renderPath;
+        settings_.rtgi = rtgi;
         settings_.upscaler = upscaler;
         settings_.upscalerQuality = upscaleQuality;
         if (args.contains("lighting_preset")) PlaySetLighting(args["lighting_preset"].get<int>());

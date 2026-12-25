@@ -72,16 +72,20 @@ void RtgiPass::Execute(PassContext& pc) {
 
     // 1. trace; out_ still holds last frame's result (the further bounces)
     for (Texture* t : {&raw_, &normal_[cur], &z_[cur], &motion_}) t->Transition(cmd, kUav);
-    const float c0[8] = {(float)std::clamp(pc.settings.rtgiPaths, 1u, 32u), (float)std::clamp(pc.settings.rtgiBounces, 1u, 6u),
+    const uint32_t steady = std::clamp(pc.settings.rtgiPaths, 1u, 32u);
+    const uint32_t paths = hist ? steady : std::clamp(pc.settings.rtgiCutPaths, steady, 32u);
+    // keyed to the temporal index, not the frame counter: a video segment repeats the noise of the whole render
+    const uint32_t index = (uint32_t)std::lround(pc.sceneConstantsCpu->time * 60.0f);
+    const float c0[8] = {(float)paths, (float)std::clamp(pc.settings.rtgiBounces, 1u, 6u),
                          (pc.view.studioFloor && !pc.settings.exportAlpha) ? 1.0f : 0.0f, hist ? 1.0f : 0.0f,
-                         (float)(pc.frame % 65536), 24.0f, 0, 0};
+                         (float)(index % 65536), 24.0f, 0, 0};
     trace_.Dispatch(pc, srv({&out_, &normal_[prev]}), uav({&raw_, &normal_[cur], &z_[cur], &motion_}), c0, 8, gx, gy);
     for (Texture* t : {&raw_, &normal_[cur], &z_[cur], &motion_}) t->Transition(cmd, kSrvAll);
 
     // 2. temporal, 3. settle
     slowTmp_.Transition(cmd, kUav);
     fast_[cur].Transition(cmd, kUav);
-    const float c1[4] = {hist ? 1.0f : 0.0f, pc.settings.rtgiHistoryMax, 0, 0};
+    const float c1[4] = {hist ? 1.0f : 0.0f, pc.settings.rtgiHistoryMax, (float)paths / (float)steady, 0};
     temporal_.Dispatch(pc, srv({&raw_, &normal_[cur], &z_[cur], &motion_, &slow_[prev], &fast_[prev], &normal_[prev], &z_[prev]}),
                        uav({&slowTmp_, &fast_[cur]}), c1, 4, gx, gy);
     slowTmp_.Transition(cmd, kSrvAll);

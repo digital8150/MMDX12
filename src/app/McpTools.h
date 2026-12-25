@@ -576,6 +576,16 @@ R"json({
     ],
     "type": "string"
    },
+   "rtgi": {
+    "description": "Real-time global illumination of the rt render path: off, low, medium or high",
+    "enum": [
+     "off",
+     "low",
+     "medium",
+     "high"
+    ],
+    "type": "string"
+   },
    "shader_pack": {
     "description": "Shader pack ID for the selected character, or 'default'",
     "type": "string"

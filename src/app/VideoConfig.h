@@ -80,12 +80,13 @@ struct VideoRealtimeQuality {
     float historyCarry;       // history length kept across a video frame boundary
     float relativeCost;       // relative to "고품질"
     uint32_t rtaoRays;         // RTAO rays per half-res pixel
+    uint32_t rtgiPaths;        // real-time GI paths per half-res pixel
 };
 inline constexpr VideoRealtimeQuality kVideoRealtimeQualities[] = {
-    {"초안", 2, 1024, 1, 2, 4, 1, 24.0f, 0.08f, 12.0f, 0.5f, 8},
-    {"표준", 4, 2048, 4, 3, 4, 1, 32.0f, 0.05f, 12.0f, 0.75f, 16},
-    {"고품질", 8, 4096, 4, 4, 16, 4, 48.0f, 0.03f, 12.0f, 1.0f, 32},
-    {"최고", 8, 4096, 4, 6, 24, 8, 64.0f, 0.02f, 12.0f, 2.0f, 48}};
+    {"초안", 2, 1024, 1, 2, 4, 1, 24.0f, 0.08f, 12.0f, 0.5f, 8, 2},
+    {"표준", 4, 2048, 4, 3, 4, 1, 32.0f, 0.05f, 12.0f, 0.75f, 16, 4},
+    {"고품질", 8, 4096, 4, 4, 16, 4, 48.0f, 0.03f, 12.0f, 1.0f, 32, 8},
+    {"최고", 8, 4096, 4, 6, 24, 8, 64.0f, 0.02f, 12.0f, 2.0f, 48, 16}};
 
 // DLSS RR renders one pass per frame, but a first frame / cut frame (RR history reset) gets a few more so it converges.
 inline constexpr uint32_t kVideoRrWarmupPasses = 4;
@@ -111,9 +112,11 @@ struct VideoRenderConfig {
     // Real-time RT / PT only: 0 built-in denoiser, 1 DLSS native AA (DLAA) on top of it, 2 DLSS Ray Reconstruction
     // (replaces the denoiser; one pass per frame). App::EffectiveVideoDlss drops it where it cannot run.
     int dlss = 0;
+    bool rtgi = false;               // RayTraced only: traced diffuse light (kVideoRealtimeQualities[].rtgiPaths)
 
     VideoRenderer Renderer() const { return (VideoRenderer)renderer; }
     bool Gi() const { return IsGiRenderer(Renderer()); }
+    bool RtgiActive() const { return rtgi && Renderer() == VideoRenderer::RayTraced; }
     bool DofApplies() const { return true; }           // whether the DoF option exists for the chosen renderer (all do)
     bool DofActive() const { return DofApplies() && dof; }
 
@@ -160,6 +163,7 @@ inline double EstimatedSecondsPerFrame(const VideoRenderConfig& c, float studioA
     default: base4k = 10.0; rel = kVideoQualities[q].relativeCost; break;
     }
     double t = base4k * pixels * rel;
+    if (c.RtgiActive()) t += 0.015 * kVideoRealtimeQualities[q].rtgiPaths * pixels;
     if (c.volumetric) t *= c.Gi() ? 1.04 : 1.2;
     return t;
 }
@@ -190,6 +194,7 @@ inline uint64_t VideoProbeKey(const VideoRenderConfig& c, const std::string& cha
     const int fields[] = {c.renderer, c.resolution, c.quality, c.bloom, c.bloomConvolution && c.bloom, c.volumetric,
                           c.DofApplies() && c.dof, c.dlss};
     mix(fields, sizeof(fields));
+    if (c.RtgiActive()) mixStr("rtgi");   // appended only when on: earlier measurements stay valid
     return h;
 }
 
