@@ -2,6 +2,7 @@
 #include "render/Dx12Context.h"
 #include "render/GpuModel.h"
 #include "render/OfflineRenderer.h"
+#include "render/PassTimer.h"
 #include "render/PackTextures.h"
 #include "render/RayTracing.h"
 #include "render/RenderPass.h"
@@ -330,6 +331,7 @@ private:
     int64_t lastFrameQpc_ = 0;
     float frameTimeMs_ = 16.7f;
     std::vector<std::unique_ptr<IRenderPass>> passes_;
+    PassTimer passTimer_;   // MMDX12_PASS_TIMES
     class WorldPass* worldPass_ = nullptr;   // owned by passes_
     class RtgiPass* rtgiPass_ = nullptr;     // owned by passes_
     uint32_t pipelineMsaa_ = 0;

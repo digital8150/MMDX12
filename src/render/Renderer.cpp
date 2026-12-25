@@ -2115,7 +2115,17 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
         if (frameGen_) frameGen_->SetActive(*ctx_, false);   // toggled off / left the play scene: free the feature
     }
 
-    for (auto& pass : passes_) pass->Execute(pc);
+    if (offscreen) {
+        for (auto& pass : passes_) pass->Execute(pc);
+    } else {
+        passTimer_.Begin(*ctx_, ctx_->FrameSlot(), passes_.size());
+        for (uint32_t i = 0; i < passes_.size(); ++i) {
+            passTimer_.Mark(cmd, i);
+            passes_[i]->Execute(pc);
+        }
+        passTimer_.Mark(cmd, (uint32_t)passes_.size());
+        passTimer_.End(cmd, passes_);
+    }
 
     if (!offscreen) {
         prevViewProj_ = sc.viewProjNoJitter;
