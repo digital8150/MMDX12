@@ -298,6 +298,8 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         // list (a stage's rig appends them after its lights).
         if (out.punctual.size() >= Renderer::kMaxPunctualLights) continue;
         const studio::LightValues v = studio::SampleLightValues(l, frame);
+        // a light turned down to nothing (a stage's night lamps by day) still cost every pixel in its reach
+        if (v.intensity * std::max({v.color.x, v.color.y, v.color.z}) <= 0.0f) continue;
         PunctualLight p;
         p.position = v.position;
         p.range = v.range;
