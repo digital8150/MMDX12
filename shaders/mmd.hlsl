@@ -82,23 +82,69 @@ SamplerComparisonState gShadowCmp : register(s2);
 #define REFLECT_HDR_EMISSIVE
 #include "reflect_hit.hlsli"
 
-// RT glass: what the interface mirrors. One sharp ray from the glass pixel; another transmissive surface on the
-// way is crossed (at most twice), a miss shows the sky. Call it last in the pixel: it resets the PBR uv gradients.
+// What lies along a ray that leaves a glass pixel: other transmissive surfaces on the way are crossed and tint it (at
+// most `panes`; a frosted one also shows the share of itself it does not let through), a miss shows the sky. It resets the PBR uv gradients: hit materials sample mip 0, like the compute
+// reflection pass.
+float3 GlassSceneRay(float3 origin, float3 dir, int panes, float3 gi) {
+    PbrSetUvGradients(0.0, 0.0);
+    float3 tint = 1.0, sum = 0.0;
+    RtHit hit;
+    [loop] for (int k = 0; k <= panes; ++k) {
+        if (!TraceClosest(origin, dir, 0.0, 1200.0, 0.5, hit)) return sum + tint * SkyColor(dir);
+        const RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
+        if ((g.flags & RTG_TRANSMISSIVE) == 0u || g.pbrIndex == 0xFFFFFFFFu || k == panes) break;
+        const float own = 1.0 - PbrTransmissionAt(PbrLoadMaterial((int)g.pbrSrv, g.pbrIndex),
+                                                  LoadUv(g, LoadTriangle(g, hit.prim), hit.bary));
+        if (own > 0.02) sum += tint * own * ReflectHitRadiance(hit, dir, gi);
+        tint *= TransmissiveShadowTint(g, hit.prim, hit.bary, dir, hit.frontFace);
+        if (dot(tint, 1.0) <= 1e-3) return sum;
+        origin += dir * (hit.t + 0.02);
+    }
+    return sum + tint * ReflectHitRadiance(hit, dir, gi);
+}
+
+// RT glass: what the interface mirrors, one sharp ray. Call it last in the pixel (GlassSceneRay).
 float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V, float3 gi) {
     float3 R = reflect(-V, n);
     // a mapped normal may send the ray behind the surface: the vertex normal's reflection then
     if (dot(R, ng) <= 0.0) R = reflect(-V, ng);
     if (dot(R, ng) <= 0.0) return SkyColor(R);
-    float3 origin = OffsetRayOrigin(wp, ng);
-    PbrSetUvGradients(0.0, 0.0);   // hit materials sample mip 0, like the compute reflection pass
-    RtHit hit;
-    [loop] for (int k = 0; k < 3; ++k) {
-        if (!TraceClosest(origin, R, 0.0, 1200.0, 0.5, hit)) return SkyColor(R);
-        const RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
-        if ((g.flags & RTG_TRANSMISSIVE) == 0u || k == 2) break;
-        origin += R * (hit.t + 0.02);
+    return GlassSceneRay(OffsetRayOrigin(wp, ng), R, 2, gi);
+}
+
+// RT glass with a thickness (KHR_materials_volume): the light that comes through the solid. The ray bends into it, runs
+// to the back faces (total reflection keeps it inside, at most five times), bends out and shows what lies there. The path
+// tracer's rules (PtPbrTransmit): every crossing uses the triangle's own normal, so cut glass keeps its facets, and one
+// chord absorbs over the material's thickness at most.
+float3 GlassRefraction(float3 wp, float3 fn, float3 V, GpuPbrMaterial mat, float3 gi) {
+    const float ior = max(mat.transmission.y, 1.0);
+    float3 d = refract(-V, fn, 1.0 / ior);
+    float3 o = OffsetRayOrigin(wp, -fn);
+    float3 thru = 1.0;
+    [loop] for (int b = 0; b < 6; ++b) {
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES | RAY_FLAG_FORCE_OPAQUE> q;
+        RayDesc r;
+        r.Origin = o; r.Direction = d; r.TMin = 0.0; r.TMax = 200.0;
+        q.TraceRayInline(gTlas, RAY_FLAG_NONE, 0xFFu, r);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;   // not a closed body: go on straight
+        const RtGeometry g = LoadGeometry(q.CommittedInstanceID(), q.CommittedGeometryIndex());
+        if ((g.flags & RTG_TRANSMISSIVE) == 0u) break;
+        const float t = q.CommittedRayT();
+        const RtSurface s = FetchSurface(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        thru *= DielectricAbsorb(saturate(mat.attenuation.xyz), max(mat.transmission.w, 0.0), min(t, mat.transmission.z));
+        const float3 f = dot(s.faceNormal, d) > 0.0 ? s.faceNormal : -s.faceNormal;   // out of the body
+        const float3 e = refract(d, -f, ior);
+        if (dot(e, e) > 0.0) {
+            thru *= 1.0 - FresnelDielectric(saturate(dot(d, f)), 1.0 / ior);
+            o = OffsetRayOrigin(o + d * t, f);
+            d = e;
+            break;
+        }
+        o = OffsetRayOrigin(o + d * t, -f);
+        d = reflect(d, f);
     }
-    return ReflectHitRadiance(hit, R, gi);
+    return thru * GlassSceneRay(o, d, 6, gi);
 }
 #endif
 
@@ -897,6 +943,11 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     // traced on the RayTraced path (see GlassReflection), the planar reflection of flat glass on raster (#31). Curved
     // raster glass keeps the pre-blurred sky only (SSR reaches it at grazing angles, where the Fresnel is large).
     const float transp = PbrTransmissionAt(m, uv);
+#ifdef RT_SHADOWS
+    float3 facetN = cross(ddx(i.worldPos), ddy(i.worldPos));   // the triangle's own normal, towards the camera
+    facetN = dot(facetN, facetN) > 1e-20 ? normalize(facetN) : n;
+    if (dot(facetN, V) < 0.0) facetN = -facetN;
+#endif
     if (transp > 0.0) {
         const float nv = saturate(dot(n, V));
         const float fres = FresnelDielectric(nv, max(m.transmission.y, 1.0));
@@ -907,6 +958,15 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         // sky the environment specular added, and the reflection passes must not add theirs (tag 0). Rough glass
         // fades back to the pre-blurred sky.
         const bool traced = gAutoLumParams.y > 0.5 && glassGloss > 0.0;
+        if (traced && m.transmission.z > 0.0 && transp > 0.0) {   // a solid: its own refracted view, no blend with what is behind
+            const float3 gi = GI_ON ? gGiFill : float3(-1, -1, -1);
+            const float3 through = saturate(PbrAlbedo(m, uv, gDiffuse.rgb));
+            const float facetFres = FresnelDielectric(saturate(dot(facetN, V)), max(m.transmission.y, 1.0));
+            color -= envSpec * glassGloss;
+            color = max(color, 0.0) * (1.0 - transp) + GlassReflection(i.worldPos, facetN, facetN, V, gi) * facetFres;
+            color += GlassRefraction(i.worldPos, facetN, V, m, gi) * through * (transp * (1.0 - facetFres));
+            return PackOutput(color, alpha, n, gAutoLumParams.y > 0.5 ? 0.0 : reflectivity, i.curClip, i.prevClip, 0u, true);
+        }
         if (traced) color -= envSpec * glassGloss;
 #endif
 #ifndef RT_SHADOWS
