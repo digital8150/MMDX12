@@ -83,6 +83,11 @@ struct OfflineJobDesc {
     float bloomIntensity = 0.35f;    // RenderSettings::bloomIntensity
     float bloomThreshold = 1.1f;     // RenderSettings::bloomThreshold
     BloomLook bloomLook;             // RenderSettings::bloomLook
+    // The rest of the project's / play mode's screen look (RenderSettings of the same names).
+    bool drawEdges = true;
+    float exposure = 1.0f;
+    float lutIntensity = 0.0f;       // 0 = no colour LUT
+    const Texture* lut = nullptr;    // the 32^3 strip (Renderer::BeginOffline fills it; the renderer owns it)
     bool volumetric = false;         // sun shafts + spotlight cones, sun shadowed with ray queries
     float volumetricDensity = 1.0f;  // 0.25 .. 4
     // S9c: true = the GI paths compute the medium (full: every path segment travels through the haze, the

@@ -28,23 +28,26 @@ namespace mmdx {
 
 namespace {
 
-OfflineJobDesc MakeJobDesc(const AppOptions& o, const AppSettings& st, const VideoRenderConfig& v, bool video,
-                           bool prepass, float studioAspect = 0.0f) {
+OfflineJobDesc MakeJobDesc(const AppOptions& o, const AppSettings& st, const ScreenLook& look, const VideoRenderConfig& v,
+                           bool video, bool prepass, float studioAspect = 0.0f) {
     OfflineJobDesc j;
     // Effects: a video takes the render dialog's; a still takes the ones chosen when entering the scene.
-    j.bloom = video ? v.bloom : st.bloom;
-    j.bloomConvolution = video ? v.bloomConvolution : st.bloomConvolution;
-    j.bloomIntensity = st.bloomIntensity;
-    j.bloomThreshold = st.bloomThreshold;
-    j.bloomLook = st.bloomLook;
-    j.volumetric = video ? v.volumetric : st.volumetric;
-    j.volumetricDensity = video ? v.volumetricDensity : st.volumetricDensity;
+    j.bloom = video ? v.bloom : look.bloom;
+    j.bloomConvolution = video ? v.bloomConvolution : look.bloomConvolution;
+    j.bloomIntensity = look.bloomIntensity;
+    j.bloomThreshold = look.bloomThreshold;
+    j.bloomLook = look.bloomLook;
+    j.drawEdges = look.drawEdges;
+    j.exposure = look.exposure;
+    j.lutIntensity = look.colorLut.empty() ? 0.0f : look.lutIntensity;
+    j.volumetric = video ? v.volumetric : look.volumetric;
+    j.volumetricDensity = video ? v.volumetricDensity : look.volumetricDensity;
     // S9c: the medium mode of the GI paths (--offline-volumetric overrides it for one run).
-    j.volumetricFull = video ? v.volumetricFull : st.volumetricFull;
+    j.volumetricFull = video ? v.volumetricFull : look.volumetricFull;
     if (o.offlineVolumetric >= 0) j.volumetricFull = o.offlineVolumetric != 0;
-    j.volumetricAnisotropy = st.volumetricAnisotropy;
-    j.dof = video ? v.dof : st.dof;
-    j.dofAperture = video ? v.dofAperture : st.dofAperture;
+    j.volumetricAnisotropy = look.volumetricAnisotropy;
+    j.dof = video ? v.dof : look.dof;
+    j.dofAperture = video ? v.dofAperture : look.dofAperture;
     // Shader packs: the same effect stack as the real-time frame (a video's real-time renderers get it from VideoRealtimeSettings)
     j.effects = st.effectStack;
     // M6b: the MME post effects. --mme overrides for one run; else the saved play stack. A studio job overrides this
@@ -377,7 +380,7 @@ void App::StartOfflineVideo(double startSeconds, double endSeconds, bool fromLob
               : isTeamSeg ? std::max(1, teamSeg_.end - teamSeg_.renderStart)
                           : std::max(1, (int)std::floor((endSeconds - startSeconds) * offline_.video.fps + 1e-6));
     if (probe) offline_.probeKey = CurrentVideoProbeKey();
-    OfflineJobDesc jd = MakeJobDesc(options_, settings_, offline_.video, true, false,
+    OfflineJobDesc jd = MakeJobDesc(options_, settings_, Look(), offline_.video, true, false,
                                     studio ? studio_->AspectRatio() : 0.0f);
     if (isTeamSeg && teamSeg_.videoWidth > 0 && teamSeg_.videoHeight > 0) {
         jd.width = teamSeg_.videoWidth & ~1u;
@@ -823,13 +826,13 @@ void App::RecordOfflineFrame(ID3D12GraphicsCommandList* cmd) {
         SaveOfflinePose();
         offline_.prevCamera = view.camera;
     }
-    OfflineJobDesc jd = MakeJobDesc(options_, settings_, offline_.video, video, true,
+    OfflineJobDesc jd = MakeJobDesc(options_, settings_, Look(), offline_.video, video, true,
                                     (offline_.studio && studio_) ? studio_->AspectRatio() : 0.0f);
     if (offline_.teamSegment && teamSeg_.videoWidth > 0 && teamSeg_.videoHeight > 0) {
         jd.width = teamSeg_.videoWidth & ~1u;
         jd.height = teamSeg_.videoHeight & ~1u;
     }
-    if (!video && stageFogVolumetric_) jd.volumetric = true;   // S9: a still keeps the fog stage's haze
+    if (!video && stageFogVolumetric_ && !studio_) jd.volumetric = true;   // S9: a still keeps the fog stage's haze
     // M6b: while the studio is open its own MME post stack replaces the play-mode one (unless --mme overrides);
     // a project's stack is what offline renders from the studio use.
     if (offline_.studio && studio_ && !options_.mmeSet) jd.mmeEffects = StudioMmeEntries();
@@ -879,14 +882,15 @@ void App::RecordStudioGiViewport(ID3D12GraphicsCommandList* cmd, FrameView& view
     studio::StudioDoc& d = *studio_;
     view.motionBlur = false;
     const RenderSettings& rs = renderer_.Settings();
-    const uint32_t baseW = std::max(64u, rs.viewportW);
-    const uint32_t baseH = std::max(64u, rs.viewportH);
+    const float viewScale = std::clamp(rs.renderScale, 0.25f, 1.0f);   // the viewport's resolution choice
+    const uint32_t baseW = std::max(64u, (uint32_t)((float)rs.viewportW * viewScale));
+    const uint32_t baseH = std::max(64u, (uint32_t)((float)rs.viewportH * viewScale));
     const auto scaled = [](uint32_t base, float scale) {
         uint32_t v = (uint32_t)std::floor((float)base * scale) & ~1u;   // rounded down to even
         return std::max(64u, v);
     };
 
-    OfflineJobDesc job = MakeJobDesc(options_, settings_, offline_.video, /*video*/ false, /*prepass*/ true,
+    OfflineJobDesc job = MakeJobDesc(options_, settings_, Look(), offline_.video, /*video*/ false, /*prepass*/ true,
                                      d.AspectRatio());
     if (!options_.mmeSet) job.mmeEffects = StudioMmeEntries();
     job.effects = StudioEvaluatedEffects((float)(d.time * kMmdFps));
@@ -920,6 +924,11 @@ void App::RecordStudioGiViewport(ID3D12GraphicsCommandList* cmd, FrameView& view
     key = FnvFloat(key, job.bloomLook.radius);
     key = FnvInt(key, job.bloomLook.blend);
     key = FnvFloat(key, job.bloomLook.depthMask);
+    key = FnvInt(key, job.drawEdges ? 1 : 0);
+    key = FnvFloat(key, job.exposure);
+    key = FnvFloat(key, job.lutIntensity);
+    key = FnvInt(key, (int64_t)std::hash<std::string>{}(Look().colorLut));
+    key = FnvFloat(key, job.volumetricAnisotropy);
     key = FnvInt(key, job.dof ? 1 : 0);
     key = FnvFloat(key, job.dofAperture);
     key = FnvInt(key, job.volumetric ? 1 : 0);
@@ -1573,16 +1582,16 @@ void App::DrawOfflineOverlay() {
 
 VideoRenderConfig App::ActiveVideoConfig() const {
     VideoRenderConfig c = settings_.video;
-    // Studio: the effects panel (settings_) is the one source of the render's effects (issue #12).
+    // Studio: the project's screen effects (the effects panel) are the one source of the render's effects (issue #12).
     if ((screen_ == Screen::Studio || offline_.studio) && studio_) {
-        c.bloom = settings_.bloom;
-        c.bloomConvolution = settings_.bloomConvolution;
-        c.volumetric = settings_.volumetric;
-        c.volumetricDensity = settings_.volumetricDensity;
-        c.volumetricFull = settings_.volumetricFull;
-        c.dof = settings_.dof;
-        c.dofAperture = settings_.dofAperture;
-        c.rtgi = settings_.rtgi > 0;
+        c.bloom = Look().bloom;
+        c.bloomConvolution = Look().bloomConvolution;
+        c.volumetric = Look().volumetric;
+        c.volumetricDensity = Look().volumetricDensity;
+        c.volumetricFull = Look().volumetricFull;
+        c.dof = Look().dof;
+        c.dofAperture = Look().dofAperture;
+        c.rtgi = Look().rtgi > 0;
     }
     if (options_.rtgi >= 0) c.rtgi = options_.rtgi > 0;
     if (options_.offlineFps == 24 || options_.offlineFps == 30 || options_.offlineFps == 60) c.fps = options_.offlineFps;
@@ -1634,10 +1643,10 @@ RenderSettings App::VideoRealtimeSettings(const VideoRenderConfig& cfg) const {
                     : cfg.Renderer() == VideoRenderer::RayTraced ? RenderPath::RayTraced
                                                                   : RenderPath::Raster;
     rs.msaaSamples = q.msaa;
-    rs.shadows = studio ? settings_.shadows : true;
+    rs.shadows = studio ? Look().shadows : true;
     rs.shadowMapSize = q.shadowMapSize;
-    rs.ssao = studio ? settings_.ssao : true;
-    rs.ssr = studio ? settings_.ssr : true;
+    rs.ssao = studio ? Look().ssao : true;
+    rs.ssr = studio ? Look().ssr : true;
     rs.rtaoRays = q.rtaoRays;
     rs.rtaoHistoryMax = 48.0f;
     rs.rtgiPaths = cfg.RtgiActive() ? q.rtgiPaths : 0u;
@@ -1655,12 +1664,12 @@ RenderSettings App::VideoRealtimeSettings(const VideoRenderConfig& cfg) const {
                        (kLightOffSun | kLightOffPunctual | kLightOffEmissive | kLightOffSky);
     rs.bloom = cfg.bloom;
     rs.bloomConvolution = cfg.bloomConvolution;
-    rs.bloomIntensity = settings_.bloomIntensity;
-    rs.bloomThreshold = settings_.bloomThreshold;
-    rs.bloomLook = settings_.bloomLook;
+    rs.bloomIntensity = Look().bloomIntensity;
+    rs.bloomThreshold = Look().bloomThreshold;
+    rs.bloomLook = Look().bloomLook;
     rs.volumetric = cfg.volumetric;
     rs.volumetricDensity = cfg.volumetricDensity;
-    rs.volumetricAnisotropy = settings_.volumetricAnisotropy;
+    rs.volumetricAnisotropy = Look().volumetricAnisotropy;
     rs.dof = cfg.dof;
     rs.dofAperture = cfg.dofAperture;
     rs.exportAlpha = cfg.alpha;   // transparent export: sky writes alpha 0 and the frame is read as straight RGBA

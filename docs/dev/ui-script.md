@@ -21,6 +21,8 @@ Command reference; launch rules are in [cli.md](cli.md). Index: [CLAUDE.md](../.
   `studiobgvideo <file|none>`, `studiobgvideoopt <offsetSeconds> <asBackground 0|1>`,
   `studioselect`/`studioremove <index>`, `studioreplace <index> <file>` / `studioreplacelib <index> <substr>` (swap a model's file), `studiorename <text>`, `studiomaterial <default|ray> [emd path]` (PBR material source of the selected model), `studioattach <parent|-1> <bone|-> tx ty tz rx ry rz s`,
   `studioaspect <w:h>` (frame aspect preset, e.g. `9:16`, `16:9`, `2.39:1`), `studiorenderer <raster|rt|pt|gi>` (viewport renderer),
+  `studioviewport <50|67|100> [none|dlss|fsr|xess] [off|2|3|4]` (viewport resolution, upscaler, frame generation; `studiostate` logs a
+  `STUDIOLOOK` line: the project's effects | what the renderer runs),
   `studioautokey 0|1` (the auto-key switch: default off, remembered as ini `studioAutoKey=`, scripted runs start off),
   `studioribbon <home|anim|camera|light|render|view>` / `studioribbon collapse 0|1` (ribbon tab / fold;
   `studiostate` logs a `STUDIORIBBON tab=<id> collapsed=<0|1>` line),

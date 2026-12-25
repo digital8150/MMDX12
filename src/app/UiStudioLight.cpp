@@ -252,15 +252,18 @@ void App::StudioApplyStageLightRig(uint32_t stageUid) {
     std::vector<SceneLight> after;
     if (!StudioStageRigLights(d, stageUid, after)) return;
     const std::shared_ptr<const StageManifest> manifest = d.FindStage(stageUid)->manifest;
-    d.history.Push(std::make_unique<LightsCommand>(d, Tr("스테이지 조명"), before, after));
+    // S9: a stage with an environment.fog turns the volumetric haze on (the user's switch can still turn it off).
+    std::vector<std::unique_ptr<Command>> parts;
+    parts.push_back(std::make_unique<LightsCommand>(d, Tr("스테이지 조명"), before, after));
+    if (manifest->environment.fog.present && !d.look.volumetric) {
+        ScreenLook look = d.look;
+        look.volumetric = true;
+        parts.push_back(std::make_unique<LookCommand>(d, Tr("화면 효과"), d.look, look));
+    }
+    d.history.Push(std::make_unique<CompositeCommand>(Tr("스테이지 조명"), std::move(parts)));
     d.selectedLightUid = 0;
     ++d.projectVersion;
     d.rowsKey = ~0ull;
-    // S9: a stage with an environment.fog turns the volumetric haze on (the user's switch can still turn it off).
-    if (manifest->environment.fog.present && !settings_.volumetric) {
-        settings_.volumetric = true;
-        ApplyRenderSettings();
-    }
     toast_ = {Tr("스테이지 조명을 불러왔어요"),
               manifest->DisplayName(StageLanguage()) + "  ·  " + std::to_string(after.size()) + Tr("개 조명"),
               {}, false, timeSeconds_ + 4.0};

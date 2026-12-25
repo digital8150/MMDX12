@@ -7,6 +7,7 @@
 // Independent of the App and the renderer (unit-tested by tools/studio_project_test.cpp).
 #include "asset/MaterialChoice.h"
 #include "asset/StageManifest.h"
+#include "render/ScreenLook.h"
 #include "render/ShaderPack.h"
 #include "studio/PhysicsEnv.h"
 #include "studio/SceneLight.h"
@@ -212,6 +213,9 @@ struct ProjectData {
     std::vector<MmePostEntry> mmePost;
     // Version 3: the project's effect stack (order = stack order). Empty = none.
     std::vector<StudioEffect> effects;
+    // The project's screen effects ("look": bloom, DoF, haze, AO, reflections, RTGI, LUT, exposure ...). Absent = a file
+    // saved before they were part of the project (no version bump: an older build ignores the key).
+    std::optional<ScreenLook> look;
     // Version 3: placed world entities ("worlds"). Empty = none.
     std::vector<StudioWorld> worlds;
     // Version 4: the project's MMDX stage entities ("stages"). Empty = none.

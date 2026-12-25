@@ -220,6 +220,7 @@ ProjectData App::StudioProjectData() const {
     pd.physicsEnv = d.physicsEnv;  // the gravity and the wind
     pd.mmePost = d.mmePost;   // M6b: the project's own MME post stack
     pd.effects = d.effects;   // Version 3: the project's own effect stack
+    pd.look = d.look;         // its screen effects
     pd.worlds = d.worlds;     // Version 3: the project's world entities
     pd.stages = d.stages;     // Version 4: the project's MMDX stage entities
     pd.cameras = d.cameras;   // Version 5: the extra cameras (keys only; light / shadow / focus stay the main camera)

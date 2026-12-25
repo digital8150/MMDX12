@@ -359,7 +359,7 @@ R"json({
  "name": "seek"
 })json",
 R"json({
- "description": "Get current render and graphics settings",
+ "description": "Get current render and graphics settings (while the studio is open: the open project's screen effects)",
  "inputSchema": {
   "properties": {},
   "type": "object"
@@ -367,7 +367,7 @@ R"json({
  "name": "get_render_settings"
 })json",
 R"json({
- "description": "Change render and graphics settings",
+ "description": "Change render and graphics settings. While the studio is open rtgi, dof, volumetric and bloom edit the open project (undoable); the other values are play mode's",
  "inputSchema": {
   "properties": {
    "bloom_blend": {

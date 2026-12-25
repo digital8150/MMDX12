@@ -22,7 +22,7 @@ SamplerState gLinear : register(s1);
 
 Texture2D<float4> gAccumT : register(t0);
 Texture2D<float4> gAlbedoT : register(t1);
-Texture2D<float2> gMomentsT : register(t2);
+Texture2D<float4> gMomentsT : register(t2);   // rg = moments; CSFinalize with a colour LUT (gP3.w > 0): the LUT strip
 Texture2D<float4> gGbufT : register(t3);
 Texture2D<float4> gEdgeT : register(t4);
 Texture2D<float4> gInT : register(t5);
@@ -48,7 +48,7 @@ float3 MeanAlbedo(int2 p) {
 // Standard error of the mean perceptual luminance.
 float MeanError(int2 p) {
     float n = max(gAccumT.Load(int3(p, 0)).a, 1.0);
-    float2 m = gMomentsT.Load(int3(p, 0)) / n;
+    float2 m = gMomentsT.Load(int3(p, 0)).rg / n;
     return sqrt(max(m.y - m.x * m.x, 0.0) / n);
 }
 
@@ -204,6 +204,19 @@ float3 DebugView(int view, int2 p) {
     return g.w > 1e5 ? float3(0.0, 0.0, 0.0) : saturate(g.xyz * 0.5 + 0.5);
 }
 
+// The colour LUT strip (post.hlsl SampleLut), bound in the moments' slot.
+float3 SampleLut(float3 c) {
+    const float N = 32.0;
+    c = saturate(c);
+    float b = c.b * (N - 1.0);
+    float b0 = floor(b);
+    float b1 = min(b0 + 1.0, N - 1.0);
+    float2 uv = float2((c.r * (N - 1.0) + 0.5) / (N * N), (c.g * (N - 1.0) + 0.5) / N);
+    float3 s0 = gMomentsT.SampleLevel(gLinear, uv + float2(b0 / N, 0.0), 0).rgb;
+    float3 s1 = gMomentsT.SampleLevel(gLinear, uv + float2(b1 / N, 0.0), 0).rgb;
+    return lerp(s0, s1, b - b0);
+}
+
 // HDR -> display: denoised (or raw) radiance, bloom, outlines (MMD ink, composited before the
 // tonemap like the raster edges), a soft filmic grade, sRGB with dithering. Opaque output.
 [numthreads(8, 8, 1)]
@@ -236,6 +249,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID) {
     float2 v = (float2(p) / float2(size) - 0.5) * float2(size.x / (float)size.y, 1.0);
     c *= 1.0 - gP1.z * smoothstep(0.35, 1.05, length(v));
     c = LinearToSrgb(saturate(c));
+    if (gP3.w > 0.0) c = lerp(c, SampleLut(c), gP3.w);
     c += (Ign(float2(p)) - 0.5) / 255.0;
     // Transparent export (gP2.z): coverage = the fraction of this pixel's primary samples that hit a surface
     // (the sky rays output the black background override, so they contribute nothing to `c`, which is already

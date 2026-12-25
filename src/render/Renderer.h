@@ -149,6 +149,8 @@ public:
     bool FrameGenAvailable() const;
     int FrameGenMaxMultiplier() const;
     const char* FrameGenReason() const;
+    // Where the generated frames go when they cover a part of the window only (window = nullptr: all of it).
+    FrameGenWindowPart FrameGenWindow() const;
     // True when this frame recorded DLSS-G output (the caller presents it with Dx12Context::EndFrameFrameGen).
     bool FrameGenActive() const { return frameGenActive_; }
     int FrameGenGeneratedCount() const;
@@ -286,6 +288,7 @@ private:
     std::unique_ptr<IUpscaler> upscalers_[4];  // indexed by UpscalerKind; [0] unused
     bool upscalerAvailable_[4] = {true, false, false, false};
     std::unique_ptr<DlssFrameGen> frameGen_;
+    FrameGenRegion frameGenRegion_;   // the scene's rectangle in the window this frame
     bool frameGenActive_ = false;
     // Camera / jitter / depth data of the frame Render() last recorded, for FrameGenEvaluate (which runs after
     // the UI draw). Valid when frameGenPending_ is set.

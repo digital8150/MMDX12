@@ -277,6 +277,11 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             if (ParseBool(value, b)) video.rtgi = b;
             continue;
         }
+        if (key == "studioResolution" || key == "studioUpscaler" || key == "studioFrameGen") {   // (MSVC's else-if limit)
+            if (ParseInt(value, i))
+                (key == "studioResolution" ? studioResolution : key == "studioUpscaler" ? studioUpscaler : studioFrameGen) = i;
+            continue;
+        }
         if (key == "libraryPath") libraryPath = value;
         else if (key == "nickname") nickname = value;
         else if (key == "theme" && ParseInt(value, i)) theme = std::clamp(i, 0, 2);
@@ -708,6 +713,9 @@ bool AppSettings::Load(const std::filesystem::path& file) {
     exposure = std::clamp(exposure, 0.5f, 2.0f);
     renderPath = std::clamp(renderPath, 0, 2);
     studioRenderer = std::clamp(studioRenderer, 0, 3);
+    studioResolution = studioResolution <= 58 ? 50 : studioResolution <= 83 ? 67 : 100;
+    studioUpscaler = std::clamp(studioUpscaler, 0, 3);
+    studioFrameGen = studioFrameGen < 2 ? 0 : std::min(studioFrameGen, 4);
     librarySort = std::clamp(librarySort, 0, 1);
     studioRibbonTab = std::clamp(studioRibbonTab, 0, 5);
     upscaler = std::clamp(upscaler, 0, 3);
@@ -830,6 +838,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "exposure=%.3f\n", exposure);
     std::fprintf(f, "renderPath=%d\n", renderPath);
     std::fprintf(f, "studioRenderer=%d\n", studioRenderer);
+    std::fprintf(f, "studioResolution=%d\nstudioUpscaler=%d\nstudioFrameGen=%d\n", studioResolution, studioUpscaler,
+                 studioFrameGen);
     std::fprintf(f, "studioRibbonTab=%d\n", studioRibbonTab);
     std::fprintf(f, "studioRibbonCollapsed=%d\n", studioRibbonCollapsed ? 1 : 0);
     std::fprintf(f, "studioCameraLink=%d\n", studioCameraLink ? 1 : 0);

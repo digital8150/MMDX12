@@ -152,7 +152,7 @@ void App::DrawStudioFocusSection(float w) {
     ImDrawList* cdl = ImGui::GetWindowDrawList();
     const float keyW = 84.0f;
     // an effect pack that replaces the depth of field (bokeh_dof ...) follows the focus track as well
-    const bool dofOn = settings_.dof || EffectStackReplacesDof(settings_.effectStack);
+    const bool dofOn = d.look.dof || EffectStackReplacesDof(StudioEvaluatedEffects((float)(d.time * kMmdFps)));
     char buf[200];
 
     const ImVec2 t0 = ImGui::GetCursorScreenPos();

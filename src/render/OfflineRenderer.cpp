@@ -301,16 +301,17 @@ void OfflineRenderer::Impl::DispatchPost(PassContext& pc, const ComputePipeline&
     if (in5) in5->Transition(cmd, kSrvAll);
     if (in6) in6->Transition(cmd, kSrvAll);
     target->Transition(cmd, kUav);
+    const bool lut = &pipe == &finalize && job.lut && *job.lut && job.lutIntensity > 0.0f && job.debugView == OfflineDebug::None;
     const bool vol = volReady && volA;
     if (vol) volA.Transition(cmd, kSrvAll);
     D3D12_GPU_DESCRIPTOR_HANDLE srv =
-        pc.transient.SrvTable(*ctx, {&accum, &albedo, &moments, &gbuf, &edgeAccum, in5, in6, vol ? &volA : nullptr});
+        pc.transient.SrvTable(*ctx, {&accum, &albedo, lut ? job.lut : &moments, &gbuf, &edgeAccum, in5, in6, vol ? &volA : nullptr});
     D3D12_GPU_DESCRIPTOR_HANDLE uav = pc.transient.UavTable(*ctx, {target});
     // c16[10] -> gP2.z: transparent-export coverage; c16[11] -> gP2.w: the debug view (CSFinalize, OfflineDebug);
-    // gP3 = (minSamples, maxSamples, error threshold, 0) for its heat maps
+    // gP3 = (minSamples, maxSamples, error threshold) for its heat maps, w = the colour LUT's intensity
     float c16[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], vol ? 1.0f : 0.0f, lit,
                      job.exportAlpha ? 1.0f : 0.0f, (float)job.debugView,
-                     (float)job.minSamples, (float)job.maxSamples, job.errorThreshold, 0.0f};
+                     (float)job.minSamples, (float)job.maxSamples, job.errorThreshold, lut ? job.lutIntensity : 0.0f};
     pipe.Dispatch(pc, srv, uav, c16, 16, groupsX, groupsY);
     UavBarrier(cmd);
 }
@@ -521,6 +522,7 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
     for (int p = 0; p < 2; ++p) {  // pass 0: depth pre-pass (+ the MME layer), pass 1: edges
         for (GpuModel* model : view.models) {
             if (!model || model->MmeEffectMesh()) continue;   // the MME layer alone draws effect meshes
+            if (p == 1 && !job.drawEdges) continue;
             // pass 1: the model's pack outlines (PackEdge) when its pack draws them, else the default edges
             ID3D12PipelineState* edge = edgePso.Get();
             if (p == 1 && !model->ShaderPackId().empty()) {
@@ -954,7 +956,7 @@ void OfflineRenderer::Impl::Work(ID3D12GraphicsCommandList* cmd, TransientDescri
                  gpuPrepassMs[2], gpuPrepassMs[3], gpuPrepassMs[4], gpuPrepassMs[5], gpuRenderMs, samples,
                  job.minSamples, job.maxSamples, pg.activeFraction, motion ? 1 : 0, lensRadius > 0.0f ? 1 : 0, msAt[0], msAt[1], msAt[2], msAt[3], msAt[4], activeAt[0], activeAt[1], activeAt[2], activeAt[3], activeAt[4]);
     } else {
-        const float c[8] = {0.0f, 0.0f, 0.08f, 1.0f, (float)width, (float)height, 0.12f, (float)edgeLayers};
+        const float c[8] = {0.0f, 0.0f, 0.08f, job.exposure, (float)width, (float)height, 0.12f, (float)edgeLayers};
         DispatchPost(pc, finalize, &ldr, nullptr, nullptr, c, Groups(width), Groups(height));
     }
     cmd->EndQuery(timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
@@ -1012,7 +1014,7 @@ void OfflineRenderer::Impl::Prepass(PassContext& pc, OfflineProgress& pg) {
     if (display) {
         prepassDisplay.Dispatch(pc, srv2, uav2, c2, 16, Groups(width), Groups(height));
         UavBarrier(cmd);
-        const float fin[8] = {0.0f, 0.0f, 0.08f, 1.0f, (float)width, (float)height, 0.12f, 0.0f};
+        const float fin[8] = {0.0f, 0.0f, 0.08f, job.exposure, (float)width, (float)height, 0.12f, 0.0f};
         DispatchPost(pc, finalize, &ldr, nullptr, nullptr, fin, Groups(width), Groups(height));
     }
 
@@ -1141,7 +1143,7 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
 
     const bool convolve = job.bloomConvolution && fft;
     if (job.bloom) {
-        const float bd[8] = {1.0f, lit ? 1.0f : 0.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
+        const float bd[8] = {job.bloomThreshold / 1.1f, lit ? 1.0f : 0.0f, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 0.0f};
         DispatchPost(pc, bloomDown, &bloomA, lit ? &litA : nullptr, nullptr, bd, Groups(qw), Groups(qh));
         if (convolve) {
             ConvolveBloom(pc);
@@ -1155,7 +1157,7 @@ void OfflineRenderer::Impl::Finish(PassContext& pc) {
         }
     }
 
-    const float fin[8] = {1.0f, job.bloom ? 1.0f : 0.0f, convolve ? kConvolutionBloomIntensity : 0.08f, 1.0f,
+    const float fin[8] = {1.0f, job.bloom ? 1.0f : 0.0f, convolve ? kConvolutionBloomIntensity : 0.08f * job.bloomIntensity / 0.35f, job.exposure,
                           (float)w, (float)h, 0.12f, (float)edgeLayers};
     DispatchPost(pc, finalize, &ldr, lit ? &litA : &denoiseA, &bloomA, fin, Groups(w), Groups(h), lit ? 1.0f : 0.0f);
     if (postFx) effectPost.RunOffline(pc, job.effects, ldr, ldrB, fxDepth, fxVel, fxNormal, &job, &gbufId);

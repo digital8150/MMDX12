@@ -2286,6 +2286,7 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     // Background AVI (背景AVI): update the screen.bmp texture before anything draws models.
     if (screenVideo_) screenVideo_->Update(*ctx_, cmd, view);
     RecordScene(cmd, view, w, h, slot, ctx_->FrameNumber(), false);
+    FitInArea(area, (float)outW, (float)outH, presentRect_);
     if (frameGenPending_) FrameGenCopyHudless(cmd);
 
     cmd->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
@@ -2298,7 +2299,6 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
         targets_.uiBackdrop->WriteSrv(ctx_->Device(), ctx_->SrvHeap().Cpu(backdropSrv_));
         backdropSrvRes_ = targets_.uiBackdrop->res.Get();
     }
-    FitInArea(area, (float)outW, (float)outH, presentRect_);
     sceneVisible_ = !settings_.headless;
     hasFinal_ = true;
 }
@@ -2647,7 +2647,15 @@ const char* Renderer::FrameGenReason() const { return frameGen_ ? frameGen_->Rea
 void Renderer::FrameGenCopyHudless(ID3D12GraphicsCommandList* cmd) {
     if (!frameGen_ || !frameGenPending_ || !ctx_) return;
     // The back buffer is in RENDER_TARGET state right now (RenderPass contract).
-    frameGen_->CopyHudless(*ctx_, cmd, ctx_->BackBuffer());
+    frameGenRegion_ = {0, 0, ctx_->Width(), ctx_->Height()};
+    if (settings_.viewportW > 0 && settings_.viewportH > 0) {   // the studio viewport
+        FrameGenRegion& r = frameGenRegion_;
+        r.x = std::min((uint32_t)std::max(0.0f, std::round(presentRect_[0])), r.width - 1);
+        r.y = std::min((uint32_t)std::max(0.0f, std::round(presentRect_[1])), r.height - 1);
+        r.width = std::clamp((uint32_t)std::round(presentRect_[2]), 1u, r.width - r.x);
+        r.height = std::clamp((uint32_t)std::round(presentRect_[3]), 1u, r.height - r.y);
+    }
+    frameGen_->CopyHudless(*ctx_, cmd, ctx_->BackBuffer(), frameGenRegion_);
 }
 
 bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
@@ -2657,7 +2665,7 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
     if (ctx_->DeviceLost()) return false;
     frameGenPending_ = false;
     ID3D12Resource* bb = ctx_->BackBuffer();
-    if (!bb || !frameGen_->CopyFinal(*ctx_, cmd, bb)) return false;
+    if (!bb || !frameGen_->CopyFinal(*ctx_, cmd, bb, frameGenRegion_)) return false;
 
     FrameGenInputs in{};
     in.cmd = cmd;
@@ -2666,8 +2674,8 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
     in.velocity = targets_.velocity.res.Get();
     in.depthState = targets_.depth.state;
     in.velocityState = targets_.velocity.state;
-    in.width = ctx_->Width();
-    in.height = ctx_->Height();
+    in.width = frameGenRegion_.width;
+    in.height = frameGenRegion_.height;
     in.renderWidth = frameGenData_.width;
     in.renderHeight = frameGenData_.height;
     in.multiplier = std::clamp(settings_.frameGen, 0, std::max(1, frameGen_->MaxMultiplier()));
@@ -2720,6 +2728,9 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
 int Renderer::FrameGenGeneratedCount() const { return frameGen_ ? frameGen_->GeneratedCount() : 0; }
 ID3D12Resource* Renderer::FrameGenGeneratedFrame(int i) const {
     return frameGen_ ? frameGen_->GeneratedFrame(i) : nullptr;
+}
+FrameGenWindowPart Renderer::FrameGenWindow() const {
+    return {frameGen_ ? frameGen_->Window() : nullptr, frameGenRegion_.x, frameGenRegion_.y};
 }
 ID3D12Resource* Renderer::FrameGenRealFrame() const { return frameGen_ ? frameGen_->RealFrame() : nullptr; }
 

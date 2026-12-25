@@ -72,6 +72,22 @@
     applies them every frame (viewport and renders), the bake through `BakeOptions::env`; play mode keeps the defaults.
     Every studio reset starts the gust clock at the timeline time (the bake at its preroll's first frame), so the gusts
     of the viewport, a render and a bake line up.
+  - Screen effects (`render/ScreenLook.h`): `ScreenLook` = everything that changes what a frame looks like (edges, exposure,
+    AO, SSR, RTGI, AutoLuminous, bloom, DoF, haze, LUT). `AppSettings` inherits play mode's; `StudioDoc::look` is the
+    project's, saved as "look" (absent in older files, no version bump). **Read effects through `App::Look()`**, never
+    `settings_.<effect>`: it returns the project's while the studio is open, so the viewport, stills, videos and Team
+    Render cannot differ and studio edits never reach play mode. The effects panel edits it (one `LookCommand` undo step per
+    switch / drag, `StudioCommitLookEdit`); PMM import and a fog stage's rig write it; `DrawStudio` re-applies after undo / MCP.
+    A project without a saved look starts from `StudioStartLook` (play mode's choices with shadows, AO, SSR and RTGI
+    on). CLI effect flags win for the run (`ApplyRunLook`). A new look field also needs the GI path: `MakeJobDesc` ->
+    `OfflineJobDesc` (exposure, LUT, outlines, bloom strength / threshold go through `CSFinalize`; the bloom's radius, energy blend
+    and depth mask have no GI counterpart). Shadows are always on: the self-shadow track is their switch.
+  - Viewport quality: the play graphics preset (`--quality`) never reaches the studio; `ApplyRenderSettings` pins 4x+ MSAA,
+    4096 shadow maps, 8+ RTAO rays and 4+ PT bounces. Unlit / Wireframe are the fast views. The `##vpspeed` pill
+    (`DrawStudioViewportSpeed`, ini `studioResolution` / `studioUpscaler` / `studioFrameGen`, script `studioviewport`) sets
+    the viewport's resolution (50 / 67 / 100 %, the upscaler's input when one is on: Performance / Quality / native AA; the GI
+    preview scales too) and frame generation while playing. None of it reaches an output. The render dialog opens
+    on the viewport's renderer (`StudioRenderVideo`; the lobby's choice returns with `LeaveStudio`) and warns on another.
   - Models are added inside the studio on worker threads (`StudioJob`, `LoadStudioModel/Stage/Song`), uploaded in
     `StudioPollJobs`. `StudioModel::uid` is stable; removal waits for the GPU and clears the undo history (commands hold
     model indices). Replacing a model's file (outliner menu "모델 바꾸기", the "+" popup in replace mode: `StudioJob::replaceUid`,

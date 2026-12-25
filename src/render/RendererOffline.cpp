@@ -107,6 +107,10 @@ bool Renderer::BeginOffline(ID3D12GraphicsCommandList* cmd, const FrameView& vie
     // fallback for callers that did not (the renderer's current MME list).
     OfflineJobDesc jobWithMme = job;
     if (jobWithMme.mmeEffects.empty()) jobWithMme.mmeEffects = settings_.mmeEffects;
+    if (lut_ && jobWithMme.lutIntensity > 0.0f) {
+        lut_.Transition(cmd, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);   // compute reads it (PSPost reads that state too)
+        jobWithMme.lut = &lut_;
+    }
     offline_->Begin(cmd, transient_, &builtin_, *rt_, view, sc, lights.data(), count, lightCdf.data(), cdfCount,
                     fogVolumes, fogCount, jobWithMme, ctx_->FrameNumber(), emissiveUpload, mme_.get(), mmeSkin_.get(),
                     goboAny ? gobos.data() : nullptr);

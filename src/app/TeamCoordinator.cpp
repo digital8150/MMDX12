@@ -880,7 +880,7 @@ void App::UpdateTeamUnguarded() {
                 addRoot(studio_->audioPath, "audio", PathToUtf8(studio_->audioPath.stem()));
             }
             for (const ColorLutEntry& lut : luts_)
-                if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
+                if (lut.id == Look().colorLut && !lut.file.empty()) named.push_back(lut.file);
             // The settings copy holds only what this scene uses: another character's or an unused pack's texture
             // folder would otherwise travel with the job.
             AppSettings forJob = settings_;

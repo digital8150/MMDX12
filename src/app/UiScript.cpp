@@ -144,7 +144,7 @@ bool App::ExecuteUiCommand(const std::string& cmd, const std::vector<std::string
                      studioImportModeExisting_, studioImportQueue_.size());
             LOG_INFO("STUDIOFOCUS keys=%zu distance=%.2f aperture=%.2f subject=%u subjectName=%s dof=%d", d.camera.focus.size(),
                      studioFocusShown_, studioFocusAperture_, studioFocusSubject_,
-                     StudioModelLabel(studioFocusSubject_).c_str(), (int)settings_.dof);
+                     StudioModelLabel(studioFocusSubject_).c_str(), (int)d.look.dof);
             {
                 const OfflineProgress& gi = renderer_.OfflineStatus();
                 LOG_INFO("STUDIOGI renderer=%d active=%d phase=%d samples=%u w=%u h=%u",
@@ -256,6 +256,16 @@ bool App::ExecuteUiCommand(const std::string& cmd, const std::vector<std::string
                      d.camera.camera.size(), d.camera.light.size(), d.camera.shadow.size(),
                      d.bgVideoPath.empty() ? "-" : PathToUtf8(d.bgVideoPath.filename()).c_str(), d.bgVideoOffset,
                      (int)d.bgVideoAsBackground);
+            {
+                const RenderSettings& rs = renderer_.Settings();
+                const ScreenLook& l = d.look;
+                LOG_INFO("STUDIOLOOK bloom=%d/%.2f dof=%d/%.2f vol=%d/%.2f ssao=%d ssr=%d rtgi=%d edges=%d exposure=%.2f lut=%s | "
+                         "viewport shadows=%d ssao=%d ssr=%d rtgi=%u bloom=%d scale=%.2f upscaler=%d/%d framegen=%d shadowmap=%u",
+                         (int)l.bloom, l.bloomIntensity, (int)l.dof, l.dofAperture, (int)l.volumetric, l.volumetricDensity,
+                         (int)l.ssao, (int)l.ssr, l.rtgi, (int)l.drawEdges, l.exposure, l.colorLut.empty() ? "-" : l.colorLut.c_str(),
+                         (int)rs.shadows, (int)rs.ssao, (int)rs.ssr, rs.rtgiPaths, (int)rs.bloom, rs.renderScale,
+                         (int)rs.upscaler, (int)rs.upscalerQuality, rs.frameGen, rs.shadowMapSize);
+            }
             for (size_t i = 0; i < d.models.size(); ++i) {
                 const studio::StudioModel& mm = *d.models[i];
                 size_t keys = 0;
@@ -454,6 +464,14 @@ bool App::ExecuteUiCommand(const std::string& cmd, const std::vector<std::string
                 return false;
             }
         }
+    } else if (cmd == "studioviewport") {  // studioviewport <50|67|100> [none|dlss|fsr|xess] [off|2|3|4]
+        int up = settings_.studioUpscaler, fg = settings_.studioFrameGen;
+        if (args.size() > 1) {
+            const std::string v = ToLowerAscii(args[1]);
+            up = v == "dlss" ? 1 : v == "fsr" ? 2 : v == "xess" ? 3 : 0;
+        }
+        if (args.size() > 2) fg = std::atoi(args[2].c_str());
+        if (!args.empty()) StudioSetViewportSpeed(std::atoi(args[0].c_str()), up, fg);
     } else if (cmd == "studioribbon") {  // studioribbon <home|anim|camera|light|render|view> | collapse <0|1>
         if (!args.empty() && ToLowerAscii(args[0]) == "collapse") {
             studioRibbonCollapsed_ = args.size() > 1 && std::atoi(args[1].c_str()) != 0;
