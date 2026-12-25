@@ -384,6 +384,7 @@ float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
             }
             diff = 1.0;
         }
+        if (atten * diff <= 0.0) continue;   // out of reach, outside the cone or behind: no gobo, no shadow to read
         // S7b: the spot's gobo multiplies the light's colour (a coloured stencil tints it; 1 without one)
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
@@ -429,6 +430,7 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
             }
             atten = lobe.x;
         } else lobe = atten * pow(saturate(dot(n, normalize(ld + V))), power) * saturate(dot(n, ld));
+        if (!any(lobe > 0.0)) continue;
         float rawVis = 1.0;
         if (atten > 0.0) {
             if (l.cosOuter > -1.0) {
@@ -545,7 +547,7 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
             }
             atten = any(lobe > 0.0) ? 1.0 : 0.0;
         } else lobe = atten * (lambert ? saturate(dot(n, ld)) : 1.0) * PbrSpecularGGX(n, V, ld, rough, f0);
-        if (atten <= 0.0) continue;
+        if (atten <= 0.0 || !any(lobe > 0.0)) continue;
         float rawVis;
         if (l.cosOuter > -1.0) {
             rawVis = SpotShadow(l, wp, n, dist, gShadowCmp, gSpotShadowMap);
