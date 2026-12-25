@@ -192,3 +192,6 @@ every level, so post.hlsl's depth mask knows the sources' depth; energy-conservi
 renderer): procedural per-channel kernel (core + Moffat glow + power-law spikes, dispersion = channel scale),
 (R,G) and (B,A) as two FFT runs, each channel normalised by its own sum, spectrum rebuilt only when the kernel changes.
 Colour LUTs (`ColorLut.h`) are 32³ strips uploaded with `Renderer::SetColorLut`; PostPass applies them after the sRGB encode.
+- Area lights in raster / RT (`AreaGrid` / `AreaGridPoint`, shaders/common.hlsli): a midpoint grid over the rectangle, spaced by half the distance
+  to it (1 point far away, up to 12 along a strip next to a wall), so diffuse, specular and reflection hits match the path tracers' area samples;
+  RTGI draws a random point. The shadow still comes from the light's own shadow sample. World packs keep the centre point (`WorldPunctualLight`).

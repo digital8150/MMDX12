@@ -26,11 +26,18 @@ float3 ReflectPunctualLights(const RtSurface s, bool lambert) {
         float3 ld;
         float atten;
         if (l.isArea > 0.5) {
-            // the light centre (no random sample): a mirror reflection has no temporal accumulation to hide it
+            // the shadow ray goes to the light's centre: a mirror reflection has no temporal accumulation to hide noise
             float3 d = l.pos - s.pos;
             dist = length(d);
             ld = d / max(dist, 1e-4);
-            atten = PunctualFalloff(dist, l.invRange, l.falloff) * max(0.0, dot(l.dir, -ld));
+            const AreaLightGrid a = AreaGrid(s.pos, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            atten = 0.0;
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, s.pos, l.invRange, l.falloff, pd);
+                const float c = dot(s.normal, pd);
+                atten += w * (lambert ? saturate(c) : smoothstep(-0.05, 0.25, c));
+            }
         } else {
             float3 d = l.pos - s.pos;
             dist = length(d);
@@ -41,7 +48,7 @@ float3 ReflectPunctualLights(const RtSurface s, bool lambert) {
         if (atten <= 0.0) continue;
 
         const float ndp = dot(s.normal, ld);
-        const float diff = lambert ? saturate(ndp) : smoothstep(-0.05, 0.25, ndp);
+        const float diff = l.isArea > 0.5 ? 1.0 : lambert ? saturate(ndp) : smoothstep(-0.05, 0.25, ndp);
         float3 shadowFactor = 1.0;
         // the direct path's shadow condition (mmd.hlsl SpotShadow / PointShadowRt): a light without a shadow slice
         // lights its surfaces unshadowed there, so its reflection must not trace one either

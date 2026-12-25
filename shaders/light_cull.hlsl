@@ -38,7 +38,7 @@ float3 ViewRay(float2 ndc, float z) {
 void LightSphere(uint i, out float3 centre, out float radius) {
     Light l = gLights[i];
     centre = mul(float4(l.pos, 1.0), gView).xyz;
-    radius = 1.0 / max(l.invRange, 1e-4) * 1.002 + 1.0;
+    radius = 1.0 / max(l.invRange, 1e-4) * 1.002 + 1.0 + (l.isArea > 0.5 ? 0.5 * length(float2(l.areaWidth, l.areaHeight)) : 0.0);
 }
 
 // Conservative cone rejection for a spot: the box is entirely outside the cone when its largest direction cosine (the

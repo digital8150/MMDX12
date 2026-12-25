@@ -286,6 +286,11 @@ float PointShadowRt(Light l, float3 wp, float3 n, float dist, uint lightIndex) {
 }
 #endif
 
+float PunctualDiff(float ndl, float toonSoft, float flat) {
+    const float diff = lerp(saturate(ndl), smoothstep(-0.05, 0.25, ndl), toonSoft);
+    return lerp(diff, saturate(ndl * 0.3 + 0.7), flat);
+}
+
 float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
     float3 sum = 0;
     // S7c: the fragment's froxel light list (all lights when clustering is off)
@@ -299,7 +304,17 @@ float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+        float diff = PunctualDiff(dot(n, ld), toonSoft, flat);
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            atten = 0.0;
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                atten += w * PunctualDiff(dot(n, pd), toonSoft, flat);
+            }
+            diff = 1.0;
+        }
         // S7b: the spot's gobo multiplies the light's colour (a coloured stencil tints it; 1 without one)
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
@@ -316,9 +331,6 @@ float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
             }
         }
         float3 shadowTerm = ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor);
-        float ndl = dot(n, ld);
-        float diff = lerp(saturate(ndl), smoothstep(-0.05, 0.25, ndl), toonSoft);
-        diff = lerp(diff, saturate(ndl * 0.3 + 0.7), flat);
         sum += lc * shadowTerm * atten * diff;
     }
     return sum;
@@ -337,7 +349,17 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+        float3 lobe = 0.0;   // attenuation x lobe
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            const float wide = 1.0 / (1.0 + 0.5 * power * a.spread * a.spread);   // one wider lobe per point, same energy
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                lobe += w * wide * pow(saturate(dot(n, normalize(pd + V))), power * wide) * saturate(dot(n, pd));
+            }
+            atten = lobe.x;
+        } else lobe = atten * pow(saturate(dot(n, normalize(ld + V))), power) * saturate(dot(n, ld));
         float rawVis = 1.0;
         if (atten > 0.0) {
             if (l.cosOuter > -1.0) {
@@ -351,11 +373,10 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
             }
         }
         float3 shadowTerm = ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor);
-        float3 h = normalize(ld + V);
         // S7b: a spot's gobo multiplies the light's colour (the pattern shows in the specular lobe too)
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
-        sum += lc * shadowTerm * atten * pow(saturate(dot(n, h)), power) * saturate(dot(n, ld));
+        sum += lc * shadowTerm * lobe;
     }
     return sum;
 }
@@ -441,7 +462,18 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+        const bool lambert = GI_ON && (gFlags & MAT_STAGE);
+        float3 lobe = 0.0;   // attenuation x lobe
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            const float wide = min(sqrt(rough * rough + 0.25 * a.spread * a.spread), 1.0);
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                if (w > 0.0) lobe += w * (lambert ? saturate(dot(n, pd)) : 1.0) * PbrSpecularGGX(n, V, pd, wide, f0);
+            }
+            atten = any(lobe > 0.0) ? 1.0 : 0.0;
+        } else lobe = atten * (lambert ? saturate(dot(n, ld)) : 1.0) * PbrSpecularGGX(n, V, ld, rough, f0);
         if (atten <= 0.0) continue;
         float rawVis;
         if (l.cosOuter > -1.0) {
@@ -458,9 +490,8 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
         // traced GI: the light's linear colour, like its diffuse and the path tracer
-        const float3 lcSpec = (GI_ON && (gFlags & MAT_STAGE)) ? lc : SrgbToLinear(saturate(lc));
-        const float cosL = (GI_ON && (gFlags & MAT_STAGE)) ? saturate(dot(n, ld)) : 1.0;
-        sum += lcSpec * shadowTerm * atten * cosL * PbrSpecularGGX(n, V, ld, rough, f0);
+        const float3 lcSpec = lambert ? lc : SrgbToLinear(saturate(lc));
+        sum += lcSpec * shadowTerm * lobe;
     }
     return sum;
 }

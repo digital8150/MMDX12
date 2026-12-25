@@ -173,6 +173,12 @@ float3 DirectLight(float3 pos, float3 n, float3 faceN, uint flags, inout uint rn
         const GiLight l = gGiLights[i];
         if (l.affectDiffuse <= 0.0) continue;
         float3 d = l.pos - pos;
+        if (l.isArea > 0.5) {   // a random point of the rectangle, as in the path tracer
+            const float3 c = cross(float3(0, 1, 0), l.dir);
+            const float cLen = length(c);
+            const float3 right = cLen > 1e-4 ? c / cLen : float3(1, 0, 0);
+            d += right * ((Rand(rng) - 0.5) * l.areaWidth) + cross(l.dir, right) * ((Rand(rng) - 0.5) * l.areaHeight);
+        }
         const float dist = length(d);
         const float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff) * max(dot(n, ld), 0.0);
