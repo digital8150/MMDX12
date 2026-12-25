@@ -221,6 +221,19 @@ float3 SkyColor(float3 dir) {
 // with traced GI the reflection finds the room itself. The scene PS adds this share, the composite takes it back out.
 float SkyMirrorShare() { return (gAutoLumParams.z > 0.5 && gRtgi.x < 0.0) ? saturate(gHemiStrength) : 1.0; }
 
+// The sun's strength on a character's MMD shading. The MMD model has no fill light: the shaded side is the sun-lit colour,
+// a little darker, times the same sun. That holds for a sun of about 1; under the bright sun of a stage with
+// `environment.shade: "physical"` it lights the shaded side from nowhere (a sun of 6 behind the singer: a glowing front).
+// There the shaded side keeps the plain MMD level and only the sun-lit share follows the sun.
+float3 ToonSunLevelAt(float3 sunShare) {
+    if (gAutoLumParams.z < 0.5) return gSunIntensity;
+    return lerp((float3)min(gSunIntensity, 1.0), (float3)gSunIntensity, saturate(sunShare));
+}
+// `flat` (no normal shading: faces) takes a wide, soft terminator instead of the MMD one.
+float3 ToonSunLevel(float3 sunVis, float ndl, float flat) {
+    return ToonSunLevelAt(sunVis * lerp(smoothstep(-0.12, 0.22, ndl), smoothstep(-0.5, 0.6, ndl), flat));
+}
+
 // Shared punctual light falloff curves (common.hlsli).
 // falloffType: 0 = None (today's curve), 1 = Linear, 2 = InverseSquare.
 // InverseSquare is normalised to a reference distance: the intensity is the light's brightness at

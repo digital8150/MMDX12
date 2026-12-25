@@ -137,7 +137,7 @@ float3 ToonSun(RtGeometry g, float4 tex, float2 uv, float3 n, float3 V, float3 r
     c += lit * gSunShadowColor.rgb * occ;
     if (g.specularPower > 0.0)
         c += pow(saturate(dot(normalize(L + V), n)), g.specularPower) * g.specular * gLightColor * sh;
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
     float rim = pow(1.0 - saturate(dot(n, V)), 4.0);
     float side = smoothstep(-0.2, 0.5, ndl + 0.25);
     color += gRimColor * rim * side * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
@@ -159,7 +159,7 @@ float3 PbrSunDirect(PtPbrSurface p, RtGeometry g, float4 tex, float2 uv, float3 
     if (p.model == 9u) {
         float hard = saturate(p.customA);
         float3 litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
-        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(p.customB, 1.0, litAmt) * gSunIntensity;
+        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(p.customB, 1.0, litAmt) * ToonSunLevelAt(litAmt);
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
         c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
         return c9;
@@ -176,7 +176,7 @@ float3 PbrSunDirect(PtPbrSurface p, RtGeometry g, float4 tex, float2 uv, float3 
         c = lerp(shade, c, term);
     }
     c += mddLight * cAlbedo * gSunShadowColor.rgb * occ;
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
 
     if (p.model == 1u) {   // SKIN: soft SSS tint (customA curvature, customB transmittance)
         float ss = pow(1.0 - saturate(ndl), 2.0) * pow(1.0 - saturate(-ndl), 3.0 / (p.customA + 0.001)) *

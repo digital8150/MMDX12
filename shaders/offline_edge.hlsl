@@ -69,5 +69,5 @@ float4 VSEdge(VSIn v) : SV_Position {
 // Premultiplied output (blend ONE / INV_SRC_ALPHA). Same colour as mmd.hlsl PSEdge.
 float4 PSEdge(float4 pos : SV_Position) : SV_Target {
     float a = gEdgeColor.a;
-    return float4(SrgbToLinear(gEdgeColor.rgb) * gSunIntensity * 0.85 * a, a);
+    return float4(SrgbToLinear(gEdgeColor.rgb) * ToonSunLevelAt(0.0) * 0.85 * a, a);
 }

@@ -709,7 +709,7 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
     }
 
     float3 albedoLin = SrgbToLinear(saturate(albedo));
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
     if (STAGE_PHYSICAL && (gFlags & MAT_STAGE)) {
         color = GiStageDirect(albedoLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
         if (gSpecularPower > 0.0)
@@ -809,7 +809,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         float hard = saturate(PbrCustomA(m, uv));
         float3 shadowColor = PbrCustomB(m, uv);
         ShadowVis litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
-        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(shadowColor, 1.0, litAmt) * gSunIntensity;
+        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(shadowColor, 1.0, litAmt) * ToonSunLevelAt(litAmt);
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
         c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
         c9 += saturate(PbrEmissive(m, uv));
@@ -831,7 +831,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     }
     c += mddLight * cAlbedo * gSunShadowColor.rgb * occAmt;
 
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
 
     // Lambert metalness: the fill terms use (1 - metalness) too.
     float3 f0mma = PbrSlotF0(m.slots[PBR_SLOT_SPECULAR], uv);
@@ -1241,7 +1241,7 @@ EdgeOut VSEdge(VSIn v) {
 
 PSOut PSEdge(EdgeOut i) {
     PSOut o;
-    o.color = float4(SrgbToLinear(gEdgeColor.rgb) * gSunIntensity * 0.85, gEdgeColor.a);
+    o.color = float4(SrgbToLinear(gEdgeColor.rgb) * ToonSunLevelAt(0.0) * 0.85, gEdgeColor.a);
     o.normal = float4(OctEncode(float3(0, 0, -1)), 0.0, gEdgeColor.a);
     o.velocity = Velocity(i.curClip, i.prevClip);
     return o;
@@ -1265,7 +1265,7 @@ PSOut PSEdgePack(EdgeOut i) {
     uint edgeClass = (PackClassLow(gPackClass) == PACK_CLASS_OFF) ? PACK_BODY : PackClassLow(gPackClass);
     PackEdgeResult e = PackEdge(edgeClass, gEdgeColor, gEdgeSize);
     PSOut o;
-    o.color = float4(SrgbToLinear(saturate(e.color.rgb)) * gSunIntensity * 0.85, saturate(e.color.a));
+    o.color = float4(SrgbToLinear(saturate(e.color.rgb)) * ToonSunLevelAt(0.0) * 0.85, saturate(e.color.a));
     o.normal = float4(OctEncode(float3(0, 0, -1)), 0.0, saturate(e.color.a));
     o.velocity = Velocity(i.curClip, i.prevClip);
     return o;
