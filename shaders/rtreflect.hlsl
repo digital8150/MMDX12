@@ -100,7 +100,10 @@ void CSReflect(uint3 id : SV_DispatchThreadID) {
 
     float3 V = normalize(wp - gEyePos);
     float3 R = reflect(V, wn);
-    if (dot(R, wn) <= 0) { gReflOut[p] = float4(0, 0, 0, 0); return; }
+    if (dot(R, wn) <= 0) {   // a bumped normal that faces away: with traced GI the light of the room, not the open sky
+        gReflOut[p] = pbr && gRtgi.x >= 0.0 ? float4(max(GiTexel(uv).rgb, 0.0), 1.0) : float4(0, 0, 0, 0);
+        return;
+    }
 
     // One sharp ray: a jittered (glossy) ray is speckled noise without temporal accumulation.
     // Gloss is approximated instead by blurrier texture lookups and a weaker blend with distance.

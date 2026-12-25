@@ -235,10 +235,23 @@ ShadowVis ShadowRt(float3 wp, float3 n, float viewZ, float2 pixel) {
     float cosCone = SunShadowConeCos(0.99993);
     // Soft cones reach 15 degrees: four rays keep the wide penumbra from going grainy
     int rays = (gSunShadowParams.x > 1.5) ? 4 : 2;
-    [loop] for (int k = 0; k < rays; ++k)
-        vis += saturate(TraceShadowRayTinted(origin, SampleCone(float2(Rand(rng), Rand(rng)), L, cosCone), 2000.0,
-                                             0xFFu));
-    return vis / (float)rays;
+    const float cone = sqrt(saturate(1.0 - cosCone * cosCone)) / cosCone;
+    // The rays share the cone out evenly (one ring slice each, a random turn per pixel). Sunlight through coloured glass
+    // takes more of them: there every edge of the window's frame is a penumbra, far wider than a performer's own. A pixel
+    // whose first rays all end on something far away may lie in one too: it probes two more before it counts as dark.
+    const float2 u = float2(Rand(rng), Rand(rng));
+    int k = 0;
+    gShadowBlockerT = 0.0;
+    [loop] for (; k < rays; ++k)
+        vis += saturate(TraceShadowRayTinted(origin, SampleCone(float2(frac(u.x + (k & 1) * 0.5 + (k >> 1) * 0.25), (k + u.y) / rays), L, cosCone),
+                                             2000.0, 0xFFu, cone));
+    const float hi = max(vis.r, max(vis.g, vis.b)), lo = min(vis.r, min(vis.g, vis.b));
+    if (hi - lo > 0.04 * rays || (hi <= 0.0 && gShadowBlockerT > 80.0)) {
+        [loop] for (; k < rays + 6 && (k != rays + 2 || any(vis > 0.0)); ++k)
+            vis += saturate(TraceShadowRayTinted(origin, SampleCone(float2(frac(u.x + 0.125 + k * 0.618034), (k - rays + u.y) / 6.0), L, cosCone),
+                                                 2000.0, 0xFFu, cone));
+    }
+    return vis / (float)k;
 }
 #define SHADOW_TERM(wp, n, viewZ, pixel) ShadowRt(wp, n, viewZ, pixel)
 #else
@@ -806,8 +819,9 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         float3 Rd = normalize(lerp(n, R, (1.0 - pr) * (sqrt(1.0 - pr) + pr)));
         float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr);
         // Traced GI: a rough lobe mirrors the light that is really there. The sky keeps exactly the share the reflection
-        // pass swaps for what its ray hits (pbrReflW's fade), so a closed room holds no sky glow.
-        if (GI_ON) env = lerp(SkyColor(Rd), gGiFill, smoothstep(0.3, 0.65, pr));
+        // pass swaps for what its ray hits (pbrReflW's fade), so a closed room holds no sky glow. It is the sky along R,
+        // the direction the composite takes back out: Rd's bluer sky left a blue sheen on every floor under a roof.
+        if (GI_ON) env = lerp(SkyColor(R), gGiFill, smoothstep(0.3, 0.65, pr));
         const float3 dfg = PbrEnvBrdfApprox(f0, pr, nv);
         envSpec = dfg * env * ao;
         color += envSpec;

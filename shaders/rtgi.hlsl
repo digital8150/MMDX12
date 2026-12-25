@@ -158,7 +158,7 @@ float3 DirectLight(float3 pos, float3 n, float3 faceN, uint flags, inout uint rn
         if ((flags & MAT_RECEIVE) && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5)
             vis = saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN),
                                                 SampleCone(float2(Rand(rng), Rand(rng)), L, SunShadowConeCos(kGiSunCos)),
-                                                1e5, 0xFFu));
+                                                1e5, 0xFFu, 0.012));
         e += SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * ndl) *
              ShadowTransmissionRgb(vis, gSunShadowParams.z, gSunShadowColor.rgb);
     }

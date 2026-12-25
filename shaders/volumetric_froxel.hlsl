@@ -48,7 +48,7 @@ float CompareGather(Texture2DArray<float> map, float2 uv, float slice, float z) 
 float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
 #ifdef VOL_RT_SHADOWS
-    return TraceShadowRayTinted(wp, -gLightDir, 4000.0, 0xFFu);
+    return TraceShadowRayTinted(wp, -gLightDir, 4000.0, 0xFFu, 0.012);   // one ray for a froxel: the glass read as wide as the sun
 #else
     float viewZ = mul(float4(wp, 1.0), gView).z;
     int c = viewZ < gCascadeSplits.x ? 0 : (viewZ < gCascadeSplits.y ? 1 : 2);
