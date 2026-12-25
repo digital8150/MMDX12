@@ -454,7 +454,9 @@ get a reflection per frame).
 exponential height decay per unit, `radius` the haze sphere around the origin (default 180 units; grown automatically
 to hold every fog volume, so an arena that spans 500 units sets e.g. 450). While a stage with an `environment.fog` block is loaded it turns the volumetric pass
 on and sets its values (in play mode and in the studio; the user's volumetric switch still turns the pass off). The
-user's density slider scales `density`.
+user's density slider scales `density`. Params, variants and cues drive it through `environment.fog.density` /
+`.color` / `.anisotropy` / `.heightFalloff` bindings in a stage whose `minAppVersion` is 3.6.0 or later; an older stage
+keeps the values of the block (earlier apps ignored those bindings).
 
 `environment.fogVolumes` (S9) are local medium volumes: each becomes a `fog_volume` light of the stage's rig (appended
 after `lights`, so a light index keeps its meaning). `shape` is `box` (default) or `sphere`, `position` the centre,
@@ -695,7 +697,7 @@ warning; the stage still loads its other parts.
 * **Variant**: the lobby's select screen ("셰이더" tab) shows a combo when the selected stage has >= 2 variants, saved as
   `stageVariant=<variant id>|<stage id>` in `mmdx12.ini`; `--stage-variant <id>` wins for one run. Empty = the
   manifest's `defaultVariant`.
-* Ignored silently until their milestones: `packs.*` and `environment.*` targets (S6 / S9). They are parsed, validated
+* Ignored silently until their milestones: `environment.ambient.*` targets. They are parsed, validated
   and carried, never warned about at run time. S2a gives clearcoat its own specular lobe, S2b renders transmission as a
   mesh dielectric (see the glTF feature table and “Transmission per render path”), S5 renders `screen` and S10 renders
   `mirror` (see “Planar mirrors”).

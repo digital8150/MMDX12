@@ -1680,16 +1680,14 @@ void App::BuildStudioFrameView(FrameView& view) {
     }
     // S9: a stage's environment.fog is the project's medium while that stage is in the scene (the stage panel shows the
     // same values; a later stage in the list wins, as its rig would).
+    const StageSignals stageSig = StageAudioSignals(d.time - d.audioOffset);
     for (const StudioStage& s : d.stages) {
         if (!s.manifest) continue;
         view.light.physicalStageShade |= s.manifest->environment.shade == StageShade::Physical;
-        const StageFog& fog = s.manifest->environment.fog;
-        if (!fog.present) continue;
-        view.light.volumetricSigma0 = std::max(fog.density, 0.0f);
-        view.light.volumetricColor = fog.color;
-        view.light.volumetricFalloff = std::max(fog.heightFalloff, 0.0f);
-        view.light.volumetricAnisotropy = std::clamp(fog.anisotropy, -0.9f, 0.95f);
-        view.light.volumetricRadius = fog.radius;
+        if (!s.manifest->environment.fog.present) continue;
+        const studio::StudioStageOverrides ov = studio::StageOverridesAt(s, (float)(d.time * kMmdFps));
+        ApplyStageFog(ResolveStageFog(*s.manifest, EvaluateStage(*s.manifest, s.variant, ov.values, d.time, ov.skipCues,
+                                                                 &stageSig)), view.light);
     }
     if (Look().volumetricRange >= 50.0f) view.light.volumetricRadius = Look().volumetricRange;   // "안개 범위"
     StudioApplyLightTracks(view);
@@ -1741,7 +1739,6 @@ void App::BuildStudioFrameView(FrameView& view) {
     }
     // S6: each stage's bundled world packs, after the project's own worlds and at their sockets (the socket's node bone
     // world matrix x its explicit offset; the parts were posed by UpdateStudioScene). Not editable outliner entities.
-    const StageSignals stageSig = StageAudioSignals(d.time - d.audioOffset);
     for (const studio::StudioStage& stage : d.stages) {
         if (!stage.manifest || stage.manifest->packs.empty()) continue;
         const studio::StudioStageOverrides ov = studio::StageOverridesAt(stage, worldFrame);

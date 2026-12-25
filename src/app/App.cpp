@@ -2981,13 +2981,7 @@ void App::BuildFrameView(float frame, FrameView& view) {
         // user's volumetric switch still decides whether the pass runs at all (the anisotropy is a render setting, set
         // when the scene loads).
         view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
-        if (const StageFog& fog = scene_->stage->Manifest()->environment.fog; fog.present) {
-            view.light.volumetricSigma0 = std::max(fog.density, 0.0f);
-            view.light.volumetricColor = fog.color;
-            view.light.volumetricFalloff = std::max(fog.heightFalloff, 0.0f);
-            view.light.volumetricAnisotropy = std::clamp(fog.anisotropy, -0.9f, 0.95f);
-            view.light.volumetricRadius = fog.radius;
-        }
+        ApplyStageFog(scene_->stage->Fog(), view.light);
     } else {
         // "스테이지 조명" without a stage rig (or a classic stage): the Studio preset, as before.
         BuildLighting(preset == LightingPreset::Stage ? LightingPreset::Studio : preset, playTime_, focus, view.light);

@@ -89,6 +89,10 @@ struct PtLight {
 StructuredBuffer<PtLight> gPtLights : register(t2, space1);
 
 static const float kSunCosMax = 0.99978;      // ~1.2 degree sun: soft, contact-hardening shadows
+// Under the roof of a stage with `environment.shade: "physical"` the sun comes in through windows, often far from what it
+// lights: the wide disc would melt a stained glass picture that the other paths draw. There the disc is the path
+// tracer's (pathtrace.hlsl kSunCosMax).
+float GiSunCos() { return gAutoLumParams.z > 0.5 ? 0.99996 : kSunCosMax; }
 static const float kFloorExtent = 900.0;      // same as mmd.hlsl
 static const float kAmbientEmission = 0.7;    // stage ambient emitted as light (raster unlit stage ~0.62 of lit)
 static const float kToonIndirect = 0.6;       // GI fill on characters, on top of the toon key light
@@ -403,7 +407,7 @@ float3 MediumNee(float3 p, float3 d, inout uint rng) {
     float3 L = 0;
     // sun: the same soft cone the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch)
     if (!LightOff(kLightOffSun)) {
-        const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
+        const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(GiSunCos()));
         float3 visSun = 1.0;
         if (gSunShadowParams.x >= 0.5) {
             visSun = ShadowTransmissionRgb(TraceShadowRayTinted(p, sd, 1e5, 0xFFu), gSunShadowParams.z,
@@ -963,7 +967,7 @@ float3 SunVisibility(Surf s, inout uint rng) {
     if (!s.receive) return 1.0;
     if (gSunShadowParams.x < 0.5)   // NoCast: the rays are clear, the medium still dims the sun
         return MediumShadowT(s.pos, -gLightDir, 1e5, rng);
-    float cosMax = SunShadowConeCos(kSunCosMax);
+    float cosMax = SunShadowConeCos(GiSunCos());
     float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, cosMax);
     float3 po = OffsetRayOrigin(s.pos, s.faceN);
     float3 meshTrans = TraceShadowRayTinted(po, sd, 1e5, 0xFFu);
@@ -1008,7 +1012,7 @@ float3 SkinSunVisibility(Surf s, float skin, inout uint rng) {
     if (!s.receive) return 1.0;
     if (gSunShadowParams.x < 0.5)   // NoCast: the rays are clear, the medium still dims the sun
         return MediumShadowT(s.pos, -gLightDir, 1e5, rng).xxx;
-    float cosMax = SunShadowConeCos(kSunCosMax);
+    float cosMax = SunShadowConeCos(GiSunCos());
     float3 t, b;
     BuildBasis(s.faceN, t, b);
     float3 vis;
@@ -1068,7 +1072,7 @@ float3 SkinTranslucency(Surf s, float skin, inout uint rng) {
     float3 c = 0;
     float3 L = -gLightDir;
     if (!LightOff(kLightOffSun) && dot(s.faceN, L) < 0.2) {
-        float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, kSunCosMax);
+        float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, GiSunCos());
         c += SunIrradiance() * SkinTransmittance(s, sd, 1e5, rng);
     }
     if (gNumLights >= 1.0 && !LightOff(kLightOffPunctual)) {

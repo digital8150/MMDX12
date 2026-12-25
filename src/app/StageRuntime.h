@@ -92,6 +92,9 @@ public:
     // anisotropy / height falloff while the stage is loaded (the user's volumetric switch can still turn it off).
     bool HasFog() const { return manifest_ && manifest_->environment.fog.present; }
 
+    // The haze at the last Apply (`environment.fog` with its targets applied, ResolveStageFog).
+    const StageFog& Fog() const { return fog_; }
+
     // The rig at the last Apply (the manifest's lights with the targets applied, plus the glTF lights when enabled;
     // empty when the stage has none).
     const std::vector<studio::SceneLight>& Lights() const { return lights_; }
@@ -111,6 +114,7 @@ private:
     std::vector<StageRuntimePart> parts_;
     std::vector<studio::SceneLight> lights_;
     std::vector<studio::SceneLight> gltfLights_;   // S2a KHR_lights_punctual of the parts (manifest.gltfLights)
+    StageFog fog_;                                 // the haze at the last Apply
     std::vector<StageScreenState> screens_;        // S5: the screens at the last Apply
     std::vector<StagePackState> packs_;            // S6: the bundled packs at the last Apply
     uint64_t appliedFrame_ = ~0ull;   // the frame `lights_` / the material targets were last applied for
@@ -128,6 +132,13 @@ std::set<std::string> StageDrivenLightFields(const StageManifest& manifest, cons
 // studio and play mode share it; a manifest's rules come from `ResolvedStageMaterialRules(manifest, eval)`.
 void ApplyStageMaterialList(GpuModel& gpu, int part, const StageMaterialBinding& binding,
                             const std::vector<StageMaterialRule>& rules, uint64_t frame);
+
+// The stage's `environment.fog` with `eval`'s `environment.fog.*` targets replayed in assignment order. Stages made for an
+// app older than 3.6.0 (their `minAppVersion`) keep the plain block: those apps ignored the targets, and the stages were
+// lit by eye without them (Sky Lounge's showtime would get 13 times its haze).
+StageFog ResolveStageFog(const StageManifest& manifest, const StageEvalResult& eval);
+// Puts a stage's haze into the frame's light parameters (nothing without an `environment.fog` block).
+void ApplyStageFog(const StageFog& fog, LightParams& light);
 
 // ---- S5 screens ---------------------------------------------------------------------------------------------------
 // The manifest's screens with `eval`'s screen targets replayed in assignment order (brightness / enabled / source /
