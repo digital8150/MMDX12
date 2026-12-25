@@ -144,7 +144,7 @@ PackResult PackShade(PackSurface s) {
 
     float3 c = base * lerp(shadowTint, float3(1, 1, 1), lit) + extra;
     if (eye) c *= P_EYE_BRIGHTNESS;
-    float3 color = c * gSunIntensity;
+    float3 color = c * ToonSunLevelAt(lit);
     // flat fill: one ambient colour (no sky / ground gradient), so it adds brightness, not shape
     color += albedo * lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity * gHemiStrength * P_AMBIENT;
     color += albedo * PunctualDiffuse(s.worldPos, s.N, 1.0, flatFill);

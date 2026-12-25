@@ -61,10 +61,10 @@ cbuffer SceneCB : register(b0) {
     float4 gFloorParams;     // xyz albedo, w = reflectivity (< 0: default floor)
     float4x4 gSpotViewProj[16];   // spot shadow map slices (Light.pad.x = slice)
     float4 gSpotShadowParams;    // x = slices rendered this frame, y = 1/mapSize
-    float4 gSunShadowParams;     // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = unused (sun shadows: only x/y/z are read)
+    float4 gSunShadowParams;     // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = 1 + SRV index of the sun tint map (sun_tint.hlsli), 0 = none
     float4 gSunShadowColor;      // xyz = shadow colour (linear RGB), w = unused
     float4 gPointShadowParams;   // x = point lights shadowed this frame (0 = none), y = 1/pointMapSize
-    float4 gAutoLumParams;       // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), zw unused
+    float4 gAutoLumParams;       // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), z = physical stage shade (0/1), w unused
     float4 gBgOverride;          // xyz = transparent-export background colour (linear), w = enabled (offline GI)
     // Shader pack typed inputs (PACK_CAP_INPUTS_SCENE / PACK_CAP_INPUTS_AUDIO)
     GpuPackInputRoleHLSL gPackRoles[8];
@@ -126,6 +126,8 @@ cbuffer SceneCB : register(b0) {
     // gCloudParams2 = (scaleKm, windOffsetX_km, windOffsetZ_km, 0).
     float4 gCloudParams;
     float4 gCloudParams2;
+    // Real-time GI (ShaderInterop.h rtgiParams): x = result SRV (negative = off), y = its normals' SRV, zw = its size
+    float4 gRtgi;
 };
 
 static const float PI = 3.14159265;
@@ -214,6 +216,28 @@ float3 SkyColor(float3 dir) {
     if (gSkyParams.x > 0.5 && gSkyParams.x < 1.5) c = PhysicalSkyClouds(dir, c);
     return c * gSunIntensity;
 }
+// How much of the sky a surface mirrors where nothing else was found for it. A stage with `environment.shade:
+// "physical"` says how much sky reaches its inside (the ambient light's strength, which scales the diffuse fill too);
+// with traced GI the reflection finds the room itself. The scene PS adds this share, the composite takes it back out.
+float SkyMirrorShare() { return (gAutoLumParams.z > 0.5 && gRtgi.x < 0.0) ? saturate(gHemiStrength) : 1.0; }
+
+// How bright a stage material's own ambient glow is (MMD's ambient colour, the stand-in for light nobody traced): it follows
+// the sun outdoors. Under a roof (environment.shade "physical") it stays at the plain MMD level, as the characters' shaded
+// side does (ToonSunLevelAt): a strong sun behind a window must not make every wall in the room glow and bury the shafts.
+float StageGlowLevel() { return gAutoLumParams.z > 0.5 ? min(gSunIntensity, 1.0) : gSunIntensity; }
+
+// The sun's strength on a character's MMD shading. The MMD model has no fill light: the shaded side is the sun-lit colour,
+// a little darker, times the same sun. That holds for a sun of about 1; under the bright sun of a stage with
+// `environment.shade: "physical"` it lights the shaded side from nowhere (a sun of 6 behind the singer: a glowing front).
+// There the shaded side keeps the plain MMD level and only the sun-lit share follows the sun.
+float3 ToonSunLevelAt(float3 sunShare) {
+    if (gAutoLumParams.z < 0.5) return gSunIntensity;
+    return lerp((float3)min(gSunIntensity, 1.0), (float3)gSunIntensity, saturate(sunShare));
+}
+// `flat` (no normal shading: faces) takes a wide, soft terminator instead of the MMD one.
+float3 ToonSunLevel(float3 sunVis, float ndl, float flat) {
+    return ToonSunLevelAt(sunVis * lerp(smoothstep(-0.12, 0.22, ndl), smoothstep(-0.5, 0.6, ndl), flat));
+}
 
 // Shared punctual light falloff curves (common.hlsli).
 // falloffType: 0 = None (today's curve), 1 = Linear, 2 = InverseSquare.
@@ -234,6 +258,38 @@ float PunctualFalloff(float dist, float invRange, float falloffType) {
     } else {
         return (x * x) / (1.0 + dist * dist * 0.0004);
     }
+}
+
+// An area light for the real-time shading: a grid of points over the rectangle, spaced by half the distance to it (a far
+// softbox takes one, a strip next to a wall up to 12), so its light is the mean over the emitter that the path tracers
+// sample, not a point at its centre. Falloff, the emitter's cosine and the receiver's cosine belong to each point.
+struct AreaLightGrid {
+    float3 pos, dir, right, up;   // right / up span the rectangle (full width / height)
+    int2 n;
+    float spread;                 // tangent of half the angle between two points: what a specular lobe is widened by
+};
+AreaLightGrid AreaGrid(float3 wp, float3 pos, float3 dir, float width, float height) {
+    AreaLightGrid a;
+    const float3 c = cross(float3(0, 1, 0), dir);
+    const float cLen = length(c);
+    const float3 right = cLen > 1e-4 ? c / cLen : float3(1, 0, 0);
+    const float3 up = cross(dir, right);
+    const float3 d = wp - pos;
+    const float2 size = float2(width, height);
+    const float2 q = clamp(float2(dot(d, right), dot(d, up)), -0.5 * size, 0.5 * size);
+    const float dist = max(length(d - right * q.x - up * q.y), 1.0);
+    a.n = (int2)clamp(ceil(size / (0.5 * dist)), 1.0, float2(12.0, 12.0));
+    if (a.n.x * a.n.y > 48) a.n = (int2)clamp((float2)a.n, 1.0, 7.0);
+    a.spread = max(size.x / a.n.x, size.y / a.n.y) * 0.5 / dist;
+    a.pos = pos; a.dir = dir; a.right = right * width; a.up = up * height;
+    return a;
+}
+// Point i of the grid seen from wp: the unit direction to it; returns falloff x the emitter's cosine / the point count.
+float AreaGridPoint(AreaLightGrid a, int i, float3 wp, float invRange, float falloff, out float3 ld) {
+    const float3 d = a.pos + a.right * ((i % a.n.x + 0.5) / a.n.x - 0.5) + a.up * ((i / a.n.x + 0.5) / a.n.y - 0.5) - wp;
+    const float dist = length(d);
+    ld = d / max(dist, 1e-4);
+    return PunctualFalloff(dist, invRange, falloff) * max(0.0, dot(a.dir, -ld)) / (float)(a.n.x * a.n.y);
 }
 
 // Soft shadows (sun and punctual lights, every path): softness 0..1 widens the light's angular radius from the
@@ -265,6 +321,13 @@ float SunShadowConeCos(float baseCos) {
 // Returns a 0..1 RGB multiplier for the light term.
 float3 ShadowTransmission(float vis, float density, float3 shadowColor) {
     float occ = (1.0 - vis) * density;
+    return (1.0 - occ) + shadowColor * occ;
+}
+
+// The same per channel, for a visibility tinted by glass (TraceShadowRayTinted): every channel is occluded by what the
+// glass takes out of it. A grey visibility gives exactly the scalar result, so opaque shadows do not change.
+float3 ShadowTransmissionRgb(float3 vis, float density, float3 shadowColor) {
+    float3 occ = (1.0 - vis) * density;
     return (1.0 - occ) + shadowColor * occ;
 }
 

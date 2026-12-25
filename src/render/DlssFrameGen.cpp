@@ -28,6 +28,7 @@ void Transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* res, D3D12_RESOU
 
 DlssFrameGen::~DlssFrameGen() {
     ReleaseResources();
+    ReleaseWindow();
 }
 
 bool DlssFrameGen::Initialize(Dx12Context& ctx) {
@@ -87,6 +88,7 @@ void DlssFrameGen::Shutdown() {
     }
     featureW_ = featureH_ = featureRW_ = featureRH_ = 0;
     ReleaseResources();
+    ReleaseWindow();
     if (params_) {
         NVSDK_NGX_D3D12_DestroyParameters((NVSDK_NGX_Parameter*)params_);
         params_ = nullptr;
@@ -107,6 +109,7 @@ void DlssFrameGen::SetActive(Dx12Context& ctx, bool active) {
     }
     featureW_ = featureH_ = featureRW_ = featureRH_ = 0;
     ReleaseResources();
+    ReleaseWindow();
 }
 
 void DlssFrameGen::ReleaseResources() {
@@ -123,6 +126,13 @@ void DlssFrameGen::ReleaseResources() {
     width_ = height_ = 0;
     generatedCount_ = 0;
     currentSlot_ = 0;
+}
+
+void DlssFrameGen::ReleaseWindow() {
+    for (Slot& s : slots_) {
+        s.window.Reset();
+        s.windowState = D3D12_RESOURCE_STATE_COMMON;
+    }
 }
 
 bool DlssFrameGen::EnsureResources(Dx12Context& ctx, uint32_t width, uint32_t height) {
@@ -163,31 +173,72 @@ bool DlssFrameGen::EnsureResources(Dx12Context& ctx, uint32_t width, uint32_t he
     return true;
 }
 
-bool DlssFrameGen::CopyHudless(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer) {
-    if (!available_ || !backbuffer || !cmd || !EnsureResources(ctx, ctx.Width(), ctx.Height())) return false;
-    currentSlot_ = (int)(ctx.FrameNumber() % 2);
-    Slot& s = slots_[currentSlot_];
+// The back buffer is in RENDER_TARGET state before and after.
+void DlssFrameGen::CopyRegion(ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer, ID3D12Resource* dst,
+                              D3D12_RESOURCE_STATES& dstState, const FrameGenRegion& region) {
     Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    Transition(cmd, s.hudless.Get(), s.hudlessState, D3D12_RESOURCE_STATE_COPY_DEST);
-    cmd->CopyResource(s.hudless.Get(), backbuffer);
-    Transition(cmd, s.hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    s.hudlessState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Transition(cmd, dst, dstState, D3D12_RESOURCE_STATE_COPY_DEST);
+    const CD3DX12_TEXTURE_COPY_LOCATION to(dst, 0), from(backbuffer, 0);
+    const CD3DX12_BOX box((LONG)region.x, (LONG)region.y, (LONG)(region.x + region.width), (LONG)(region.y + region.height));
+    cmd->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+    Transition(cmd, dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    dstState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+}
+
+// The window copies follow the window's size, not the region's (a viewport drag must not recreate them).
+bool DlssFrameGen::EnsureWindow(Dx12Context& ctx, bool needed) {
+    if (!needed) {
+        if (slots_[0].window) {
+            ctx.WaitForGpu();
+            ReleaseWindow();
+        }
+        return true;
+    }
+    if (slots_[0].window && slots_[1].window) {
+        const D3D12_RESOURCE_DESC d = slots_[0].window->GetDesc();
+        if (d.Width == ctx.Width() && d.Height == ctx.Height()) return true;
+        ctx.WaitForGpu();
+    }
+    const D3D12_HEAP_PROPERTIES def{D3D12_HEAP_TYPE_DEFAULT};
+    const CD3DX12_RESOURCE_DESC td = CD3DX12_RESOURCE_DESC::Tex2D(kFrameFormat, ctx.Width(), ctx.Height(), 1, 1);
+    for (Slot& s : slots_) {
+        s.window.Reset();
+        s.windowState = D3D12_RESOURCE_STATE_COMMON;
+        if (!CheckHr(device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                      IID_PPV_ARGS(&s.window)),
+                     "DLSS-G: window copy"))
+            return false;
+        s.window->SetName(L"framegen.window");
+    }
     return true;
 }
 
-bool DlssFrameGen::CopyFinal(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer) {
-    if (!available_ || !backbuffer || !cmd || !EnsureResources(ctx, ctx.Width(), ctx.Height())) return false;
+bool DlssFrameGen::CopyHudless(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer,
+                               const FrameGenRegion& region) {
+    if (!available_ || !backbuffer || !cmd || !EnsureResources(ctx, region.width, region.height)) return false;
     currentSlot_ = (int)(ctx.FrameNumber() % 2);
     Slot& s = slots_[currentSlot_];
-    Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    Transition(cmd, s.finalFrame.Get(), s.finalState, D3D12_RESOURCE_STATE_COPY_DEST);
-    cmd->CopyResource(s.finalFrame.Get(), backbuffer);
-    Transition(cmd, s.finalFrame.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    s.finalState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    CopyRegion(cmd, backbuffer, s.hudless.Get(), s.hudlessState, region);
+    return true;
+}
+
+bool DlssFrameGen::CopyFinal(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer,
+                             const FrameGenRegion& region) {
+    const bool part = region.width != ctx.Width() || region.height != ctx.Height();
+    if (!available_ || !backbuffer || !cmd || !EnsureResources(ctx, region.width, region.height) || !EnsureWindow(ctx, part))
+        return false;
+    currentSlot_ = (int)(ctx.FrameNumber() % 2);
+    Slot& s = slots_[currentSlot_];
+    CopyRegion(cmd, backbuffer, s.finalFrame.Get(), s.finalState, region);
+    if (part) {
+        Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(cmd, s.window.Get(), s.windowState, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd->CopyResource(s.window.Get(), backbuffer);
+        Transition(cmd, s.window.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        s.windowState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        Transition(cmd, backbuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
     return true;
 }
 
@@ -322,5 +373,7 @@ ID3D12Resource* DlssFrameGen::GeneratedFrame(int i) const {
 ID3D12Resource* DlssFrameGen::RealFrame() const {
     return slots_[(size_t)currentSlot_].real.Get();
 }
+
+ID3D12Resource* DlssFrameGen::Window() const { return slots_[(size_t)currentSlot_].window.Get(); }
 
 } // namespace mmdx

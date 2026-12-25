@@ -154,7 +154,124 @@ bool ShadowPass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& 
     if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoOpaque_)), "ShadowPass: PSO"))
         return false;
     pso.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-    return CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoAlpha_)), "ShadowPass: PSO alpha");
+    if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoAlpha_)), "ShadowPass: PSO alpha"))
+        return false;
+    // Under a roof (environment.shade "physical") a sun caster nearer to the sun than its cascade's box (the end wall of a
+    // long hall, the roof) still shadows: its depth is clamped to the near plane instead of clipped there. Elsewhere it
+    // stays clipped: a sky dome or a far backdrop that casts would put the whole scene in its shadow.
+    pso.RasterizerState.DepthClipEnable = FALSE;
+    if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoSunAlpha_)), "ShadowPass: PSO sun alpha"))
+        return false;
+    pso.PS = {};
+    if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoSunOpaque_)), "ShadowPass: PSO sun"))
+        return false;
+
+    // The sun tint map: the material's PBR record picks the glass colour, so this one needs the bindless tables. Without
+    // it (no SM 6.0) glass keeps letting the sun through untinted.
+    psoTint_.Reset();
+    if (ctx.Caps().shaderModel < D3D_SHADER_MODEL_6_0) return true;
+    CD3DX12_ROOT_PARAMETER tp[8];
+    tp[0].InitAsConstantBufferView(0, 0, D3D12_SHADER_VISIBILITY_ALL);
+    tp[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_PIXEL);
+    tp[2].InitAsShaderResourceView(0, 0, D3D12_SHADER_VISIBILITY_VERTEX);
+    tp[3].InitAsDescriptorTable(1, &table, D3D12_SHADER_VISIBILITY_PIXEL);
+    tp[4].InitAsConstants(20, 2, 0, D3D12_SHADER_VISIBILITY_VERTEX);
+    CD3DX12_DESCRIPTOR_RANGE texAll, bufAll;
+    texAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0);
+    bufAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 3, 0);
+    tp[5].InitAsDescriptorTable(1, &texAll, D3D12_SHADER_VISIBILITY_PIXEL);
+    tp[6].InitAsDescriptorTable(1, &bufAll, D3D12_SHADER_VISIBILITY_PIXEL);
+    tp[7].InitAsConstants(8, 3, 0, D3D12_SHADER_VISIBILITY_PIXEL);
+    CD3DX12_STATIC_SAMPLER_DESC ts[2];
+    ts[0].Init(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR);
+    ts[1].Init(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR);
+    CD3DX12_ROOT_SIGNATURE_DESC trs;
+    trs.Init(8, tp, 2, ts, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+    ComPtr<ID3DBlob> tvs = CompileShaderDxc(shaderDir / L"mmd.hlsl", "VSSunTint", "vs_6_0");
+    ComPtr<ID3DBlob> tps = tvs ? CompileShaderDxc(shaderDir / L"mmd.hlsl", "PSSunTint", "ps_6_0") : nullptr;
+    if (!tps || !CreateRootSignature(device, trs, tintRootSig_, "ShadowPass: CreateRootSignature tint")) {
+        LOG_WARN("ShadowPass: the sun tint map is unavailable, glass does not colour the sun in raster frames");
+        return true;
+    }
+    pso.pRootSignature = tintRootSig_.Get();
+    pso.VS = {tvs->GetBufferPointer(), tvs->GetBufferSize()};
+    pso.PS = {tps->GetBufferPointer(), tps->GetBufferSize()};
+    pso.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
+    pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso.RasterizerState.DepthClipEnable = FALSE;
+    pso.DepthStencilState.DepthEnable = FALSE;
+    pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    auto& rt = pso.BlendState.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D12_BLEND_ZERO;
+    rt.DestBlend = D3D12_BLEND_SRC_COLOR;
+    rt.BlendOp = D3D12_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+    rt.DestBlendAlpha = D3D12_BLEND_ONE;
+    rt.BlendOpAlpha = D3D12_BLEND_OP_MIN;
+    if (!CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&psoTint_)), "ShadowPass: PSO tint"))
+        psoTint_.Reset();
+    return true;
+}
+
+bool SunCascadesWanted(const RenderSettings& settings, const FrameView& view, RenderPath path, bool offscreen) {
+    return settings.shadows && !view.shadowsOff && view.light.sunShadow != LightShadowType::NoCast &&
+           !view.models.empty() && (path == RenderPath::Raster || (settings.volumetric && !offscreen));
+}
+
+bool CastsSunTint(const GpuModel& model) {
+    if (!model.HasPbrRecords() || !model.HasPbr()) return false;
+    for (size_t i = 0; i < model.Materials().size(); ++i)
+        if (model.Materials()[i].castShadow && model.PbrTransmission(i) > 0.0f &&
+            model.PbrIndex(i) != DescriptorHeap::kInvalid)
+            return true;
+    return false;
+}
+
+void ShadowPass::DrawSunTint(PassContext& pc) {
+    Texture& map = pc.targets.sunTint;
+    ID3D12GraphicsCommandList* cmd = pc.cmd;
+    map.Transition(cmd, kRt);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = pc.ctx.RtvHeap().Cpu(map.rtv);
+    const float white[4] = {1, 1, 1, 1};
+    cmd->ClearRenderTargetView(rtv, white, 0, nullptr);
+    if (psoTint_) {
+        cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        cmd->SetGraphicsRootSignature(tintRootSig_.Get());
+        cmd->SetGraphicsRootConstantBufferView(0, pc.sceneConstants);
+        cmd->SetGraphicsRootDescriptorTable(5, pc.ctx.SrvHeap().Gpu(0));
+        cmd->SetGraphicsRootDescriptorTable(6, pc.ctx.SrvHeap().Gpu(0));
+        cmd->SetPipelineState(psoTint_.Get());
+        const uint32_t tile = map.height;
+        for (uint32_t c = 0; c < kShadowCascades; ++c) {
+            const D3D12_VIEWPORT vp{(float)(c * tile), 0, (float)tile, (float)tile, 0, 1};
+            const D3D12_RECT sc{(LONG)(c * tile), 0, (LONG)((c + 1) * tile), (LONG)tile};
+            cmd->RSSetViewports(1, &vp);
+            cmd->RSSetScissorRects(1, &sc);
+            cmd->SetGraphicsRoot32BitConstant(4, c, 0);
+            for (GpuModel* model : pc.view.models) {
+                if (!model || !CastsSunTint(*model)) continue;
+                GpuModel::CullFrustum frustum;
+                const bool cull = model->BuildCullFrustum(pc.sceneConstantsCpu->shadowViewProj[c], false, frustum);
+                BindModelBuffers(cmd, *model, pc.frame);
+                cmd->SetGraphicsRootShaderResourceView(2, model->BoneBuffer(pc.frame));
+                for (size_t i = 0; i < model->Materials().size(); ++i) {
+                    const GpuModel::Material& m = model->Materials()[i];
+                    if (!m.castShadow || m.indexCount == 0 || model->PbrTransmission(i) <= 0.0f ||
+                        model->PbrIndex(i) == DescriptorHeap::kInvalid)
+                        continue;
+                    cmd->SetGraphicsRootConstantBufferView(1, m.constants);
+                    cmd->SetGraphicsRootDescriptorTable(3, pc.ctx.SrvHeap().Gpu(m.srvTable));
+                    const uint32_t rec[4] = {model->PbrSrv(), model->PbrIndex(i), 0u, 1u};
+                    cmd->SetGraphicsRoot32BitConstants(7, 4, rec, 0);
+                    pc.stats.drawCalls += model->DrawMaterial(cmd, m, cull ? &frustum : nullptr);
+                }
+            }
+        }
+    }
+    map.Transition(cmd, kSrvAll);
 }
 
 uint32_t PointShadowCount(const LightParams& light, uint32_t maxLights) {
@@ -186,6 +303,10 @@ void ShadowPass::DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, 
         DirectX::XMStoreFloat4x4(&m, *overrideMatrix);
         cmd->SetGraphicsRoot32BitConstants(4, 16, &m, 4);
     }
+    const bool sun = matrixIndex < kShadowCascades && !overrideMatrix;
+    const bool clampNear = sun && pc.view.light.physicalStageShade;
+    const bool sunTint = sun && pc.sceneConstantsCpu &&
+                         pc.sceneConstantsCpu->sunShadowParams.w > 0.5f;
     for (GpuModel* model : pc.view.models) {
         if (!model || (charactersOnly && model->Role() != ModelRole::Character)) continue;
         if (light) {
@@ -203,7 +324,10 @@ void ShadowPass::DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, 
         ID3D12PipelineState* bound = nullptr;
         for (const GpuModel::Material& m : model->Materials()) {
             if (!m.castShadow || m.indexCount == 0) continue;
-            ID3D12PipelineState* want = m.alphaTested ? psoAlpha_.Get() : psoOpaque_.Get();
+            // sunlight goes through glass: DrawSunTint has it (the spot / point slices keep it as a caster)
+            if (sunTint && model->PbrTransmission((size_t)(&m - model->Materials().data())) > 0.0f) continue;
+            ID3D12PipelineState* want = clampNear ? (m.alphaTested ? psoSunAlpha_.Get() : psoSunOpaque_.Get())
+                                                  : (m.alphaTested ? psoAlpha_.Get() : psoOpaque_.Get());
             if (want != bound) {
                 cmd->SetPipelineState(want);
                 bound = want;
@@ -221,8 +345,7 @@ void ShadowPass::Execute(PassContext& pc) {
     Texture& point = pc.targets.pointShadowMap;
     if (!sm) return;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
-    const bool cascades = pc.settings.shadows && !pc.view.shadowsOff && (pc.view.light.sunShadow != LightShadowType::NoCast) &&
-                          !pc.view.models.empty() && (pc.path == RenderPath::Raster || (pc.settings.volumetric && !pc.offscreen));
+    const bool cascades = SunCascadesWanted(pc.settings, pc.view, pc.path, pc.offscreen);
     // must match Renderer::FillSceneConstants (spotShadowParams.x / pointShadowParams.x)
     // S7a: the spots whose slice the renderer picked (PassContext::spotSlices), else the first casting spots.
     std::vector<int> spotPick;
@@ -253,6 +376,11 @@ void ShadowPass::Execute(PassContext& pc) {
     if (cascades) {
         sm.Transition(cmd, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         for (uint32_t c = 0; c < kShadowCascades; ++c) DrawSlice(pc, sm, c, c, false);
+        if (pc.sceneConstantsCpu && pc.sceneConstantsCpu->sunShadowParams.w > 0.5f) {
+            DrawSunTint(pc);
+            cmd->SetGraphicsRootSignature(rootSig_.Get());   // the spot / point slices below
+            cmd->SetGraphicsRootConstantBufferView(0, pc.sceneConstants);
+        }
     }
     sm.Transition(cmd, kSrv);
     if (spot) {
@@ -414,6 +542,7 @@ bool ScenePass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& s
         psFloor = vsFloorLit ? CompileShaderDxc(file, "PSFloor", "ps_6_0") : nullptr;
         if (!psFloor) LOG_WARN("ScenePass: DXC lit shaders unavailable, compiling with FXC");
     }
+    litDxc_ = psFloor != nullptr;
     if (!psFloor) {
         vsLit = vs;
         ps = CompileShader(file, "PSMain", "ps_5_1");
@@ -473,6 +602,11 @@ bool ScenePass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& s
     vsDxc_.Reset();
     ReleasePackPsos(ctx);
     // S5: the feed PSOs are derived from litDesc_: rebuild them with the lit PSOs.
+    psGlassTint_.Reset();
+    for (int i = 0; i < 3; ++i) {
+        glassTintTried_[i] = false;
+        for (ComPtr<ID3D12PipelineState>& p : psoGlassTint_[i]) p.Reset();
+    }
     feedTried_ = false;
     psoFeedBack_.Reset();
     psoFeedNoCull_.Reset();
@@ -2145,6 +2279,63 @@ bool ScenePass::EnsureFeedPipelines(Dx12Context& ctx) {
     return true;
 }
 
+ID3D12PipelineState* ScenePass::GlassTintPso(Dx12Context& ctx, GlassTarget target, bool doubleSided) {
+    const int slot = (int)target;
+    if (!glassTintTried_[slot]) {
+        glassTintTried_[slot] = true;
+        if (!psGlassTint_ && vs_) {
+            const std::filesystem::path file = shaderDir_ / L"mmd.hlsl";
+            psGlassTint_ = litDxc_ ? CompileShaderDxc(file, "PSGlassTint", "ps_6_0")
+                                   : CompileShader(file, "PSGlassTint", "ps_5_1");
+        }
+        if (psGlassTint_) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = target == GlassTarget::Id ? litDescId_ : litDesc_;
+            d.VS = {vs_->GetBufferPointer(), vs_->GetBufferSize()};
+            d.PS = {psGlassTint_->GetBufferPointer(), psGlassTint_->GetBufferSize()};
+            if (target == GlassTarget::Feed) {
+                d.SampleDesc.Count = 1;
+                d.SampleDesc.Quality = 0;
+                d.RasterizerState.MultisampleEnable = FALSE;
+            }
+            // colour = colour x tint; the alpha channel and every other target keep what is behind the glass
+            d.BlendState.IndependentBlendEnable = TRUE;
+            auto& rt0 = d.BlendState.RenderTarget[0];
+            rt0.BlendEnable = TRUE;
+            rt0.SrcBlend = D3D12_BLEND_ZERO;
+            rt0.DestBlend = D3D12_BLEND_SRC_COLOR;
+            rt0.BlendOp = D3D12_BLEND_OP_ADD;
+            rt0.RenderTargetWriteMask =
+                D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+            for (UINT i = 1; i < d.NumRenderTargets; ++i) {
+                d.BlendState.RenderTarget[i] = CD3DX12_BLEND_DESC(D3D12_DEFAULT).RenderTarget[0];
+                d.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
+            }
+            d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            for (int ds = 0; ds < 2; ++ds) {
+                d.RasterizerState.CullMode = ds ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
+                if (!CheckHr(ctx.Device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&psoGlassTint_[slot][ds])),
+                             "ScenePass: PSO glass tint"))
+                    psoGlassTint_[slot][ds].Reset();
+            }
+        }
+        if (!psoGlassTint_[slot][0] || !psoGlassTint_[slot][1])
+            LOG_WARN("ScenePass: glass tint unavailable, glass does not colour the view behind it");
+    }
+    return psoGlassTint_[slot][doubleSided ? 1 : 0].Get();
+}
+
+void ScenePass::DrawGlassTint(PassContext& pc, const GpuModel& model, size_t material, GlassTarget target,
+                              const void* frustum, ID3D12PipelineState* current) {
+    const GpuModel::Material& m = model.Materials()[material];
+    if (m.additive || pc.settings.pbrDebug != PbrDebug::None) return;
+    if (model.PbrTransmission(material) <= 0.0f) return;
+    ID3D12PipelineState* pso = GlassTintPso(pc.ctx, target, m.doubleSided);
+    if (!pso) return;
+    pc.cmd->SetPipelineState(pso);
+    pc.stats.drawCalls += model.DrawMaterial(pc.cmd, m, (const GpuModel::CullFrustum*)frustum);
+    pc.cmd->SetPipelineState(current);
+}
+
 bool ScenePass::DrawFeed(PassContext& pc, Texture& color, Texture& normal, Texture& velocity, Texture& depth) {
     if (!psoCullBack_ || !psoNoCull_ || pc.view.models.empty()) return false;
     if (!EnsureFeedPipelines(pc.ctx)) return false;
@@ -2217,6 +2408,7 @@ bool ScenePass::DrawFeed(PassContext& pc, Texture& color, Texture& normal, Textu
                                    pbrRecord ? model->PbrIndex(matIndex) : 0xFFFFFFFFu, pbrDebugChannel,
                                    pbrRecord ? 1u : 0u, modelIdInfo};
             cmd->SetGraphicsRoot32BitConstants(14, 5, c, 0);
+            if (pbrRecord) DrawGlassTint(pc, *model, matIndex, GlassTarget::Feed, cull ? &frustum : nullptr, curPso);
             pc.stats.drawCalls += model->DrawMaterial(cmd, m, cull ? &frustum : nullptr);
             pc.stats.triangles += m.indexCount / 3;
         }
@@ -2448,6 +2640,8 @@ void ScenePass::Execute(PassContext& pc) {
                     const uint32_t c[5] = {0xFFFFFFFFu, 0xFFFFFFFFu, pbrDebugChannel, 0u, modelIdInfo};
                     cmd->SetGraphicsRoot32BitConstants(14, 5, c, 0);
                 }
+                if (pbrRecord && !wire && pc.settings.shading == ViewShading::Lit)
+                    DrawGlassTint(pc, *model, matIndex, hasId ? GlassTarget::Id : GlassTarget::Main, cull ? &frustum : nullptr, curPso);
                 pc.stats.drawCalls += model->DrawMaterial(cmd, m, cull ? &frustum : nullptr);
                 pc.stats.triangles += m.indexCount / 3;
             }
@@ -2588,7 +2782,9 @@ void SsaoPass::Execute(PassContext& pc) {
     RenderTargets& t = pc.targets;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
     t.ao = nullptr;
-    if (pc.path == RenderPath::PathTraced || !pc.settings.ssao || !out_) {
+    // real-time GI traces the occlusion itself: a second one on top would darken the direct light as well
+    const bool rtgi = pc.sceneConstantsCpu && pc.sceneConstantsCpu->rtgiParams.x >= 0.0f;
+    if (pc.path == RenderPath::PathTraced || rtgi || !pc.settings.ssao || !out_) {
         histValid_ = false;
         return;
     }

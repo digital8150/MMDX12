@@ -120,7 +120,7 @@ float3 PtPackComposeSunDirect(PtPackOut ptPackOut, float3 n, float sunVis, float
     float2 edge = ptPackOut.terminator.y > ptPackOut.terminator.x ? ptPackOut.terminator : float2(-0.12, 0.22);
     float terminator = smoothstep(edge.x, edge.y, ndl + ptPackOut.shadowBias);
     float term = lerp(terminator * sunVis, lerp(1.0, sunVis, 0.8), flatVal);
-    return lerp(ptPackOut.albedo * ptPackOut.shadowTint, ptPackOut.albedo, term) * gSunIntensity + ptPackOut.specular * sunVis;
+    return lerp(ptPackOut.albedo * ptPackOut.shadowTint, ptPackOut.albedo, term) * ToonSunLevelAt(term) + ptPackOut.specular * sunVis;
 }
 
 // Composes the sun direct term with the pack's optional lighting controls (`lgt.flatIndirect`,
@@ -134,7 +134,7 @@ float3 PtPackComposeSunDirect(PtPackOut ptPackOut, PtPackLighting lgt, float3 n,
     float term = lerp(terminator * vis, lerp(1.0, sunVis, 0.8), flatVal);
     // a pack that supplies a direct lit value skips the terminator / shadowBias composition
     if (lgt.lit >= 0.0) term = lerp(lgt.lit * vis, lerp(1.0, sunVis, 0.8), flatVal);
-    return lerp(ptPackOut.albedo * ptPackOut.shadowTint, ptPackOut.albedo, term) * gSunIntensity + ptPackOut.specular * vis;
+    return lerp(ptPackOut.albedo * ptPackOut.shadowTint, ptPackOut.albedo, term) * ToonSunLevelAt(term) + ptPackOut.specular * vis;
 }
 
 float3 PtPackComposeSunDirect(PtPackOut ptPackOut, float3 n, float sunVis, bool flatSurface) {

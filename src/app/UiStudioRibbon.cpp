@@ -621,7 +621,7 @@ void App::DrawStudioRibbon(float x0, float y0, float x1, float y1) {
         });
         group(Tr("효과"), [&] {
             const bool effectsActive =
-                !settings_.effectStack.empty() || settings_.bloom || settings_.dof || settings_.volumetric;
+                !d.effects.empty() || d.look.bloom || d.look.dof || d.look.volumetric;
             if (RibbonButton("##rbeffects", icon::Sparkle, Tr("화면 효과"),
                              Tr("화면 효과  (오른쪽 패널의 효과 탭)"), true, effectsActive))
                 studioFocusEffects_ = true;

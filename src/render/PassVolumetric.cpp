@@ -186,10 +186,10 @@ void VolumetricPass::ExecuteMarch(PassContext& pc) {
     const DirectX::XMFLOAT3& tint = pc.view.light.volumetricColor;
     const float c0[16] = {sigma0, falloff, maxDistance, sunG,
                           1.0f / raw_.width, 1.0f / raw_.height, 6.0f, punctualG,
-                          0.25f, 0.45f, (float)fogCount, pc.view.light.sunVolumetric,
+                          0.25f * pc.view.light.skyVolumetric, 0.45f, (float)fogCount, pc.view.light.sunVolumetric,
                           tint.x, tint.y, tint.z, mediumRadius};
     const uint32_t c0Size = 16;
-    march_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {&t.depth, &t.shadowMap, &t.spotShadowMap}),
+    march_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {&t.depth, &t.shadowMap, &t.spotShadowMap, t.sunTint ? &t.sunTint : nullptr}),
                     pc.transient.UavTable(pc.ctx, {&raw_}), c0, c0Size, Groups(raw_.width), Groups(raw_.height));
 
     // 2. temporal accumulation -> history_[cur] (history only across consecutive frames, no cuts)
@@ -252,7 +252,7 @@ void VolumetricPass::ExecuteFroxel(PassContext& pc) {
     // the march's constants (ambient scale 0.25, the medium radius, the sun's haze share), so both modes share a look
     const float p0[4] = {sigma0, falloff, maxDistance, sunG};
     const float p1[4] = {punctualG, (float)fogCount, pc.view.light.sunVolumetric, mediumRadius};
-    const float p2[4] = {tint.x, tint.y, tint.z, 0.25f};
+    const float p2[4] = {tint.x, tint.y, tint.z, 0.25f * pc.view.light.skyVolumetric};
     // bit 0: multiple scattering on, bit 1: the beam pass draws the spots, so the froxel grid skips them
     const bool beams = beams_ && beamTemporal_ && beamApply_ && beamRaw_;
     const float p3[4] = {(pc.settings.volumetricMultiScatter ? 1.0f : 0.0f) + (beams ? 2.0f : 0.0f),
@@ -272,7 +272,7 @@ void VolumetricPass::ExecuteFroxel(PassContext& pc) {
     if (pc.path == RenderPath::Raster || !pc.rt) {
         t.shadowMap.Transition(cmd, kSrvAll);
         t.spotShadowMap.Transition(cmd, kSrvAll);
-        froxelLight_[0].Dispatch(pc, pc.transient.SrvTable(pc.ctx, {nullptr, nullptr, &t.shadowMap, &t.spotShadowMap}),
+        froxelLight_[0].Dispatch(pc, pc.transient.SrvTable(pc.ctx, {nullptr, nullptr, &t.shadowMap, &t.spotShadowMap, t.sunTint ? &t.sunTint : nullptr}),
                                  pc.transient.UavTable(pc.ctx, {&froxelRaw_}), params, 16, groupsX, groupsY);
     } else {
         // RT / PT: the light pass traces its shadows against the TLAS

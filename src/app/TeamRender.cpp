@@ -197,6 +197,7 @@ nlohmann::json App::SerializeTeamVideoConfig(const VideoRenderConfig& cfg, uint3
     j["dofAperture"] = cfg.dofAperture;
     j["alpha"] = cfg.alpha;
     j["dlss"] = cfg.dlss;
+    j["rtgi"] = cfg.rtgi;
     j["width"] = width;
     j["height"] = height;
     j["intermediateMbps"] = intermediateMbps;
@@ -226,6 +227,7 @@ bool App::DeserializeTeamVideoConfig(const nlohmann::json& j, VideoRenderConfig&
     cfg.dofAperture = j.value("dofAperture", cfg.dofAperture);
     cfg.alpha = j.value("alpha", cfg.alpha);
     cfg.dlss = j.value("dlss", cfg.dlss);
+    cfg.rtgi = j.value("rtgi", cfg.rtgi);
     cfg.Clamp();
     width = j.value("width", 0u);
     height = j.value("height", 0u);
@@ -504,7 +506,8 @@ bool App::TeamDescribeScene(const std::function<std::string(const std::filesyste
     extraFiles.clear();
 
     if (screen_ == Screen::Studio && studio_) {
-        const studio::ProjectData data = StudioProjectData();
+        studio::ProjectData data = StudioProjectData();
+        data.look = studio_->look;   // the workers render what this run shows, its command line included
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const std::filesystem::path tmpDir =
             std::filesystem::temp_directory_path() / (L"mmdx12_team_scene_" + std::to_wstring(stamp));

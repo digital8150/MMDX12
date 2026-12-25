@@ -390,6 +390,8 @@ StageTargetSpec::ValueType LightFieldType(const std::string& field) {
         {"sky.turbidity", StageTargetSpec::ValueType::Float}, {"sky.haze", StageTargetSpec::ValueType::Float},
         {"sky.intensity", StageTargetSpec::ValueType::Float}, {"sky.sunIntensity", StageTargetSpec::ValueType::Float},
         {"sky.ground", StageTargetSpec::ValueType::Color},
+        // the ambient light's gradient (sky.ground is its ground too)
+        {"sky.zenith", StageTargetSpec::ValueType::Color}, {"sky.horizon", StageTargetSpec::ValueType::Color},
         // S9b-3: the sky light's image: rotation degrees and radiance scale (the file / encoding / mirror are base
         // values, like the gobo's file)
         {"sky.mapRotation", StageTargetSpec::ValueType::Float}, {"sky.mapIntensity", StageTargetSpec::ValueType::Float},
@@ -930,6 +932,10 @@ void ParseScreens(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
 void ParseEnvironment(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
     const nlohmann::json* env = ObjectAt(j, "environment");
     if (!env) return;
+    if (const std::string shade = Lower(ReadString(*env, "shade", "mmd")); shade == "physical")
+        out.environment.shade = StageShade::Physical;
+    else if (shade != "mmd")
+        ctx.Add("environment.shade: unknown value \"" + shade + "\" (\"mmd\" or \"physical\")");
     if (const nlohmann::json* fog = ObjectAt(*env, "fog")) {
         StageFog f;
         f.present = true;
@@ -1198,7 +1204,6 @@ void ParseBindings(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
 void ParseCues(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
     const nlohmann::json* arr = ArrayAt(j, "cues");
     if (!arr) return;
-    std::set<std::string> seen;
     for (const auto& c : *arr) {
         if (!c.is_object()) {
             ctx.Add("cues: entry is not an object");
@@ -1210,7 +1215,16 @@ void ParseCues(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
             ctx.Add("cues: an entry has no \"param\"");
             continue;
         }
-        if (!seen.insert(cue.param).second) {
+        if (const nlohmann::json* vs = ArrayAt(c, "variants"))
+            for (const auto& v : *vs)
+                if (v.is_string()) cue.variants.push_back(v.get<std::string>());
+                else ctx.Add("cues: " + cue.param + ": \"variants\" holds variant ids");
+        // one track per param and variant
+        if (std::any_of(out.cues.begin(), out.cues.end(), [&](const StageCue& o) {
+                return o.param == cue.param &&
+                       (o.variants.empty() || cue.variants.empty() ||
+                        std::any_of(cue.variants.begin(), cue.variants.end(), [&](const std::string& v) { return o.RunsIn(v); }));
+            })) {
             ctx.Add("cues: two tracks for \"" + cue.param + "\"");
             continue;
         }
@@ -1663,6 +1677,8 @@ std::vector<std::string> ValidateStageManifest(const StageManifest& manifest) {
             continue;
         }
         if (c.keys.empty()) err("cues: " + c.param + ": no keys");
+        for (const std::string& v : c.variants)
+            if (!manifest.FindVariant(v)) err("cues: " + c.param + ": unknown variant \"" + v + "\"");
         if (param->type == StageParamType::Color && c.stepped)
             err("cues: " + c.param + ": a color track cannot be stepped");
     }

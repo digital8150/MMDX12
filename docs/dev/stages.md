@@ -17,6 +17,14 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   `shaders/reflect_hit.hlsli` shared with rtreflect.hlsl, `SceneConstants::autoLumParams.y`); raster glass shows the S10
   planar reflection when it is flat (`MirrorPlane::glass`, Fresnel-weighted, ranks at 1/4 of a mirror; curved glass:
   sky only).
+  Coloured glass: the tint is per channel everywhere a sun ray is traced (`ShadowTransmissionRgb` in common.hlsli:
+  mmd.hlsl `ShadowVis` is float3 under RT_SHADOWS, PT, GI, the froxel / offline haze, world packs' `PackSunLight`); a
+  surface pack still gets one number (`shadow` / `sunVis`). A fully clear or fully blocked ray gives the old result, so
+  scenes without glass do not change. The view through raster / RT glass is coloured by a multiply draw right before the
+  lit one (`ScenePass::DrawGlassTint`, `PSGlassTint`; PSOs built on the first glass drawn). Raster: transmissive
+  materials are not in the cascades; `ShadowPass::DrawSunTint` draws them into the sun tint map instead
+  (`shaders/sun_tint.hlsli`), which colours the sun behind glass. Limits: the map keeps one colour and the nearest depth, so
+  a receiver between two sheets also takes the farther sheet's colour, and without SM 6.0 the sun passes glass uncoloured.
 - MMDX stages (docs/stage_format.md, `asset/StageManifest.h`): a folder with a `stage.json`. Play mode loads its parts
   through `LoadScenePackage` and the studio through `LoadStudioStage` / `LoadStudioPackage` /
   `LoadStudioProjectPackage` (manifest order, not the library's flat part list); the manifest's `materials` rules are

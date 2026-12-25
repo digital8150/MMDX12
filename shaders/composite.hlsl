@@ -78,7 +78,7 @@ float4 PSComposite(FsOut i) : SV_Target {
             if (r.a > 0.0) {
                 const float3 Vv = normalize(ViewPosFromDepth(i.uv, d));
                 const float3 Rw = normalize(mul(reflect(Vv, OctDecode(nt.xy)), (float3x3)gInvView));
-                c.rgb = max(c.rgb + W * saturate(r.a * nt.w) * (r.rgb - SkyColor(Rw)), 0.0);
+                c.rgb = max(c.rgb + W * saturate(r.a * nt.w) * (r.rgb - SkyColor(Rw) * SkyMirrorShare()), 0.0);
             }
         }
     } else if (cam && gP0.y > 0.0 && nt.z > 0.01) {

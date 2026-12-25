@@ -121,6 +121,8 @@ static void TestPlan() {
     CHECK(PlanSegments(0, 2, 60, "raster").empty());
     CHECK(PlanSegments(100, 0, 60, "raster").empty());
     CHECK(PlanSegments(6000, 2, 60, "pt")[1].preroll == 32);
+    CHECK(PlanSegments(6000, 2, 60, "rt")[1].preroll == 8);
+    CHECK(PlanSegments(6000, 2, 60, "rt", true)[1].preroll == 32);
 }
 
 static void TestCaches(const fs::path& base) {

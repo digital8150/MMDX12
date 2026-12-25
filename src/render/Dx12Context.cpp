@@ -483,7 +483,7 @@ void Dx12Context::ProcessCapture() {
 }
 
 void Dx12Context::EndFrameFrameGen(bool vsync, int generatedCount, ID3D12Resource* const* generated,
-                                   ID3D12Resource* real, float frameTimeMs) {
+                                   ID3D12Resource* real, float frameTimeMs, const FrameGenWindowPart& part) {
     if (!cmdList_ || !queue_ || !swapChain_ || deviceLost_) return;
     // Submit the rendered frame (the final image was already copied out for DLSS-G).
     if (backBuffers_[backBufferIndex_]) {
@@ -549,7 +549,13 @@ void Dx12Context::EndFrameFrameGen(bool vsync, int generatedCount, ID3D12Resourc
         D3D12_RESOURCE_BARRIER toCopy = CD3DX12_RESOURCE_BARRIER::Transition(
             bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
         presentList_->ResourceBarrier(1, &toCopy);
-        presentList_->CopyResource(bb, src);
+        if (part.window) {   // the frames cover a part of the window (the studio viewport)
+            presentList_->CopyResource(bb, part.window);
+            const CD3DX12_TEXTURE_COPY_LOCATION to(bb, 0), from(src, 0);
+            presentList_->CopyTextureRegion(&to, part.x, part.y, 0, &from, nullptr);
+        } else {
+            presentList_->CopyResource(bb, src);
+        }
         D3D12_RESOURCE_BARRIER toPresent = CD3DX12_RESOURCE_BARRIER::Transition(
             bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
         presentList_->ResourceBarrier(1, &toPresent);

@@ -59,6 +59,11 @@ inline bool PointShadowsWanted(const RenderSettings& s, RenderPath path, bool of
 // Number of qualifying point lights (no cap besides maxLights).
 uint32_t PointShadowCount(const LightParams& light, uint32_t maxLights);
 
+// Whether this frame draws the sun cascades (ShadowPass; Renderer::FillSceneConstants switches the tint map with it).
+bool SunCascadesWanted(const RenderSettings& settings, const FrameView& view, RenderPath path, bool offscreen);
+// A model with a sun-casting transmissive material: the frame needs the tint map.
+bool CastsSunTint(const GpuModel& model);
+
 class ShadowPass final : public IRenderPass {
 public:
     const char* Name() const override { return "Shadow"; }
@@ -69,8 +74,11 @@ private:
     // `light`: skip the models outside this light's lit volume (their shadow could not land on anything it lights).
     void DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, uint32_t matrixIndex, bool charactersOnly,
                    const DirectX::XMMATRIX* overrideMatrix = nullptr, const PunctualLight* light = nullptr);
-    ComPtr<ID3D12RootSignature> rootSig_;
-    ComPtr<ID3D12PipelineState> psoOpaque_, psoAlpha_;
+    // The transmissive casters of the sun cascades into RenderTargets::sunTint (shaders/sun_tint.hlsli).
+    void DrawSunTint(PassContext& pc);
+    ComPtr<ID3D12RootSignature> rootSig_, tintRootSig_;
+    ComPtr<ID3D12PipelineState> psoOpaque_, psoAlpha_, psoTint_;
+    ComPtr<ID3D12PipelineState> psoSunOpaque_, psoSunAlpha_;   // the sun cascades: no near clip
 };
 
 // S7c: clustered light cull (shaders/light_cull.hlsl): one thread group per froxel of the main camera's 16 x 9 x 24
@@ -113,6 +121,19 @@ private:
     bool feedTried_ = false;
     ComPtr<ID3D12PipelineState> psoFeedBack_, psoFeedNoCull_, psoFeedAddBack_, psoFeedAddNoCull_,
         psoFeedNdBack_, psoFeedNdNoCull_;
+    // Coloured glass (raster / RT camera view, feeds and planar reflections): multiplies what is behind a transmissive
+    // material by its colour, right before the material's own alpha-blended draw. Built on the first glass drawn into a
+    // target layout; a null PSO keeps the old look (the glass does not colour the view).
+    enum class GlassTarget { Main, Feed, Id };
+    ID3D12PipelineState* GlassTintPso(Dx12Context& ctx, GlassTarget target, bool doubleSided);
+    // The caller has bound the material (constants, textures, PBR record); restores `current` as the PSO.
+    // `frustum` is a GpuModel::CullFrustum (null = no culling); GpuModel is only declared here.
+    void DrawGlassTint(PassContext& pc, const GpuModel& model, size_t material, GlassTarget target,
+                       const void* frustum, ID3D12PipelineState* current);
+    ComPtr<ID3D12PipelineState> psoGlassTint_[3][2];   // [GlassTarget][double sided]
+    ComPtr<ID3DBlob> psGlassTint_;
+    bool glassTintTried_[3] = {};
+    bool litDxc_ = false;   // the lit VS / PS are DXIL (a PSO cannot mix DXBC and DXIL)
     ComPtr<ID3D12PipelineState> psoGuideBack_, psoGuideNoCull_;
     Texture guideDiffuse_, guideSpecular_, guideNormal_;
     ComPtr<ID3D12PipelineState> psoCullBack_, psoNoCull_, psoEdge_, psoSky_, psoFloor_;
@@ -192,6 +213,32 @@ private:
     std::filesystem::path shaderDir_;
     uint32_t msaa_ = 1;
     bool idTried_ = false;   // pipeId_ is built on the first frame with an ID target
+};
+
+// Real-time ray-traced global illumination (RayTraced path, RenderSettings::rtgiPaths > 0): the diffuse light reaching the
+// visible surfaces, traced and denoised at half resolution before the scene pass, whose shaders read it in place of the
+// sky / ground ambient fill. Renderer::RecordScene calls Prepare first and puts the result into
+// SceneConstants::rtgiParams; Execute runs when that is set.
+class RtgiPass final : public IRenderPass {
+public:
+    const char* Name() const override { return "RTGI"; }
+    bool CreatePipelines(Dx12Context& ctx, const std::filesystem::path& shaderDir, uint32_t msaa) override;
+    void OnResize(Dx12Context& ctx, RenderTargets&) override { ReleaseTargets(ctx); }   // Prepare makes them on use
+    void ReleaseTargets(Dx12Context& ctx) override;
+    // Makes the targets when needed. Returns SceneConstants::rtgiParams for this frame (x < 0 = unavailable).
+    DirectX::XMFLOAT4 Prepare(Dx12Context& ctx, const RenderTargets& targets);
+    void Execute(PassContext& pc) override;
+
+private:
+    static constexpr uint32_t kSrvs = 3;   // out_, normal_[0], normal_[1]
+    ComputePipeline trace_, temporal_, settle_, atrous_;
+    Texture raw_, motion_, slowTmp_, filterA_, filterB_;
+    Texture out_;                    // rgb = mean incoming radiance, a = view z
+    Texture normal_[2], z_[2];       // the primary surfaces of this and the previous frame
+    Texture slow_[2], fast_[2];      // the two histories, a = length
+    uint32_t srv_ = DescriptorHeap::kInvalid;
+    uint32_t cur_ = 0;
+    bool histValid_ = false;
 };
 
 class SsaoPass final : public IRenderPass {

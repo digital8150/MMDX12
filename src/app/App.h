@@ -244,6 +244,7 @@ struct AppOptions {
     float volumetricDensity = -1.0f;                 // --volumetric-density (< 0 = settings)
     int volumetricMode = -1;                         // --volumetric-mode froxel|march (-1 = settings)
     int rtaoRays = -1;                               // --rtao-rays (-1 = settings)
+    int rtgi = -1;                                   // --rtgi off|low|medium|high (-1 = settings)
     int volumetricMs = -1;                           // --volumetric-ms 0|1 (-1 = settings)
     int offlineVolumetric = -1;                      // --offline-volumetric single|full (-1 = settings)
     std::string lut;           // --lut <substr|none>: override for this run (resolved against the LUT list)
@@ -481,6 +482,15 @@ private:
     void DrawSettingsButton(ImVec2 pos, float popupRight, float popupY);  // gear button + settings popup
     void SetThemeSetting(int theme);  // 0 auto, 1 light, 2 dark: saves and applies
     void ApplyGraphicsPreset(int preset);  // sets the effect toggles of AppSettings
+    // The screen effects in effect: the open project's while the studio is open, else play mode's (AppSettings).
+    // Everything that draws or outputs a frame reads them here, so the viewport and the renders cannot differ.
+    ScreenLook& Look() { return studio_ ? studio_->look : settings_; }
+    const ScreenLook& Look() const { return const_cast<App*>(this)->Look(); }
+    void ApplyLookOptions(ScreenLook& look) const;   // the CLI's effect overrides (--dof, --volumetric, --rtgi, --bloom-*)
+    void ApplyRunLook(ScreenLook& look) const;       // every CLI override of this run (+ --lut, --look, --classic)
+    // What a project without saved effects starts from: play mode's choices at full quality (the graphics preset is a
+    // speed choice of play mode and never reaches the studio).
+    ScreenLook StudioStartLook() const;
     void RefreshColorLuts();            // rescans luts_, resolves options_.lut
     void ApplyColorLut();               // uploads settings_.colorLut when it differs from appliedLut_
 
@@ -557,6 +567,7 @@ private:
     // The play-mode side panel (UiPlayPanel.cpp): the sliding window + tabs, and one method per tab body.
     void DrawPlayFxPanel();
     void DrawScreenEffectControls(float width);   // shared by the panel's 효과 tab and the lobby 세부 tab
+    bool DrawRtgiControl(float width);   // 실시간 전역 조명 (ray-traced path); true = changed
     void DrawBloomControls(float width, bool* changed);  // bloom detail rows shared by the play / studio effect panels
     void DrawPlayShaderTab(float width);          // the old ##shader popup body
     void DrawPlayMmeTab(float width);             // the old play MME panel body (draft logic unchanged)
@@ -652,6 +663,12 @@ private:
     bool studioRibbonCollapsed_ = false;
     bool studioInspectorToBones_ = false;   // a viewport bone pick: the inspector scrolls to its 본 tab   // only the header row shows
     // Helpers shared by the ribbon and the controls it duplicates (Settings: studioRenderer / physics / lighting source)
+    // The viewport's speed settings (its popup): percent 50 / 67 / 100, UpscalerKind, frame generation 0 / 2 / 3 / 4.
+    void StudioSetViewportSpeed(int resolution, int upscaler, int frameGen);
+    std::string StudioViewportSpeedLabel();   // "67% · DLSS · 2x"
+    void DrawStudioViewportSpeed(float right, float y);   // the pill left of the renderer pill + its popup
+    // an effects panel edit becomes one undo step when the control is released (`now`: at once, before a save / close)
+    void StudioCommitLookEdit(bool now = false);
     void StudioSetViewportRenderer(int choice);        // settings_.studioRenderer + save (the transport combo's setter)
     void StudioTogglePhysics();                        // the transport's ##physics body
     void StudioSetLightSource(int source);             // 0 VMD link on, 1 preset lights, 2 custom (VMD link off)
@@ -713,6 +730,10 @@ private:
     void StudioPossess(bool on);
     void StudioViewportCameraHandles(bool hovered);  // eye / target handles of the camera (free view, camera selected)
     std::string iniPath_;                            // ImGui ini (panel layout); must outlive the context
+    std::optional<std::pair<ScreenLook, ScreenLook>> studioRunLook_;   // the project's look before / after ApplyRunLook
+    std::optional<ScreenLook> studioLookBefore_;    // the project's look before the running effects panel edit
+    ScreenLook appliedLook_;                        // the look ApplyRenderSettings last gave the renderer
+    int lobbyVideoRenderer_ = -1;                   // the lobby dialog's renderer while the studio's dialog uses its own
     bool studioFocusEffects_ = false;               // top bar effects button: bring the effects tab forward
     bool studioResetLayoutDone_ = false;            // default layout just built: show the properties tab
     int studioKeyMenuFrame_ = 0;                     // frame / row the timeline key menu was opened on

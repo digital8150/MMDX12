@@ -92,6 +92,15 @@ dims the light reaching the surfaces. `GpuMedium` (t5 space1, one element) carri
 is the pre-S9c one, no tracking loop entered). Full skips the single-scatter pass (no double counting); raster / RT / PT
 keep it. A pixel whose first interaction is in the medium writes the medium albedo and the view direction as its guides.
 Defaults (no volumes, share 1, g unset, eye within 220 of the origin) reproduce the pre-S9 image.
+The sun's in-scattering is NOT an event's NEE any more (`MediumSunSegment`): three stratified samples along the camera's
+segment (a bounce segment one time in four). In a thin haze an event is rare and carried the whole forward lobe, above the
+per-sample clamp `kFirefly`, so shafts lost light and came out as noise. Other lights: `MediumPunctualSegment`.
+Under a roof (`environment.shade: "physical"`, `gAutoLumParams.z > 0.5`) GI matches the real-time view: the sun's disc in the
+air is the real one (`GiShaftCos`), the phase takes the froxel pass's three octaves (`MediumPhase`), spots its boost of 6,
+and the outline / particle layer takes the single-scatter haze (`volLayerOnly`, `HazeLayer`): it is rasterised over the
+finished image and turned black in front of a shaft. In every path a stage material's MMD ambient glow stays at a sun of 1
+there (`StageGlowLevel`, common.hlsli): scaled by a sun of 6 it lit every wall from nowhere and buried the shafts.
+When comparing GI images between runs, set `volumetric` explicitly: a session keeps the last `set_render_settings`.
 Real-time haze modes (S9d): `RenderSettings::volumetricMode` 0 (default) = a froxel grid, 1 = the per-pixel march
 above (ini `volumetricMode=`, CLI `--volumetric-mode froxel|march`, kept for A/B). The grid is 160 x 90 screen tiles
 x 64 exponential view-depth slices between nearZ and the march's own `VolumetricMaxDistance` (RGBA16F `Texture3D`s,
@@ -192,3 +201,6 @@ every level, so post.hlsl's depth mask knows the sources' depth; energy-conservi
 renderer): procedural per-channel kernel (core + Moffat glow + power-law spikes, dispersion = channel scale),
 (R,G) and (B,A) as two FFT runs, each channel normalised by its own sum, spectrum rebuilt only when the kernel changes.
 Colour LUTs (`ColorLut.h`) are 32³ strips uploaded with `Renderer::SetColorLut`; PostPass applies them after the sRGB encode.
+- Area lights in raster / RT (`AreaGrid` / `AreaGridPoint`, shaders/common.hlsli): a midpoint grid over the rectangle, spaced by half the distance
+  to it (1 point far away, up to 12 along a strip next to a wall), so diffuse, specular and reflection hits match the path tracers' area samples;
+  RTGI draws a random point. The shadow still comes from the light's own shadow sample. World packs keep the centre point (`WorldPunctualLight`).

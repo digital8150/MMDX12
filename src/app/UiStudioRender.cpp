@@ -148,7 +148,18 @@ DirectX::XMFLOAT3 App::StudioPerformerCenter() const {
 }
 
 void App::StudioRenderVideo() {
+    // The dialog starts from the renderer the viewport shows; the lobby's own choice comes back with the lobby.
+    if (lobbyVideoRenderer_ < 0) lobbyVideoRenderer_ = settings_.video.renderer;
+    settings_.video.renderer = std::clamp(settings_.studioRenderer, 0, 3);   // the same order as VideoRenderer
     videoDialogOpen_ = true;
+}
+
+void App::StudioCommitLookEdit(bool now) {
+    if (!studio_ || !studioLookBefore_ || (!now && ImGui::IsAnyItemActive())) return;
+    StudioDoc& d = *studio_;
+    if (!(*studioLookBefore_ == d.look))
+        d.history.Push(std::make_unique<LookCommand>(d, Tr("화면 효과"), *studioLookBefore_, d.look));
+    studioLookBefore_.reset();
 }
 
 void App::StudioRenderStill() {
@@ -166,35 +177,45 @@ void App::DrawStudioEffectsPanel(float x0, float y0, float x1, float y1) {
     ImGui::PopStyleVar();
     if (visible) {
         bool changed = false;
+        ScreenLook& look = studio_->look;
+        const ScreenLook lookBefore = look;
 
+        if (std::clamp(settings_.studioRenderer, 0, 3) == 1 ||
+            settings_.video.Renderer() == VideoRenderer::RayTraced) {   // the viewport or the video is ray traced
+            changed |= DrawRtgiControl(ImGui::GetContentRegionAvail().x);
+            Gap(10.0f);
+        }
         SectionLabel(Tr("실시간 효과"));
-        changed |= Switch("##bloom", Tr("블룸"), &settings_.bloom);
+        changed |= Switch("##bloom", Tr("블룸"), &look.bloom);
         DrawBloomControls(ImGui::GetContentRegionAvail().x, &changed);
-        changed |= Switch("##autolum", Tr("오토루미너스 발광"), &settings_.autoLuminous,
+        changed |= Switch("##autolum", Tr("오토루미너스 발광"), &look.autoLuminous,
                           Tr("AutoLuminous 규격 재질의 자체 발광"));
-        changed |= Switch("##dof", Tr("피사계 심도"), &settings_.dof, Tr("초점 밖을 흐림 · 뷰포트와 모든 렌더 (초점은 카메라의 초점 트랙)"));
-        if (settings_.dof) {
+        changed |= Switch("##dof", Tr("피사계 심도"), &look.dof, Tr("초점 밖을 흐림 · 뷰포트와 모든 렌더 (초점은 카메라의 초점 트랙)"));
+        if (look.dof) {
             Gap(4.0f);
-            changed |= SliderRow("##dofap", Tr("조리개"), &settings_.dofAperture, 0.2f, 3.0f, "%.2f");
+            changed |= SliderRow("##dofap", Tr("조리개"), &look.dofAperture, 0.2f, 3.0f, "%.2f");
             Gap(4.0f);
         }
-        changed |= Switch("##vol", Tr("볼류메트릭 라이트"), &settings_.volumetric, Tr("빛줄기와 조명 산란"));
-        if (settings_.volumetric) {
+        changed |= Switch("##vol", Tr("볼류메트릭 라이트"), &look.volumetric, Tr("빛줄기와 조명 산란"));
+        if (look.volumetric) {
             Gap(4.0f);
-            changed |= SliderRow("##vold", Tr("안개 밀도"), &settings_.volumetricDensity, 0.25f, 4.0f, "%.2f");
+            changed |= SliderRow("##vold", Tr("안개 밀도"), &look.volumetricDensity, 0.25f, 4.0f, "%.2f");
             // the haze's light shares (same settings as the play panel): shafts read when the spots scatter strongly
             // and the sun / sky barely do
-            changed |= SliderRow("##volgain", Tr("빛줄기 강도"), &settings_.volumetricLightGain, 0.0f, 8.0f, "%.2f");
-            changed |= SliderRow("##volamb", Tr("환경 산란"), &settings_.volumetricAmbientGain, 0.0f, 2.0f, "%.2f");
-            changed |= SliderRow("##volrange", Tr("안개 범위"), &settings_.volumetricRange, 0.0f, 1000.0f,
-                                 settings_.volumetricRange < 50.0f ? Tr("자동") : "%.0f");
+            changed |= SliderRow("##volgain", Tr("빛줄기 강도"), &look.volumetricLightGain, 0.0f, 8.0f, "%.2f");
+            changed |= SliderRow("##volamb", Tr("환경 산란"), &look.volumetricAmbientGain, 0.0f, 2.0f, "%.2f");
+            changed |= SliderRow("##volrange", Tr("안개 범위"), &look.volumetricRange, 0.0f, 1000.0f,
+                                 look.volumetricRange < 50.0f ? Tr("자동") : "%.0f");
             Tooltip(Tr("무대 원점에서 안개가 퍼지는 반지름이에요. 자동은 스테이지 값, 없으면 빛줄기 조명이 모두 들어가게 넓혀요."));
-            changed |= Switch("##volfull", Tr("정밀 안개 계산"), &settings_.volumetricFull,
+            changed |= Switch("##volfull", Tr("정밀 안개 계산"), &look.volumetricFull,
                               Tr("오프라인 GI에서 안개를 경로 추적으로 계산"));
             Gap(4.0f);
         }
-        changed |= Switch("##ssao", Tr("앰비언트 오클루전"), &settings_.ssao);
-        changed |= Switch("##ssr", Tr("화면 공간 반사"), &settings_.ssr);
+        changed |= Switch("##ssao", Tr("앰비언트 오클루전"), &look.ssao);
+        changed |= Switch("##ssr", Tr("화면 공간 반사"), &look.ssr);
+        changed |= Switch("##edges", Tr("외곽선"), &look.drawEdges);
+        Gap(4.0f);
+        changed |= SliderRow("##exposure", Tr("노출"), &look.exposure, 0.5f, 2.0f, "%.2f");
 
         if (!luts_.empty()) {
             Gap(10.0f);
@@ -205,16 +226,16 @@ void App::DrawStudioEffectsPanel(float x0, float y0, float x1, float y1) {
                 ImGui::PushID(i);
                 const ColorLutEntry* e = i > 0 ? &luts_[(size_t)i - 1] : nullptr;
                 if (Chip("##lut", e ? Tr(e->displayName.c_str()) : Tr("없음"), icon::Image,
-                         settings_.colorLut == (e ? e->id : std::string()), fullW)) {
-                    settings_.colorLut = e ? e->id : std::string();
+                         look.colorLut == (e ? e->id : std::string()), fullW)) {
+                    look.colorLut = e ? e->id : std::string();
                     changed = true;
                 }
                 ImGui::PopID();
                 Gap(4.0f);
             }
-            if (!settings_.colorLut.empty()) {
+            if (!look.colorLut.empty()) {
                 Gap(4.0f);
-                changed |= SliderRow("##lutint", Tr("LUT 강도"), &settings_.lutIntensity, 0.0f, 1.0f, "%.2f");
+                changed |= SliderRow("##lutint", Tr("LUT 강도"), &look.lutIntensity, 0.0f, 1.0f, "%.2f");
             }
         }
 
@@ -391,6 +412,7 @@ void App::DrawStudioEffectsPanel(float x0, float y0, float x1, float y1) {
         changed |= DrawStudioMmeStackEditor();
         ImGui::EndDisabled();
 
+        if (!(look == lookBefore) && !studioLookBefore_) studioLookBefore_ = lookBefore;   // committed on release
         if (changed) {
             ApplyRenderSettings();
             settings_.Save(settingsPath_);

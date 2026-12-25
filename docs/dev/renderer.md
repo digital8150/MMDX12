@@ -49,3 +49,29 @@ Passes, GpuModel, ray tracing, resolution, device loss, offline GI renderer. Ind
   transport bar dropdown, `App::RecordStudioGiViewport`) runs the same renderer at the viewport size: restart key =
   camera, time, history / project version, light, job settings, pose hash; half resolution on changes, full after 0.3 s.
   Note `--autoplay` and `--seek` are consumed after loading (App.cpp), so CLI triggers must not depend on them.
+
+## RTGI (real-time traced GI, RayTraced path)
+`RtgiPass` (`src/render/PassRtgi.cpp`, `shaders/rtgi.hlsl`, `shaders/rtgi_denoise.hlsl`), on when `RenderSettings::rtgiPaths`
+> 0 (setting `rtgi`: 1 / 2 / 4 paths per half-res pixel; RT videos `VideoRenderConfig::rtgi` with
+`kVideoRealtimeQualities[].rtgiPaths`). Off = the frame is what it was before the feature.
+- It runs BEFORE the scene pass and finds its own primary surfaces with an unjittered ray (through glass, and on through
+  up to 3 mirrors), so the scene PS reads a finished result (`SceneConstants::rtgiParams`, `gRtgi`: x = result SRV or -1,
+  y = normal SRV, zw = size). Result = mean incoming radiance (irradiance / PI), a = view z.
+- Paths: cosine directions, 2 bounces with the light samples of pathtrace.hlsl (sun + one reservoir-picked punctual light,
+  emissive table, sky), then last frame's result where the vertex is on screen (`LastFrameGi`) = the further bounces.
+- Denoiser: a slow and a fast history; `CSSettle` pulls the slow one into the range the fast one spans, so a changing stage
+  light is followed within a few frames; 5 a-trous steps. A frame without history traces `rtgiCutPaths` instead and seeds
+  the history length with it. Noise is keyed to the temporal index (Team Render segments repeat it; preroll 32).
+- A mirror pixel holds the light of the surface SEEN IN the mirror; the denoiser gets that surface's mirror image (position,
+  normal, motion). `CSReflectMirror` reads it back (`MirrorGi`); the half-res reflections use the screen's value at the hit or
+  the reflecting pixel's own (`GiAtHit`).
+- Composition in mmd.hlsl (`RT_SHADOWS` only): `GiBegin` upsamples; `AmbientFill` replaces the sky / ground fill (characters x
+  `kGiToon`, offline GI's `kToonIndirect`); stage surfaces switch from the MMD shading to the path tracer's direct light
+  (`GiStageDirect`, `StagePunctualSoft`, one GGX highlight). SSAO / RTAO are skipped (the traced light has its occlusion).
+  Shader packs get it through `Hemisphere(n)`; world packs keep `PackHemiAmbient`.
+- Direct light on PBR records in PT and offline GI: a record's lobes carry their own energy, `pSpec` only picks the
+  continuation. Light samples therefore add the full diffuse x AO and the full GGX lobe (`directDiffuse`, `DirectDiffuse`);
+  only plain surfaces split by (1 - pSpec) / pSpec. `PbrSpecularGGX` does not contain N.L.
+- `MMDX12_PASS_TIMES=<n>` logs the GPU time of every pass each n frames (`PASS TIMES ms total=...`, `PassTimer.h`).
+- Cost (RTX 3060 Laptop, 1600x900, GPU ms of the RTGI pass at low / medium / high): glass garden prototype 5.8 / 10.5 / 19.1;
+  medium: closed test room 4.8, mirror_room 6.5, arena_round 11.4 (SSAO, about 1.2-1.4 ms, is saved).

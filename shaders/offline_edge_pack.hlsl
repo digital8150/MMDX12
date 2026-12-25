@@ -23,6 +23,6 @@ float4 PSEdgeOfflinePack(float4 pos : SV_Position) : SV_Target {
     uint edgeClass = (PackClassLow(gPackClass) == PACK_CLASS_OFF) ? PACK_BODY : PackClassLow(gPackClass);
     PackEdgeResult e = PackEdge(edgeClass, gEdgeColor, gEdgeSize);
     float a = saturate(e.color.a);
-    return float4(SrgbToLinear(saturate(e.color.rgb)) * gSunIntensity * 0.85 * a, a);
+    return float4(SrgbToLinear(saturate(e.color.rgb)) * ToonSunLevelAt(0.0) * 0.85 * a, a);
 }
 #endif

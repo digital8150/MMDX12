@@ -111,10 +111,10 @@ struct SceneConstants {               // b0, kSceneCbSize-byte slot per frame
     // Spot light shadow maps (ShadowPass, slice = GpuLight::_pad[0]): perspective view-projection per slice.
     DirectX::XMFLOAT4X4 spotViewProj[kSpotShadowSlices];
     DirectX::XMFLOAT4 spotShadowParams;  // x = slices rendered this frame (0 = none), y = 1/mapSize
-    DirectX::XMFLOAT4 sunShadowParams;   // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = unused
+    DirectX::XMFLOAT4 sunShadowParams;   // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = 1 + SRV index of targets.sunTint, 0 = none
     DirectX::XMFLOAT4 sunShadowColor;    // xyz = shadow colour (linear RGB), w = unused
     DirectX::XMFLOAT4 pointShadowParams; // x = point lights shadowed this frame (0 = none), y = 1/pointMapSize
-    DirectX::XMFLOAT4 autoLumParams;     // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), zw unused
+    DirectX::XMFLOAT4 autoLumParams;     // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), z = physical stage shade (0/1), w unused
     // Transparent-background export (offline GI): primary camera-ray misses output xyz (linear); w = enabled (0/1).
     // Real-time renderers use RenderSettings::transparentBackground for the same effect. 0 = the real sky.
     DirectX::XMFLOAT4 bgOverride;
@@ -196,6 +196,9 @@ struct SceneConstants {               // b0, kSceneCbSize-byte slot per frame
     // 0 coverage leaves every frame byte-identical). cloudParams2 = (scaleKm, windOffsetX_km, windOffsetZ_km, 0).
     DirectX::XMFLOAT4 cloudParams;
     DirectX::XMFLOAT4 cloudParams2;
+    // Real-time GI (RtgiPass): x = SrvHeap index of the result (rgb = mean incoming radiance, a = view z; negative = off:
+    // the shaders keep the sky / ground ambient), y = SrvHeap index of its normals, zw = its size in texels.
+    DirectX::XMFLOAT4 rtgiParams;
 };
 static_assert(sizeof(SceneConstants) <= kSceneCbSize, "SceneConstants layout");
 

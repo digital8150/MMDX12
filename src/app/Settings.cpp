@@ -268,6 +268,20 @@ bool AppSettings::Load(const std::filesystem::path& file) {
             else if (key == "teamRenderHere" && ParseBool(value, b)) team.renderHere = b;
             continue;
         }
+        // outside the chain below: it is at the compiler's nesting limit (C1061)
+        if (key == "rtgi") {
+            if (ParseInt(value, i)) rtgi = i;
+            continue;
+        }
+        if (key == "videoRtgi") {
+            if (ParseBool(value, b)) video.rtgi = b;
+            continue;
+        }
+        if (key == "studioResolution" || key == "studioUpscaler" || key == "studioFrameGen") {   // (MSVC's else-if limit)
+            if (ParseInt(value, i))
+                (key == "studioResolution" ? studioResolution : key == "studioUpscaler" ? studioUpscaler : studioFrameGen) = i;
+            continue;
+        }
         if (key == "libraryPath") libraryPath = value;
         else if (key == "nickname") nickname = value;
         else if (key == "theme" && ParseInt(value, i)) theme = std::clamp(i, 0, 2);
@@ -699,6 +713,9 @@ bool AppSettings::Load(const std::filesystem::path& file) {
     exposure = std::clamp(exposure, 0.5f, 2.0f);
     renderPath = std::clamp(renderPath, 0, 2);
     studioRenderer = std::clamp(studioRenderer, 0, 3);
+    studioResolution = studioResolution <= 58 ? 50 : studioResolution <= 83 ? 67 : 100;
+    studioUpscaler = std::clamp(studioUpscaler, 0, 3);
+    studioFrameGen = studioFrameGen < 2 ? 0 : std::min(studioFrameGen, 4);
     librarySort = std::clamp(librarySort, 0, 1);
     studioRibbonTab = std::clamp(studioRibbonTab, 0, 5);
     upscaler = std::clamp(upscaler, 0, 3);
@@ -706,6 +723,7 @@ bool AppSettings::Load(const std::filesystem::path& file) {
     if (dlssFrameGen != 2 && dlssFrameGen != 3 && dlssFrameGen != 4) dlssFrameGen = 0;
     dlssModel = std::clamp(dlssModel, 0, 3);
     rtaoRays = std::clamp(rtaoRays, 1, 64);
+    rtgi = std::clamp(rtgi, 0, 3);
     ptSamples = std::clamp(ptSamples, 1, 4);
     ptBounces = std::clamp(ptBounces, 1, 6);
     dofAperture = std::clamp(dofAperture, 0.2f, 3.0f);
@@ -820,6 +838,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "exposure=%.3f\n", exposure);
     std::fprintf(f, "renderPath=%d\n", renderPath);
     std::fprintf(f, "studioRenderer=%d\n", studioRenderer);
+    std::fprintf(f, "studioResolution=%d\nstudioUpscaler=%d\nstudioFrameGen=%d\n", studioResolution, studioUpscaler,
+                 studioFrameGen);
     std::fprintf(f, "studioRibbonTab=%d\n", studioRibbonTab);
     std::fprintf(f, "studioRibbonCollapsed=%d\n", studioRibbonCollapsed ? 1 : 0);
     std::fprintf(f, "studioCameraLink=%d\n", studioCameraLink ? 1 : 0);
@@ -830,6 +850,7 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "dlssModel=%s\n", kDlssModels[std::clamp(dlssModel, 0, 3)]);
     std::fprintf(f, "dlssRayReconstruction=%d\n", dlssRayReconstruction ? 1 : 0);
     std::fprintf(f, "rtaoRays=%d\n", rtaoRays);
+    std::fprintf(f, "rtgi=%d\n", rtgi);
     std::fprintf(f, "ptSamples=%d\n", ptSamples);
     std::fprintf(f, "ptBounces=%d\n", ptBounces);
     std::fprintf(f, "dof=%d\ndofAperture=%.3f\n", dof ? 1 : 0, dofAperture);
@@ -855,7 +876,8 @@ bool AppSettings::Save(const std::filesystem::path& file) const {
     std::fprintf(f, "videoVolumetricDensity=%.3f\nvideoVolumetricFull=%d\nvideoDof=%d\nvideoDofAperture=%.3f\n",
                  video.volumetricDensity, video.volumetricFull ? 1 : 0,
                  video.dof ? 1 : 0, video.dofAperture);
-    std::fprintf(f, "videoAlpha=%d\nvideoDlss=%d\n", video.alpha ? 1 : 0, video.dlss);
+    std::fprintf(f, "videoAlpha=%d\nvideoDlss=%d\nvideoRtgi=%d\n", video.alpha ? 1 : 0, video.dlss,
+                 video.rtgi ? 1 : 0);
     for (const VideoProbe& pr : videoProbes)
         std::fprintf(f, "videoProbe=%llx:%.4f\n", (unsigned long long)pr.key, pr.secondsPerFrame);
     std::fprintf(f, "leaderboardUrl=%s\n", leaderboardUrl.c_str());

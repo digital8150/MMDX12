@@ -880,7 +880,7 @@ void App::UpdateTeamUnguarded() {
                 addRoot(studio_->audioPath, "audio", PathToUtf8(studio_->audioPath.stem()));
             }
             for (const ColorLutEntry& lut : luts_)
-                if (lut.id == settings_.colorLut && !lut.file.empty()) named.push_back(lut.file);
+                if (lut.id == Look().colorLut && !lut.file.empty()) named.push_back(lut.file);
             // The settings copy holds only what this scene uses: another character's or an unused pack's texture
             // folder would otherwise travel with the job.
             AppSettings forJob = settings_;
@@ -1088,7 +1088,7 @@ void App::UpdateTeamUnguarded() {
                             {"resultFile", PathToUtf8(output) + ".json"}};
                     };
                     const auto plans = team::PlanSegments(runtime.manifest.frameCount, 2, runtime.manifest.fps,
-                                                          RendererName(cfg));
+                                                          RendererName(cfg), cfg.RtgiActive());
                     bool written = true;
                     for (const auto& plan : plans) {
                         const std::string name = "seg_" + std::to_string(plan.index) + ".mp4";
@@ -1241,7 +1241,7 @@ void App::UpdateTeamUnguarded() {
                     workers = std::max(1, workers);
                 }
                 const auto plans = team::PlanSegments(runtime.manifest.frameCount, workers, runtime.manifest.fps,
-                                                      RendererName(cfg));
+                                                      RendererName(cfg), cfg.RtgiActive());
                 std::vector<team::Segment> segments;
                 for (const auto& plan : plans) segments.push_back({plan.index, plan.start, plan.end, plan.preroll});
                 team::Caps required;

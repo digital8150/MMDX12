@@ -2,6 +2,7 @@
 #include "render/Dx12Context.h"
 #include "render/GpuModel.h"
 #include "render/OfflineRenderer.h"
+#include "render/PassTimer.h"
 #include "render/PackTextures.h"
 #include "render/RayTracing.h"
 #include "render/RenderPass.h"
@@ -148,6 +149,8 @@ public:
     bool FrameGenAvailable() const;
     int FrameGenMaxMultiplier() const;
     const char* FrameGenReason() const;
+    // Where the generated frames go when they cover a part of the window only (window = nullptr: all of it).
+    FrameGenWindowPart FrameGenWindow() const;
     // True when this frame recorded DLSS-G output (the caller presents it with Dx12Context::EndFrameFrameGen).
     bool FrameGenActive() const { return frameGenActive_; }
     int FrameGenGeneratedCount() const;
@@ -190,6 +193,7 @@ public:
 private:
     void EnsureTargets(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, uint32_t msaa);
     void EnsureShadowMap(uint32_t size);
+    void EnsureSunTint(const FrameView& view);   // targets_.sunTint, once a frame needs it
     void EnsurePointShadowMap(const LightParams& light, bool offscreen);
     void EnsureOffline();   // takes over the background-created offline renderer, waiting while it is created
     void ReleaseTargets();
@@ -285,6 +289,7 @@ private:
     std::unique_ptr<IUpscaler> upscalers_[4];  // indexed by UpscalerKind; [0] unused
     bool upscalerAvailable_[4] = {true, false, false, false};
     std::unique_ptr<DlssFrameGen> frameGen_;
+    FrameGenRegion frameGenRegion_;   // the scene's rectangle in the window this frame
     bool frameGenActive_ = false;
     // Camera / jitter / depth data of the frame Render() last recorded, for FrameGenEvaluate (which runs after
     // the UI draw). Valid when frameGenPending_ is set.
@@ -330,7 +335,9 @@ private:
     int64_t lastFrameQpc_ = 0;
     float frameTimeMs_ = 16.7f;
     std::vector<std::unique_ptr<IRenderPass>> passes_;
+    PassTimer passTimer_;   // MMDX12_PASS_TIMES
     class WorldPass* worldPass_ = nullptr;   // owned by passes_
+    class RtgiPass* rtgiPass_ = nullptr;     // owned by passes_
     uint32_t pipelineMsaa_ = 0;
     // per-frame scene constants + punctual lights (UPLOAD heap, persistently mapped):
     // kCbSlots slots (on-screen frames + RenderToImage), the extra views of a quad view, then the S5 camera feeds

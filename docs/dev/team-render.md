@@ -63,7 +63,7 @@ Index: [CLAUDE.md](../../CLAUDE.md). UI copy: [ui-copy.md](ui-copy.md).
 5. Temporal state: a segment renders `preroll` frames before its first frame and discards them, so TAA / path-tracer
    history / eye adaptation / DLSS reach the same steady state they have in a single-PC render. The first preroll
    frame is treated exactly like frame 0 of a normal render (camera cut, effect state reset). Segment 0 has no
-   preroll. Preroll per renderer: raster 8, rt 8, pt 32, GI 0 (GI frames are independent) unless the code shows a
+   preroll. Preroll per renderer: raster 8, rt 8 (32 with RTGI), pt 32, GI 0 (GI frames are independent) unless the code shows a
    longer temporal memory.
 6. Workers without a capability the job needs (DXR for rt/pt/gi, DLSS for a DLSS video option) never claim it.
 7. World packs: particles are the only state carried between frames. A segment child sets `SetWorldResimOrigin(job

@@ -89,7 +89,7 @@ PackResult PackShade(PackSurface s) {
 
     // To linear HDR. Fill light is flat (one ambient colour, no sky/ground gradient), so it adds brightness, not shape.
     float3 albedoLin = SrgbToLinear(saturate(albedo));
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevelAt(term);
     float3 ambient = lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity;
     color += albedoLin * ambient * gHemiStrength * P_AMBIENT;
     color += albedoLin * PunctualDiffuse(s.worldPos, s.N, 1.0, flatFill);

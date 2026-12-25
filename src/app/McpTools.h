@@ -254,6 +254,10 @@ R"json({
    "stage": {
     "description": "Stage name or ID substring (or 'none')",
     "type": "string"
+   },
+   "stage_variant": {
+    "description": "Variant id of an MMDX stage for this run (empty string: the saved choice)",
+    "type": "string"
    }
   },
   "required": [
@@ -285,6 +289,10 @@ R"json({
    },
    "stage": {
     "description": "Stage name or ID substring",
+    "type": "string"
+   },
+   "stage_variant": {
+    "description": "Variant id of an MMDX stage for this run (empty string: the saved choice)",
     "type": "string"
    }
   },
@@ -359,7 +367,7 @@ R"json({
  "name": "seek"
 })json",
 R"json({
- "description": "Get current render and graphics settings",
+ "description": "Get current render and graphics settings (while the studio is open: the open project's screen effects)",
  "inputSchema": {
   "properties": {},
   "type": "object"
@@ -367,7 +375,7 @@ R"json({
  "name": "get_render_settings"
 })json",
 R"json({
- "description": "Change render and graphics settings",
+ "description": "Change render and graphics settings. While the studio is open rtgi, dof, volumetric and bloom edit the open project (undoable); the other values are play mode's",
  "inputSchema": {
   "properties": {
    "bloom_blend": {
@@ -573,6 +581,16 @@ R"json({
      "raster",
      "rt",
      "pt"
+    ],
+    "type": "string"
+   },
+   "rtgi": {
+    "description": "Real-time global illumination of the rt render path: off, low, medium or high",
+    "enum": [
+     "off",
+     "low",
+     "medium",
+     "high"
     ],
     "type": "string"
    },

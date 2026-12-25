@@ -1,5 +1,6 @@
 #include "app/StageRuntime.h"
 #include "asset/StageLights.h"
+#include "core/NetUtil.h"
 #include "core/TextUtil.h"
 #include "render/RenderTypes.h"
 #include "render/ShaderPack.h"
@@ -79,7 +80,9 @@ bool ApplyStageLightField(studio::SceneLight& l, const std::string& field, const
     if (field == "sky.northDeg") { l.v.skyNorthDeg = v.AsNumber(); return true; }
     if (field == "sky.turbidity") { l.v.skyTurbidity = std::clamp(v.AsNumber(), 1.7f, 10.0f); return true; }
     if (field == "sky.haze") { l.v.skyHaze = std::clamp(v.AsNumber(), 0.0f, 1.0f); return true; }
-    if (field == "sky.ground") { l.v.skyGround = vec; return true; }
+    if (field == "sky.ground") { (l.kind == studio::LightKind::Ambient ? l.groundColor : l.v.skyGround) = vec; return true; }
+    if (field == "sky.zenith") { l.skyZenith = vec; return true; }
+    if (field == "sky.horizon") { l.skyHorizon = vec; return true; }
     if (field == "sky.intensity") { l.v.skyIntensity = std::max(0.0f, v.AsNumber()); return true; }
     if (field == "sky.sunIntensity") { l.v.skySunIntensity = std::max(0.0f, v.AsNumber()); return true; }
     // S9b-3: the sky image's values (the file / encoding / mirror are not bound, as the gobo's)
@@ -150,6 +153,7 @@ void StageRuntime::Init(std::shared_ptr<const StageManifest> manifest, std::stri
     lights_.clear();
     screens_.clear();
     packs_.clear();
+    fog_ = manifest_ ? manifest_->environment.fog : StageFog{};
 }
 
 const std::vector<studio::SceneLight>& StageRuntime::Apply(double timeSeconds, uint64_t frame,
@@ -163,6 +167,7 @@ const std::vector<studio::SceneLight>& StageRuntime::Apply(double timeSeconds, u
     if (appliedFrame_ == frame) return lights_;
     appliedFrame_ = frame;
     const StageEvalResult eval = EvaluateStage(*manifest_, variant_, StageParamValues{}, timeSeconds, {}, signals);
+    fog_ = ResolveStageFog(*manifest_, eval);
 
     // Lights: the manifest's rig (plus the parts' glTF lights when "gltfLights") with the evaluator's light targets
     // replayed in assignment order (cues animate the params the targets read, so the rig follows the song).
@@ -238,6 +243,30 @@ std::string ResolveStageVariant(const std::string& manifestDefault, const std::s
     if (!cliVariant.empty()) return cliVariant;
     if (!saved.empty()) return saved;
     return manifestDefault;
+}
+
+StageFog ResolveStageFog(const StageManifest& manifest, const StageEvalResult& eval) {
+    StageFog fog = manifest.environment.fog;
+    if (!fog.present || manifest.minAppVersion.empty() || net::CompareVersions(manifest.minAppVersion, "3.6.0") < 0) return fog;
+    for (const StageAssignment& a : eval.targets) {
+        if (a.target.rfind("environment.fog.", 0) != 0) continue;
+        const StageTargetSpec spec = ResolveStageTarget(manifest, a.target);
+        if (!spec.ok || spec.kind != StageTargetSpec::Kind::Environment) continue;
+        if (spec.field == "fog.density") fog.density = std::max(a.value.AsNumber(), 0.0f);
+        else if (spec.field == "fog.anisotropy") fog.anisotropy = a.value.AsNumber();
+        else if (spec.field == "fog.heightFalloff") fog.heightFalloff = std::max(a.value.AsNumber(), 0.0f);
+        else if (spec.field == "fog.color") fog.color = {a.value.x, a.value.y, a.value.z};
+    }
+    return fog;
+}
+
+void ApplyStageFog(const StageFog& fog, LightParams& light) {
+    if (!fog.present) return;
+    light.volumetricSigma0 = std::max(fog.density, 0.0f);
+    light.volumetricColor = fog.color;
+    light.volumetricFalloff = std::max(fog.heightFalloff, 0.0f);
+    light.volumetricAnisotropy = std::clamp(fog.anisotropy, -0.9f, 0.95f);
+    light.volumetricRadius = fog.radius;
 }
 
 std::vector<StageScreenState> ResolveStageScreens(const StageManifest& manifest, const StageEvalResult& eval,

@@ -4,7 +4,7 @@
 //   t4 outline accumulation RGBA32F (sum of per-iteration layers: premultiplied linear colour, a = coverage)
 //   t5 denoiser input (CSDenoise, iteration > 0) / denoised result (CSFinalize) / outline layer (CSEdgeAccum)
 //   t6 bloom input (CSBloomBlur) / bloom result at quarter resolution (CSFinalize)
-//   t7 volumetric light at half resolution (CSFinalize, gP2.x > 0.5)
+//   t7 volumetric light at half resolution (CSFinalize, gP2.x > 0.5; < -0.5 = for the outline / particle layer alone)
 //   u0 output
 // Root constants:
 //   every kernel gP2 = (volumetric ready, lit, transparent export, debug view), gP3 = (minSamples, maxSamples,
@@ -22,7 +22,7 @@ SamplerState gLinear : register(s1);
 
 Texture2D<float4> gAccumT : register(t0);
 Texture2D<float4> gAlbedoT : register(t1);
-Texture2D<float2> gMomentsT : register(t2);
+Texture2D<float4> gMomentsT : register(t2);   // rg = moments; CSFinalize with a colour LUT (gP3.w > 0): the LUT strip
 Texture2D<float4> gGbufT : register(t3);
 Texture2D<float4> gEdgeT : register(t4);
 Texture2D<float4> gInT : register(t5);
@@ -48,7 +48,7 @@ float3 MeanAlbedo(int2 p) {
 // Standard error of the mean perceptual luminance.
 float MeanError(int2 p) {
     float n = max(gAccumT.Load(int3(p, 0)).a, 1.0);
-    float2 m = gMomentsT.Load(int3(p, 0)) / n;
+    float2 m = gMomentsT.Load(int3(p, 0)).rg / n;
     return sqrt(max(m.y - m.x * m.x, 0.0) / n);
 }
 
@@ -183,6 +183,13 @@ float4 VolUpsample(int2 p, int2 size) {
     return sum / wsum;
 }
 
+// The rasterised layer (outlines, pack particles; premultiplied) behind the haze, when the paths computed the image's own.
+float4 HazeLayer(float4 e, int2 p, int2 size) {
+    if (gP2.x > -0.5 || e.a <= 0.0) return e;
+    const float4 vol = VolUpsample(p, size);
+    return float4(e.rgb * saturate(vol.a) + vol.rgb * e.a, e.a);
+}
+
 // Debug heat map: 0 blue, 0.25 cyan, 0.5 green, 0.75 yellow, 1 red (display colours, no grade).
 float3 Heat(float t) {
     t = saturate(t) * 4.0;
@@ -202,6 +209,19 @@ float3 DebugView(int view, int2 p) {
     if (view == 4) return LinearToSrgb(saturate(MeanAlbedo(p)));
     const float4 g = gGbufT.Load(int3(p, 0));
     return g.w > 1e5 ? float3(0.0, 0.0, 0.0) : saturate(g.xyz * 0.5 + 0.5);
+}
+
+// The colour LUT strip (post.hlsl SampleLut), bound in the moments' slot.
+float3 SampleLut(float3 c) {
+    const float N = 32.0;
+    c = saturate(c);
+    float b = c.b * (N - 1.0);
+    float b0 = floor(b);
+    float b1 = min(b0 + 1.0, N - 1.0);
+    float2 uv = float2((c.r * (N - 1.0) + 0.5) / (N * N), (c.g * (N - 1.0) + 0.5) / N);
+    float3 s0 = gMomentsT.SampleLevel(gLinear, uv + float2(b0 / N, 0.0), 0).rgb;
+    float3 s1 = gMomentsT.SampleLevel(gLinear, uv + float2(b1 / N, 0.0), 0).rgb;
+    return lerp(s0, s1, b - b0);
 }
 
 // HDR -> display: denoised (or raw) radiance, bloom, outlines (MMD ink, composited before the
@@ -226,7 +246,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID) {
     }
     if (gP0.y > 0.5) c += gBloomT.SampleLevel(gLinear, (float2(p) + 0.5) / float2(size), 0).rgb * gP0.z;
     if (gP1.w > 0.0 && !lit && !SeesGlass(p, size)) {
-        float4 e = gEdgeT.Load(int3(p, 0)) / gP1.w;   // mean outline layer over the iterations
+        float4 e = HazeLayer(gEdgeT.Load(int3(p, 0)) / gP1.w, p, size);   // mean outline layer over the iterations
         c = c * (1.0 - e.a) + e.rgb;
     }
     c = max(c, 0.0) * gP0.w;
@@ -236,6 +256,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID) {
     float2 v = (float2(p) / float2(size) - 0.5) * float2(size.x / (float)size.y, 1.0);
     c *= 1.0 - gP1.z * smoothstep(0.35, 1.05, length(v));
     c = LinearToSrgb(saturate(c));
+    if (gP3.w > 0.0) c = lerp(c, SampleLut(c), gP3.w);
     c += (Ign(float2(p)) - 0.5) / 255.0;
     // Transparent export (gP2.z): coverage = the fraction of this pixel's primary samples that hit a surface
     // (the sky rays output the black background override, so they contribute nothing to `c`, which is already
@@ -261,7 +282,7 @@ void CSLitCompose(uint3 id : SV_DispatchThreadID) {
         c = c * saturate(vol.a) + vol.rgb;
     }
     if (gP1.w > 0.0 && !SeesGlass(p, size)) {
-        float4 e = gEdgeT.Load(int3(p, 0)) / gP1.w;
+        float4 e = HazeLayer(gEdgeT.Load(int3(p, 0)) / gP1.w, p, size);
         c = c * (1.0 - e.a) + e.rgb;
     }
     gOut[p] = float4(max(c, 0.0), 1.0);

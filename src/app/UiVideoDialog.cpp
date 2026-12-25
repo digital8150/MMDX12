@@ -325,6 +325,17 @@ void App::DrawVideoRenderDialog() {
             }
         }
 
+        // the studio: another renderer than the viewport's lights the scene differently
+        if (studio && cfg.renderer != std::clamp(settings_.studioRenderer, 0, 3)) {
+            Gap(6.0f);
+            PushFont(Font::Regular, size::Caption);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(p.warn));
+            ImGui::TextWrapped(Tr("뷰포트(%s)와 렌더러가 달라 조명과 반사가 다르게 나옵니다."),
+                               Tr(kVideoRenderers[std::clamp(settings_.studioRenderer, 0, 3)].label));
+            ImGui::PopStyleColor();
+            PopFont();
+        }
+
         // PT / GI use a pack's pt_surface.hlsl; a pack without one falls back to the default shading there
         if (cfg.renderer == (int)VideoRenderer::PathTraced || cfg.renderer == (int)VideoRenderer::OfflineGI) {
             const auto lacksPt = [](const std::string& id) {
@@ -396,6 +407,8 @@ void App::DrawVideoRenderDialog() {
         SectionLabel(Tr("효과"));
 
         if (!studio) {
+        if (cfg.Renderer() == VideoRenderer::RayTraced)
+            Switch("##rtgi", Tr("실시간 전역 조명"), &cfg.rtgi, Tr("벽과 바닥에 튕긴 빛까지 비춥니다"));
         Switch("##bloom", Tr("블룸"), &cfg.bloom, Tr("밝은 부분이 부드럽게 번집니다"));
         if (cfg.bloom) {
             ImGui::Indent(Dp(16.0f));

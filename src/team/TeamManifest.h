@@ -106,7 +106,7 @@ struct SegmentPlan {
 };
 // Contiguous, non-overlapping segments covering [0, frameCount): about 3 per worker, each at least 5 s (unless the
 // job is shorter); preroll per renderer ("raster" / "rt" 8, "pt" 32, "gi" 0), 0 for the first segment.
-std::vector<SegmentPlan> PlanSegments(int frameCount, int workerCount, int fps, const std::string& renderer);
-int SegmentPreroll(const std::string& renderer);
+std::vector<SegmentPlan> PlanSegments(int frameCount, int workerCount, int fps, const std::string& renderer, bool rtgi = false);
+int SegmentPreroll(const std::string& renderer, bool rtgi = false);
 
 } // namespace mmdx::team

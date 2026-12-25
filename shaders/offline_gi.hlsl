@@ -89,8 +89,16 @@ struct PtLight {
 StructuredBuffer<PtLight> gPtLights : register(t2, space1);
 
 static const float kSunCosMax = 0.99978;      // ~1.2 degree sun: soft, contact-hardening shadows
+// Under the roof of a stage with `environment.shade: "physical"` the sun comes in through windows, often far from what it
+// lights: the wide disc would melt a stained glass picture that the other paths draw. There the disc is the path
+// tracer's (pathtrace.hlsl kSunCosMax).
+float GiSunCos() { return gAutoLumParams.z > 0.5 ? 0.99996 : kSunCosMax; }
+// The shafts in the air there take the real sun (0.27 degrees): they run for hundreds of units behind the window, and the
+// real-time haze draws them with a point sun.
+float GiShaftCos() { return gAutoLumParams.z > 0.5 ? 0.999989 : kSunCosMax; }
 static const float kFloorExtent = 900.0;      // same as mmd.hlsl
 static const float kAmbientEmission = 0.7;    // stage ambient emitted as light (raster unlit stage ~0.62 of lit)
+float GiStageGlow() { return gAutoLumParams.z > 0.5 ? 0.5 : kAmbientEmission; }   // under a roof: the real-time paths' share
 static const float kToonIndirect = 0.6;       // GI fill on characters, on top of the toon key light
 static const float kFlatGatherSkip = 1.5;     // faces: fill rays ignore geometry closer than this
 static const uint kMaxDepth = 12u;
@@ -324,7 +332,8 @@ bool TraceScene(float3 o, float3 d, float tMin, inout uint rng, float lod, out S
 #endif
         s.emission = (s.character || packShaded)
                          ? 0.0
-                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * kAmbientEmission;
+                         : SrgbToLinear(saturate(g.ambient * tex.rgb)) * StageGlowLevel() *
+                               ((g.flags & MAT_MIRROR) != 0 ? 0.0 : GiStageGlow());   // a mirror has no glow of its own
         // AutoLuminous (そぼろ) / S5 screens: the emission terms the emissive-triangle pick table samples as well (see
         // emissive_nee.hlsli). Kept apart from the ambient term: only this part takes the emissive MIS weight.
         s.tableEmission = EmissionAt(g, SrgbToLinear(saturate(tex.rgb)), 0.0, false);
@@ -395,25 +404,68 @@ float MediumShadowT(float3 o, float3 d, float tMax, inout uint rng) {
     return MediumOn() ? MediumTransmittance(o, d, tMax, rng) : 1.0;
 }
 
+// The haze's phase function for a light sampled in it. Under a roof (environment.shade "physical") the three octaves of
+// volumetric_froxel.hlsl VolPhaseMS and its spot boost, so the shafts hang in the air as brightly as in the real-time view.
+float MediumPhase(float c, float g) {
+    if (gAutoLumParams.z < 0.5) return HgEval(c, g);
+    return HgEval(c, g) + 0.5 * HgEval(c, g * 0.5) + 0.25 * HgEval(c, g * 0.25);
+}
+float MediumSpotBoost() { return gAutoLumParams.z > 0.5 ? 6.0 : kMediumSpotBoost; }
+
+// The sun's in-scattered radiance at p towards a path that travels along d (phase x tinted visibility): the same soft cone
+// the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch).
+float3 MediumSunAt(float3 p, float3 d, inout uint rng) {
+    if (LightOff(kLightOffSun)) return 0;
+    const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(GiShaftCos()));
+    float3 visSun = 1.0;
+    if (gSunShadowParams.x >= 0.5) {
+        visSun = ShadowTransmissionRgb(TraceShadowRayTinted(p, sd, 1e5, 0xFFu), gSunShadowParams.z, gSunShadowColor.rgb);
+        if (all(visSun <= 0.0)) return 0;
+    }
+    visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the point and the sun
+    const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
+    return sunCol * (gMedium[0].sunVolumetric * MediumPhase(dot(d, sd), gMedium[0].sunG)) * visSun;
+}
+
+// The sun's in-scattering on the segment [0, tEnd], sampled along it rather than at the path's scattering events. In a
+// thin haze an event is rare (5 % of the paths) and each one carries the sun's whole forward lobe, far above the
+// per-sample clamp (kFirefly): the shafts lost more than half their light and the rest came out as noise.
+// The camera's segment takes stratified samples; a bounce segment is sampled one time in four.
+static const uint kMediumSunSamples = 3u;
+float3 MediumSunSegment(float3 o, float3 d, float tEnd, bool primary, inout uint rng) {
+#ifdef MMDX_MEDIUM_SINGLE_EVENT
+    return 0;   // validation: the event's NEE
+#endif
+    if (gMedium[0].sunVolumetric <= 0.0 || gSunIntensity <= 0.0 || LightOff(kLightOffSun)) return 0;
+    const float2 seg = MediumRange(o, d, tEnd);
+    if (seg.x >= seg.y) return 0;
+    uint n = kMediumSunSamples;
+    float scale = 1.0;
+    if (!primary) {
+        if (Rand(rng) >= 0.25) return 0;
+        n = 1u;
+        scale = 4.0;
+    }
+    const float dt = (seg.y - seg.x) / float(n);
+    float3 L = 0;
+    [loop] for (uint i = 0u; i < n; ++i) {
+        const float t = seg.x + (float(i) + Rand(rng)) * dt;
+        const float3 p = o + d * t;
+        const float3 sigmaS = MediumAlbedo(p) * MediumSigma(p);
+        if (all(sigmaS <= 0.0)) continue;
+        L += sigmaS * MediumSunAt(p, d, rng) * (MediumTransmittance(o, d, t, rng) * dt);
+    }
+    return L * scale;
+}
+
 // In-scattered radiance at a medium collision p looking along d (the path's direction): next-event estimation to the
 // sun and (S9c-2: only in the validation build) to one punctual light. The visibility is the tinted mesh shadow ray
 // times the medium transmittance along it.
 float3 MediumNee(float3 p, float3 d, inout uint rng) {
     float3 L = 0;
-    // sun: the same soft cone the surfaces sample, the single pass's sun colour (offline_volumetric.hlsl CSVolMarch)
-    if (!LightOff(kLightOffSun)) {
-        const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
-        float3 visSun = 1.0;
-        if (gSunShadowParams.x >= 0.5) {
-            float3 mesh = TraceShadowRayTinted(p, sd, 1e5, 0xFFu);
-            float v = Luminance(mesh);
-            visSun = (v > 0.0 ? ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb) * mesh
-                              : ShadowTransmission(0.0, gSunShadowParams.z, gSunShadowColor.rgb));
-        }
-        visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the event and the sun
-        const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
-        L += sunCol * (gMedium[0].sunVolumetric * HgEval(dot(d, sd), gMedium[0].sunG)) * visSun;
-    }
+#ifdef MMDX_MEDIUM_SINGLE_EVENT
+    L += MediumSunAt(p, d, rng);   // the app takes the sun per segment (MediumSunSegment)
+#endif
     // S9c-2: the punctual / spot lights are equiangular light samples per segment (MediumPunctualSegment), not events:
     // their in-scattering is not a density along the path, so the deltas-tracking estimator does not own it. Only the
     // S9c validation build (which compares against the single pass's march) keeps the event's punctual NEE.
@@ -471,10 +523,8 @@ float3 MediumNee(float3 p, float3 d, inout uint rng) {
             const float boost = spot ? kMediumSpotBoost : kMediumPointBoost;
             float3 vis = 1.0;
             if (l.shadowType != 0.0) {
-                float3 mesh = TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER);
-                float v = Luminance(mesh);
-                vis = (v > 0.0 ? ShadowTransmission(v, l.shadowDensity, l.shadowColor) * mesh
-                               : ShadowTransmission(0.0, l.shadowDensity, l.shadowColor));
+                vis = ShadowTransmissionRgb(TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER),
+                                            l.shadowDensity, l.shadowColor);
             }
             vis *= MediumShadowT(p, ld, max(dL - 0.05, 0.0), rng);
             // S7b: a spot's gobo dims / tints its in-scattering at the sample point (+1 mip: the volume is noisy)
@@ -558,14 +608,12 @@ float3 MediumPunctualLight(PtLight l, uint lightIndex, float3 o, float3 d, float
     else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
     if (atten <= 0.0) return 0;
     const float g = l.aniso > -0.99 ? l.aniso : gMedium[0].g;
-    const float boost = l.cosOuter > -1.0 ? kMediumSpotBoost : kMediumPointBoost;
+    const float boost = l.cosOuter > -1.0 ? MediumSpotBoost() : kMediumPointBoost;
     // the tinted mesh shadow ray and the medium between the sample and the light (as MediumNee's punctual part)
     float3 vis = 1.0;
     if (l.shadowType != 0.0) {
-        float3 mesh = TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER);
-        float v = Luminance(mesh);
-        vis = (v > 0.0 ? ShadowTransmission(v, l.shadowDensity, l.shadowColor) * mesh
-                       : ShadowTransmission(0.0, l.shadowDensity, l.shadowColor));
+        vis = ShadowTransmissionRgb(TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER),
+                                    l.shadowDensity, l.shadowColor);
     }
     vis *= MediumShadowT(p, ld, max(dL - 0.05, 0.0), rng);
     const float3 sigmaS = MediumAlbedo(p) * MediumSigma(p);
@@ -573,7 +621,7 @@ float3 MediumPunctualLight(PtLight l, uint lightIndex, float3 o, float3 d, float
     // S7b: a spot's gobo dims / tints its in-scattering at the sample point (+1 mip: the volume is noisy)
     const float3 lc = l.cosOuter > -1.0 ? l.color * GoboSample(GoboOf(lightIndex), p, l.pos, l.dir, l.cosOuter, 1.0)
                                         : l.color;
-    const float3 Li = lc * (atten * (boost * l.volumetric)) * HgEval(dot(d, ld), g);
+    const float3 Li = lc * (atten * (boost * l.volumetric)) * MediumPhase(dot(d, ld), g);
     return sigmaS * Li * (Tview * scale * vis / pdf);
 }
 
@@ -644,6 +692,7 @@ int MediumStep(inout float3 o, inout float3 d, float tEnd, inout float3 T, inout
     // events (they are delta lights: no path can hit them, so this is the whole in-scattering they add here). Outside
     // the event budget: it is not a scattering event, so a spent budget (transmittance only) still keeps it.
     radiance += T * MediumPunctualSegment(o, d, tEnd, rng);
+    radiance += T * MediumSunSegment(o, d, tEnd, primary, rng);
 #ifdef MMDX_MEDIUM_SINGLE_EVENT
     // Validation build (the S9c correctness check): ONE event per path, sun + punctual NEE only. The event adds its NEE
     // (and the sky's isotropic fill the fast pass adds as ambient * (1 - T), on the camera segment) and the path then
@@ -708,6 +757,11 @@ float3 PunctualUnshadowed(Surf s, uint li, bool toon, out float3 ld, out float d
 static const uint kGiAllLights = 64u;
 static const uint kGiCdfSamples = 4u;
 
+// The diffuse albedo a light sample multiplies. A plain surface splits its light between the lobes ((1 - pSpec) here,
+// pSpec in the specular one); a PBR record's lobes carry their own energy (pSpec only picks the continuation, which
+// divides by it): the full diffuse x AO, as in EmissiveLighting / SkyLighting and the path tracer.
+float3 DirectDiffuse(Surf s, float pSpec) { return s.pbr ? s.pb.diffuse * s.pb.ao : (1.0 - pSpec) * s.albedo; }
+
 // One punctual light's direct contribution at s: its unshadowed irradiance (PI * colour * atten * diff) and its
 // specular NEE radiance, both through the light's shadow ray (and the medium between). None of the picking weights:
 // the caller applies them.
@@ -759,8 +813,8 @@ void PunctualOne(Surf s, PtLight l, uint lightIndex, float3 V, bool toon, float 
         }
         float3 meshTrans = TraceShadowRayTinted(po, dir, max(dist - 0.05, 0.0), RT_MASK_CHARACTER);
         float hitVis = Luminance(meshTrans);
-        float3 shadowTrans = ShadowTransmission(hitVis, l.shadowDensity, l.shadowColor);
-        vis = shadowTrans * (hitVis > 0.0 ? meshTrans * GlassShadow(po, dir, max(dist - 0.05, 0.0)) : float3(1, 1, 1));
+        float3 shadowTrans = ShadowTransmissionRgb(meshTrans, l.shadowDensity, l.shadowColor);
+        vis = shadowTrans * (hitVis > 0.0 ? GlassShadow(po, dir, max(dist - 0.05, 0.0)) : float3(1, 1, 1));
     }
     // S9c: the medium between the surface and the light dims / tints it as well (mode 0: 1, no random numbers)
     vis *= MediumShadowT(OffsetRayOrigin(s.pos, s.faceN), ld, max(dist - 0.05, 0.0), rng);
@@ -770,7 +824,8 @@ void PunctualOne(Surf s, PtLight l, uint lightIndex, float3 V, bool toon, float 
                                           : l.color;
     if (evalDiff) diffIrradiance = PI * lc * atten * diff * vis;
     if (evalSpec)
-        specRadiance = pSpec * lc * atten * vis * (s.pbr ? PtPbrEvalSpecular(s.pb, V, ld) : (1.0 / omega));
+        specRadiance = lc * atten * vis *
+                       (s.pbr ? PtPbrEvalSpecular(s.pb, V, ld) * saturate(dot(s.pb.N, ld)) : (pSpec / omega).xxx);
 }
 
 // S8a: emissive-triangle next-event estimation at a shading point (one sample, IN ADDITION to the sun / punctual NEE):
@@ -798,12 +853,12 @@ float3 EmissiveLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mod
                       MediumShadowT(po, wi, max(es.dist - 0.05, 0.0), rng);
     // The BSDF the path's own continuation (or the cache read) applies, so both halves of the MIS estimate one integral:
     //   diffuse: cosine-sampled, weight albedo (x AO for a record, x kToonIndirect for a character's first diffuse
-    //   bounce); a record's continuation divides by its probability (the full lobe), the plain one does not ((1 - pSpec)),
-    //   and the cache read scales it by (1 - pSpec) for both (a flat face's cache fill is the full lobe);
+    //   bounce); a record's continuation divides by its probability and its cache read is not scaled (the full
+    //   lobe), the plain one does not / is ((1 - pSpec)); a flat face's cache fill is the full lobe;
     //   specular: a record's VNDF sample is the full GGX lobe (PbrSpecCosine), the plain cone is pSpec / omega.
     const float3 baseDiffuse = (s.pbr ? s.pb.diffuse * s.pb.ao : s.albedo) * (toonDiffuse ? kToonIndirect : 1.0);
     const bool flatFill = mode == 1 && s.character && s.flat;
-    const float diffuseShare = flatFill ? 1.0 : ((s.pbr && mode != 1) ? 1.0 : 1.0 - pSpec);
+    const float diffuseShare = flatFill ? 1.0 : (s.pbr ? 1.0 : 1.0 - pSpec);
     const float3 fd = diffuseShare * baseDiffuse / PI * cosS;
     float3 fs = 0.0;
     if (flatFill) {
@@ -840,7 +895,7 @@ float3 SkyLighting(Surf s, float3 V, float pSpec, bool toonDiffuse, int mode, in
     const float vis = EmissiveVisible(po, wi, 1e7, max(Rand(rng), 0.004)) * MediumShadowT(po, wi, 1e4, rng);
     const float3 baseDiffuse = (s.pbr ? s.pb.diffuse * s.pb.ao : s.albedo) * (toonDiffuse ? kToonIndirect : 1.0);
     const bool flatFill = mode == 1 && s.character && s.flat;
-    const float diffuseShare = flatFill ? 1.0 : ((s.pbr && mode != 1) ? 1.0 : 1.0 - pSpec);
+    const float diffuseShare = flatFill ? 1.0 : (s.pbr ? 1.0 : 1.0 - pSpec);
     const float3 fd = diffuseShare * baseDiffuse / PI * cosS;
     float3 fs = 0.0;
     if (flatFill) {
@@ -962,14 +1017,14 @@ float3 SunVisibility(Surf s, inout uint rng) {
     if (!s.receive) return 1.0;
     if (gSunShadowParams.x < 0.5)   // NoCast: the rays are clear, the medium still dims the sun
         return MediumShadowT(s.pos, -gLightDir, 1e5, rng);
-    float cosMax = SunShadowConeCos(kSunCosMax);
+    float cosMax = SunShadowConeCos(GiSunCos());
     float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, cosMax);
     float3 po = OffsetRayOrigin(s.pos, s.faceN);
     float3 meshTrans = TraceShadowRayTinted(po, sd, 1e5, 0xFFu);
     float v = Luminance(meshTrans);
-    float3 trans = ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb);
+    float3 trans = ShadowTransmissionRgb(meshTrans, gSunShadowParams.z, gSunShadowColor.rgb);
     // S9c: the medium between the surface and the sun dims / tints the light reaching it
-    return trans * (v > 0.0 ? meshTrans * GlassShadow(po, sd, 1e5) : float3(1, 1, 1)) *
+    return trans * (v > 0.0 ? GlassShadow(po, sd, 1e5) : float3(1, 1, 1)) *
            MediumShadowT(po, sd, 1e5, rng);
 }
 
@@ -1007,7 +1062,7 @@ float3 SkinSunVisibility(Surf s, float skin, inout uint rng) {
     if (!s.receive) return 1.0;
     if (gSunShadowParams.x < 0.5)   // NoCast: the rays are clear, the medium still dims the sun
         return MediumShadowT(s.pos, -gLightDir, 1e5, rng).xxx;
-    float cosMax = SunShadowConeCos(kSunCosMax);
+    float cosMax = SunShadowConeCos(GiSunCos());
     float3 t, b;
     BuildBasis(s.faceN, t, b);
     float3 vis;
@@ -1019,8 +1074,8 @@ float3 SkinSunVisibility(Surf s, float skin, inout uint rng) {
         float3 po = OffsetRayOrigin(p, s.faceN);
         float3 meshTrans = TraceShadowRayTinted(po, sd, 1e5, 0xFFu);
         float v = Luminance(meshTrans);
-        float3 trans = ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb);
-        vis[c] = (v > 0.0 ? trans * meshTrans * GlassShadow(po, sd, 1e5) : trans)[c] *
+        float3 trans = ShadowTransmissionRgb(meshTrans, gSunShadowParams.z, gSunShadowColor.rgb);
+        vis[c] = (v > 0.0 ? trans * GlassShadow(po, sd, 1e5) : trans)[c] *
                  MediumShadowT(po, sd, 1e5, rng);
     }
     return vis;
@@ -1067,7 +1122,7 @@ float3 SkinTranslucency(Surf s, float skin, inout uint rng) {
     float3 c = 0;
     float3 L = -gLightDir;
     if (!LightOff(kLightOffSun) && dot(s.faceN, L) < 0.2) {
-        float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, kSunCosMax);
+        float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), L, GiSunCos());
         c += SunIrradiance() * SkinTransmittance(s, sd, 1e5, rng);
     }
     if (gNumLights >= 1.0 && !LightOff(kLightOffPunctual)) {
@@ -1138,7 +1193,7 @@ float3 ToonSun(Surf s, float3 V, float3 sh, float skin) {
     }
     if (g.specularPower > 0.0)
         c += pow(saturate(dot(normalize(L + V), n)), g.specularPower) * g.specular * gLightColor * sh;
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
     float rim = pow(1.0 - saturate(dot(n, V)), 4.0);
     float side = smoothstep(-0.2, 0.5, ndl + 0.25);
     color += gRimColor * rim * side * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
@@ -1158,10 +1213,10 @@ float3 PbrSunDirect(Surf s, float3 V, float3 sh) {
 
     if (p.model == 9u) {   // TONEBASED: hardness toon toward the customB shadow colour
         float hard = saturate(p.customA);
-        float litAmt = saturate(ndl * hard + 1.0 - hard) * max(sh.r, max(sh.g, sh.b));
-        float3 c9 = SrgbToLinear(saturate(mddLight * s.tex.rgb)) * lerp(p.customB, 1.0, litAmt) * gSunIntensity;
+        float3 litAmt = saturate(ndl * hard + 1.0 - hard) * sh;   // per channel (coloured glass), as pathtrace.hlsl
+        float3 c9 = SrgbToLinear(saturate(mddLight * s.tex.rgb)) * lerp(p.customB, 1.0, litAmt) * ToonSunLevelAt(litAmt);
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
-        c9 += gRimColor * rim9 * max(sh.r, max(sh.g, sh.b)) * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
+        c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
         return c9;
     }
 
@@ -1175,7 +1230,7 @@ float3 PbrSunDirect(Surf s, float3 V, float3 sh) {
         float3 shade = c * lerp(1.0, saturate(c), 0.55) * float3(0.90, 0.90, 0.96);
         c = lerp(shade, c, term);
     }
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
 
     if (p.model == 1u) {   // SKIN: soft SSS tint, the raster / PT term (customA curvature, customB transmittance)
         float ss = pow(1.0 - saturate(ndl), 2.0) * pow(1.0 - saturate(-ndl), 3.0 / (p.customA + 0.001)) *
@@ -1291,7 +1346,7 @@ float3 FresnelGlint(Surf s, float3 V, inout uint rng) {
 // stage, the punctual lights. `pSpec` is the probability of the specular continuation.
 float3 CameraDirect(Surf s, float3 V, float pSpec, inout uint rng) {
     float3 c = s.emission;
-    if (s.pbr) {
+    if (s.pbr && s.character) {
         // PBR record: MMD sun structure with GGX, like the raster / PT. No texture-hue skin heuristic here
         // (SkinWeight thresholds the mip-filtered base texture: blocky translucency patches on mapped skin); the
         // record's SKIN model carries its own SSS term.
@@ -1309,12 +1364,17 @@ float3 CameraDirect(Surf s, float3 V, float pSpec, inout uint rng) {
         float3 L = -gLightDir;
         float ndl = dot(s.n, L);
         if (!LightOff(kLightOffSun) && ndl > 0.0 && dot(s.faceN, L) > 0.0)
-            c += (1.0 - pSpec) * (s.pbr ? s.pb.diffuse : s.albedo) / PI * SunIrradiance() * ndl * SunVisibility(s, rng);
+        {
+            const float3 vis = SunVisibility(s, rng);
+            c += DirectDiffuse(s, pSpec) / PI * SunIrradiance() * ndl * vis;
+            if (s.pbr && pSpec > 0.0)   // a stage record's sun highlight, at the raster path's strength
+                c += PtPbrEvalSpecular(s.pb, V, L) * SrgbToLinear(gLightColor) * (gSunIntensity * ndl) * vis;
+        }
     }
     if (gNumLights >= 1.0) {
         float3 diffE = 0, specR = 0;
-        PunctualLighting(s, V, s.character || s.pbr, pSpec, rng, diffE, specR);
-        c += (1.0 - pSpec) * (s.pbr ? s.pb.diffuse : s.albedo) / PI * diffE + specR;
+        PunctualLighting(s, V, s.character, pSpec, rng, diffE, specR);
+        c += DirectDiffuse(s, pSpec) / PI * diffE + specR;
     }
     return c;
 }
@@ -2054,7 +2114,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
             float3 diffE = 0, specR = 0;
             if (gNumLights >= 1.0)
                 PunctualLighting(s, V, false, pSpec, rng, diffE, specR);
-            radiance += T * (hitEmission + (1.0 - pSpec) * (isPbrHit ? s.pb.diffuse : s.albedo) / PI * (sunE + diffE) + specR);
+            radiance += T * (hitEmission + DirectDiffuse(s, pSpec) / PI * (sunE + diffE) + specR);
             // S8a: the emissive triangles' direct light at the bounce vertex too (the same additive scheme as PT)
             if (EmissiveOn()) radiance += T * EmissiveLighting(s, V, pSpec, false, emisMode, rng);
             if (SkyEnvOn()) radiance += T * SkyLighting(s, V, pSpec, false, emisMode, rng);
@@ -2074,7 +2134,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                 }
                 float3 indAlbedo = isPbrHit ? s.pb.diffuse : s.albedo;
                 float indScale = (isPbrHit ? s.pb.ao : 1.0) * (toonSurf ? kToonIndirect : 1.0);
-                radiance += T * (1.0 - pSpec) * indAlbedo * indScale * Eic / PI;
+                radiance += T * (isPbrHit ? 1.0 : 1.0 - pSpec) * indAlbedo * indScale * Eic / PI;
                 if (Rand(rng) >= pSpec) break;
                 float3 sd;
                 if (isPbrHit) {
@@ -2145,7 +2205,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
     }
 
     if (any(isnan(radiance)) || any(isinf(radiance))) radiance = 0;   // also guards the firefly clamp (inf * 0)
-    if (primHit) {
+    if (primHit && gAutoLumParams.z < 0.5) {   // not under the roof of a stage with physical shade (Renderer sc.fog)
         // aerial perspective toward the horizon colour, same curve as the raster haze
         float f = (1.0 - exp(-primT * kHaze * 0.0011)) * 0.85;
         radiance = lerp(radiance, SkyColor(float3(d0.x, max(d0.y, 0.0) * 0.3, d0.z)), f);

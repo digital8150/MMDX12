@@ -17,6 +17,7 @@
 #define SKY_MAP_TEX(i) gPbrTex[NonUniformResourceIndex((uint)(i))]
 #define SKY_MAP_SAMPLER gPbrWrap
 #include "sky_map.hlsli"
+#include "sun_tint.hlsli"        // sunlight through glass in the shadow-map paths
 
 cbuffer MaterialCB : register(b1) {
     float4 gDiffuse; float3 gSpecular; float gSpecularPower; float3 gAmbient; float gEdgeSize;
@@ -82,23 +83,69 @@ SamplerComparisonState gShadowCmp : register(s2);
 #define REFLECT_HDR_EMISSIVE
 #include "reflect_hit.hlsli"
 
-// RT glass: what the interface mirrors. One sharp ray from the glass pixel; another transmissive surface on the
-// way is crossed (at most twice), a miss shows the sky. Call it last in the pixel: it resets the PBR uv gradients.
-float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V) {
+// What lies along a ray that leaves a glass pixel: other transmissive surfaces on the way are crossed and tint it (at
+// most `panes`; a frosted one also shows the share of itself it does not let through), a miss shows the sky. It resets the PBR uv gradients: hit materials sample mip 0, like the compute
+// reflection pass.
+float3 GlassSceneRay(float3 origin, float3 dir, int panes, float3 gi) {
+    PbrSetUvGradients(0.0, 0.0);
+    float3 tint = 1.0, sum = 0.0;
+    RtHit hit;
+    [loop] for (int k = 0; k <= panes; ++k) {
+        if (!TraceClosest(origin, dir, 0.0, 1200.0, 0.5, hit)) return sum + tint * SkyColor(dir);
+        const RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
+        if ((g.flags & RTG_TRANSMISSIVE) == 0u || g.pbrIndex == 0xFFFFFFFFu || k == panes) break;
+        const float own = 1.0 - PbrTransmissionAt(PbrLoadMaterial((int)g.pbrSrv, g.pbrIndex),
+                                                  LoadUv(g, LoadTriangle(g, hit.prim), hit.bary));
+        if (own > 0.02) sum += tint * own * ReflectHitRadiance(hit, dir, gi);
+        tint *= TransmissiveShadowTint(g, hit.prim, hit.bary, dir, hit.frontFace);
+        if (dot(tint, 1.0) <= 1e-3) return sum;
+        origin += dir * (hit.t + 0.02);
+    }
+    return sum + tint * ReflectHitRadiance(hit, dir, gi);
+}
+
+// RT glass: what the interface mirrors, one sharp ray. Call it last in the pixel (GlassSceneRay).
+float3 GlassReflection(float3 wp, float3 n, float3 ng, float3 V, float3 gi) {
     float3 R = reflect(-V, n);
     // a mapped normal may send the ray behind the surface: the vertex normal's reflection then
     if (dot(R, ng) <= 0.0) R = reflect(-V, ng);
     if (dot(R, ng) <= 0.0) return SkyColor(R);
-    float3 origin = OffsetRayOrigin(wp, ng);
-    PbrSetUvGradients(0.0, 0.0);   // hit materials sample mip 0, like the compute reflection pass
-    RtHit hit;
-    [loop] for (int k = 0; k < 3; ++k) {
-        if (!TraceClosest(origin, R, 0.0, 1200.0, 0.5, hit)) return SkyColor(R);
-        const RtGeometry g = LoadGeometry(hit.instanceId, hit.geometryIndex);
-        if ((g.flags & RTG_TRANSMISSIVE) == 0u || k == 2) break;
-        origin += R * (hit.t + 0.02);
+    return GlassSceneRay(OffsetRayOrigin(wp, ng), R, 2, gi);
+}
+
+// RT glass with a thickness (KHR_materials_volume): the light that comes through the solid. The ray bends into it, runs
+// to the back faces (total reflection keeps it inside, at most five times), bends out and shows what lies there. The path
+// tracer's rules (PtPbrTransmit): every crossing uses the triangle's own normal, so cut glass keeps its facets, and one
+// chord absorbs over the material's thickness at most.
+float3 GlassRefraction(float3 wp, float3 fn, float3 V, GpuPbrMaterial mat, float3 gi) {
+    const float ior = max(mat.transmission.y, 1.0);
+    float3 d = refract(-V, fn, 1.0 / ior);
+    float3 o = OffsetRayOrigin(wp, -fn);
+    float3 thru = 1.0;
+    [loop] for (int b = 0; b < 6; ++b) {
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES | RAY_FLAG_FORCE_OPAQUE> q;
+        RayDesc r;
+        r.Origin = o; r.Direction = d; r.TMin = 0.0; r.TMax = 200.0;
+        q.TraceRayInline(gTlas, RAY_FLAG_NONE, 0xFFu, r);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;   // not a closed body: go on straight
+        const RtGeometry g = LoadGeometry(q.CommittedInstanceID(), q.CommittedGeometryIndex());
+        if ((g.flags & RTG_TRANSMISSIVE) == 0u) break;
+        const float t = q.CommittedRayT();
+        const RtSurface s = FetchSurface(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        thru *= DielectricAbsorb(saturate(mat.attenuation.xyz), max(mat.transmission.w, 0.0), min(t, mat.transmission.z));
+        const float3 f = dot(s.faceNormal, d) > 0.0 ? s.faceNormal : -s.faceNormal;   // out of the body
+        const float3 e = refract(d, -f, ior);
+        if (dot(e, e) > 0.0) {
+            thru *= 1.0 - FresnelDielectric(saturate(dot(d, f)), 1.0 / ior);
+            o = OffsetRayOrigin(o + d * t, f);
+            d = e;
+            break;
+        }
+        o = OffsetRayOrigin(o + d * t, -f);
+        d = reflect(d, f);
     }
-    return ReflectHitRadiance(hit, R);
+    return thru * GlassSceneRay(o, d, 6, gi);
 }
 #endif
 
@@ -203,32 +250,64 @@ float ShadowCascade(float3 wp, float3 n, int c, float2 pixel) {
     return sum / 12.0;
 }
 
-float Shadow(float3 wp, float3 n, float viewZ, float2 pixel) {
+// Glass between the sun and the point colours the light (sun_tint.hlsli): the shadow rays' picture, from the tint map.
+float3 ShadowGlassTint(float3 wp, float3 n, int c, float2 pixel) {
+    if (gSunShadowParams.w < 0.5) return 1.0;
+    float4 sp = mul(float4(wp, 1.0), gShadowViewProj[c]);
+    float2 uv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
+    if (any(uv < 0.0) || any(uv > 1.0) || sp.z > 1.0) return 1.0;
+    const float worldPerUv = gCascadeTexel[c] / gShadowParams.x;   // 2 * cascade radius
+    const float cosCone = SunShadowConeCos(0.99993);               // the shadow rays' disc (ShadowRt)
+    const float tanA = sqrt(saturate(1.0 - cosCone * cosCone)) / cosCone;
+    return SunGlassTint(gPbrTex[NonUniformResourceIndex((uint)gSunShadowParams.w - 1u)], gClamp, gShadowMap, gShadowCmp, uv, c, sp.z,
+                        1.0 / worldPerUv, worldPerUv + gCascadeTexel.w, tanA, Ign(pixel) * 6.2831853);
+}
+
+float3 Shadow(float3 wp, float3 n, float viewZ, float2 pixel) {
     if (gCascadeSplits.w < 0.5) return 1.0;
     int c = viewZ < gCascadeSplits.x ? 0 : (viewZ < gCascadeSplits.y ? 1 : 2);
     if (viewZ > gCascadeSplits.z) return 1.0;
-    float s = ShadowCascade(wp, n, c, pixel);
+    float3 s = ShadowCascade(wp, n, c, pixel);
+    if (any(s > 0.0)) s *= ShadowGlassTint(wp, n, c, pixel);
     // fade out at the far end of the last cascade
     float fade = saturate((gCascadeSplits.z - viewZ) / (gCascadeSplits.z * 0.15));
     return lerp(1.0, s, fade);
 }
 
+// The sun visibility of a shaded pixel: rgb, it carries the tint of the glass the light crossed. Toon ramps are indexed
+// by one number, ShadowScalar.
+#define ShadowVis float3
+float ShadowScalar(float3 v) { return Luminance(v); }
+
 #ifdef RT_SHADOWS
 // Two cone-jittered rays toward the sun (soft penumbra), honouring alpha-tested casters. S2b: a transmissive mesh
 // tints the visibility instead of stopping the ray, so glass casts a coloured shadow here too.
-float ShadowRt(float3 wp, float3 n, float viewZ, float2 pixel) {
+ShadowVis ShadowRt(float3 wp, float3 n, float viewZ, float2 pixel) {
     if (gCascadeSplits.w < 0.5 || gSunShadowParams.x < 0.5) return 1.0;
     float3 L = -gLightDir;
     float3 origin = wp + n * (0.02 + viewZ * 0.0004) + L * 0.01;
     uint rng = RngSeed((uint2)pixel, (uint)gFrameIndex, 7u);
-    float vis = 0;
+    float3 vis = 0;
     float cosCone = SunShadowConeCos(0.99993);
     // Soft cones reach 15 degrees: four rays keep the wide penumbra from going grainy
     int rays = (gSunShadowParams.x > 1.5) ? 4 : 2;
-    [loop] for (int k = 0; k < rays; ++k)
-        vis += Luminance(saturate(TraceShadowRayTinted(origin, SampleCone(float2(Rand(rng), Rand(rng)), L, cosCone),
-                                                       2000.0, 0xFFu)));
-    return vis / (float)rays;
+    const float cone = sqrt(saturate(1.0 - cosCone * cosCone)) / cosCone;
+    // The rays share the cone out evenly (one ring slice each, a random turn per pixel). Sunlight through coloured glass
+    // takes more of them: there every edge of the window's frame is a penumbra, far wider than a performer's own. A pixel
+    // whose first rays all end on something far away may lie in one too: it probes two more before it counts as dark.
+    const float2 u = float2(Rand(rng), Rand(rng));
+    int k = 0;
+    gShadowBlockerT = 0.0;
+    [loop] for (; k < rays; ++k)
+        vis += saturate(TraceShadowRayTinted(origin, SampleCone(float2(frac(u.x + (k & 1) * 0.5 + (k >> 1) * 0.25), (k + u.y) / rays), L, cosCone),
+                                             2000.0, 0xFFu, cone));
+    const float hi = max(vis.r, max(vis.g, vis.b)), lo = min(vis.r, min(vis.g, vis.b));
+    if (hi - lo > 0.04 * rays || (hi <= 0.0 && gShadowBlockerT > 80.0)) {
+        [loop] for (; k < rays + 6 && (k != rays + 2 || any(vis > 0.0)); ++k)
+            vis += saturate(TraceShadowRayTinted(origin, SampleCone(float2(frac(u.x + 0.125 + k * 0.618034), (k - rays + u.y) / 6.0), L, cosCone),
+                                                 2000.0, 0xFFu, cone));
+    }
+    return vis / (float)k;
 }
 #define SHADOW_TERM(wp, n, viewZ, pixel) ShadowRt(wp, n, viewZ, pixel)
 #else
@@ -276,6 +355,11 @@ float PointShadowRt(Light l, float3 wp, float3 n, float dist, uint lightIndex) {
 }
 #endif
 
+float PunctualDiff(float ndl, float toonSoft, float flat) {
+    const float diff = lerp(saturate(ndl), smoothstep(-0.05, 0.25, ndl), toonSoft);
+    return lerp(diff, saturate(ndl * 0.3 + 0.7), flat);
+}
+
 float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
     float3 sum = 0;
     // S7c: the fragment's froxel light list (all lights when clustering is off)
@@ -289,7 +373,18 @@ float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+        float diff = PunctualDiff(dot(n, ld), toonSoft, flat);
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            atten = 0.0;
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                atten += w * PunctualDiff(dot(n, pd), toonSoft, flat);
+            }
+            diff = 1.0;
+        }
+        if (atten * diff <= 0.0) continue;   // out of reach, outside the cone or behind: no gobo, no shadow to read
         // S7b: the spot's gobo multiplies the light's colour (a coloured stencil tints it; 1 without one)
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
@@ -306,9 +401,6 @@ float3 PunctualDiffuse(float3 wp, float3 n, float toonSoft, float flat) {
             }
         }
         float3 shadowTerm = ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor);
-        float ndl = dot(n, ld);
-        float diff = lerp(saturate(ndl), smoothstep(-0.05, 0.25, ndl), toonSoft);
-        diff = lerp(diff, saturate(ndl * 0.3 + 0.7), flat);
         sum += lc * shadowTerm * atten * diff;
     }
     return sum;
@@ -327,7 +419,18 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
+        float3 lobe = 0.0;   // attenuation x lobe
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            const float wide = 1.0 / (1.0 + 0.5 * power * a.spread * a.spread);   // one wider lobe per point, same energy
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                lobe += w * wide * pow(saturate(dot(n, normalize(pd + V))), power * wide) * saturate(dot(n, pd));
+            }
+            atten = lobe.x;
+        } else lobe = atten * pow(saturate(dot(n, normalize(ld + V))), power) * saturate(dot(n, ld));
+        if (!any(lobe > 0.0)) continue;
         float rawVis = 1.0;
         if (atten > 0.0) {
             if (l.cosOuter > -1.0) {
@@ -341,20 +444,80 @@ float3 PunctualSpecular(float3 wp, float3 n, float3 V, float power) {
             }
         }
         float3 shadowTerm = ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor);
-        float3 h = normalize(ld + V);
         // S7b: a spot's gobo multiplies the light's colour (the pattern shows in the specular lobe too)
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
-        sum += lc * shadowTerm * atten * pow(saturate(dot(n, h)), power) * saturate(dot(n, ld));
+        sum += lc * shadowTerm * lobe;
     }
     return sum;
 }
 
+// ---- real-time GI (rtgi.hlsl, RayTraced path with RenderSettings::rtgiPaths > 0) ---------------------------------------
+// The entry points call GiBegin once; from then on the ambient of this pixel is the traced light instead of the sky /
+// ground fill. A frame without it (gRtgi.x < 0) and every raster shader keep the fill exactly as it was.
+#ifdef RT_SHADOWS
+static float3 gGiFill = 0.0;
+static bool gGiOn = false;
+void GiBegin(float4 curClip, float3 n) {
+    if (gRtgi.x < 0.0) return;
+    gGiOn = true;
+    const float2 pos = (curClip.xy / curClip.w * float2(0.5, -0.5) + 0.5) * gRtgi.zw - 0.5;
+    const float z = curClip.w;
+    const int2 base = (int2)floor(pos);
+    const float2 f = pos - base;
+    float3 sum = 0.0;
+    float ws = 0.0;
+    [unroll] for (int y = 0; y < 2; ++y)
+    [unroll] for (int x = 0; x < 2; ++x) {
+        const int3 q = int3(clamp(base + int2(x, y), 0, (int2)gRtgi.zw - 1), 0);
+        const float4 c = gPbrTex[NonUniformResourceIndex(SafeSrv(gRtgi.x))].Load(q);
+        if (c.a <= 0.0) continue;
+        const float4 g = gPbrTex[NonUniformResourceIndex(SafeSrv(gRtgi.y))].Load(q);
+        const float facing = g.z > 0.5 ? 1.0 : saturate(dot(OctDecode(g.xy), n));   // flat faces: one fill
+        // a thin strand no half-res texel hit still takes its neighbours' light: the weights never reach 0
+        const float k = ((x ? f.x : 1.0 - f.x) * (y ? f.y : 1.0 - f.y) + 1e-3) *
+                        (exp(-abs(c.a - z) / (0.02 * z + 0.1)) + 1e-4) * (facing * facing * facing * facing + 1e-2);
+        sum += c.rgb * k;
+        ws += k;
+    }
+    gGiFill = ws > 0.0 ? sum / ws : 0.0;
+}
+#define GI_ON gGiOn
+#else
+#define GI_ON false
+#define gGiFill 0.0
+void GiBegin(float4 curClip, float3 n) {}
+#endif
+// A stage material's direct light and own glow, in the path tracer's units (Lambert, sun irradiance / PI = 3 x the
+// light's colour): with the shadows' fill traced, the MMD shade colour that stood in for it would light them twice.
+float3 GiStageDirect(float3 albedoLin, float3 ambient, float ndl, ShadowVis rawSh) {
+    return ambient * StageGlowLevel() * 0.5 +
+           albedoLin * SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) *
+               ShadowTransmissionRgb(rawSh, gSunShadowParams.z, gSunShadowColor.rgb);
+}
+// A stage that declares `environment.shade: "physical"` takes the same direct light without traced GI: its shade holds
+// the ambient light only, not the MMD shade colour (a share of the full sun, which lights a room from nowhere).
+#define STAGE_PHYSICAL (GI_ON || gAutoLumParams.z > 0.5)
+static const float kGiToon = 0.6;   // offline_gi.hlsl kToonIndirect: the fill on top of a character's toon key light
+
 float3 Hemisphere(float3 n) {
+    // a shader pack asks for its ambient here and scales it by gHemiStrength: hand it the traced light in that unit
+    if (GI_ON) return gGiFill * (kGiToon / max(gHemiStrength, 0.05));
     // S9b-2: with a Physical Sky the ambient is the sky's real irradiance (order-2 SH, shaders/sky_env.hlsli). SkyColor
     // already carries gSunIntensity, so the coefficient sum does too: do not scale it again.
     if (SkyEnvOn()) return SkyShIrradiance(n) / PI;
     return lerp(gGroundColor, gSkyZenith, saturate(n.y * 0.5 + 0.5)) * gSunIntensity;
+}
+
+// How soft the punctual terminator is: MMD's wide toon step, or plain N.L on a stage surface under traced GI (what the
+// path tracer and the GI rays themselves use: with the toon step a grazing spot lights a floor several times too much).
+float StagePunctualSoft() { return (STAGE_PHYSICAL && (gFlags & MAT_STAGE)) ? 0.0 : 1.0; }
+
+// The diffuse ambient a surface multiplies by its albedo (gHemiStrength included). Flat materials take an even fill
+// (no sky / ground gradient modelling the face).
+float3 AmbientFill(float3 n, float flat) {
+    if (GI_ON) return gGiFill * ((gFlags & MAT_STAGE) ? 1.0 : kGiToon);
+    return lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85) * gHemiStrength;
 }
 
 // GGX specular for the punctual lights (P3): the same attenuation / shadow term as PunctualSpecular, but with the
@@ -372,8 +535,19 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
         float3 ld = d / max(dist, 1e-4);
         float atten = PunctualFalloff(dist, l.invRange, l.falloff);
         if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
-        else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
-        if (atten <= 0.0) continue;
+        const bool lambert = GI_ON && (gFlags & MAT_STAGE);
+        float3 lobe = 0.0;   // attenuation x lobe
+        if (l.isArea > 0.5) {
+            const AreaLightGrid a = AreaGrid(wp, l.pos, l.dir, l.areaWidth, l.areaHeight);
+            const float wide = min(sqrt(rough * rough + 0.25 * a.spread * a.spread), 1.0);
+            [loop] for (int p = 0; p < a.n.x * a.n.y; ++p) {
+                float3 pd;
+                const float w = AreaGridPoint(a, p, wp, l.invRange, l.falloff, pd);
+                if (w > 0.0) lobe += w * (lambert ? saturate(dot(n, pd)) : 1.0) * PbrSpecularGGX(n, V, pd, wide, f0);
+            }
+            atten = any(lobe > 0.0) ? 1.0 : 0.0;
+        } else lobe = atten * (lambert ? saturate(dot(n, ld)) : 1.0) * PbrSpecularGGX(n, V, ld, rough, f0);
+        if (atten <= 0.0 || !any(lobe > 0.0)) continue;
         float rawVis;
         if (l.cosOuter > -1.0) {
             rawVis = SpotShadow(l, wp, n, dist, gShadowCmp, gSpotShadowMap);
@@ -388,7 +562,9 @@ float3 PunctualSpecularGGX(float3 wp, float3 n, float3 V, float rough, float3 f0
         // S7b: a spot's gobo multiplies the light's colour
         const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
                                               : l.color;
-        sum += SrgbToLinear(saturate(lc)) * shadowTerm * atten * PbrSpecularGGX(n, V, ld, rough, f0);
+        // traced GI: the light's linear colour, like its diffuse and the path tracer
+        const float3 lcSpec = lambert ? lc : SrgbToLinear(saturate(lc));
+        sum += lcSpec * shadowTerm * lobe;
     }
     return sum;
 }
@@ -494,9 +670,9 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
         if (gFlags & MAT_SPHERE_MUL) { lit *= s; albedo *= s; } else { lit += s; }
     }
 
-    float rawSh = (gFlags & MAT_RECEIVE) ? SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy) : 1.0;
-    float occ = (1.0 - rawSh) * gSunShadowParams.z;
-    float sh = 1.0 - occ;
+    ShadowVis rawSh = (gFlags & MAT_RECEIVE) ? SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy) : 1.0;
+    ShadowVis occ = (1.0 - rawSh) * gSunShadowParams.z;
+    ShadowVis sh = 1.0 - occ;
     float ndl = dot(n, L);
     float flat = (gFlags & MAT_FLAT) ? 1.0 : 0.0;
     float3 c;
@@ -504,12 +680,12 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
         // Project Sekai layout: the "toon" is the painted shadow colour at the same UV.
         // Hard terminator around N.L = 0 (their _SekaiShadowThreshold 0.5 on half-Lambert).
         float3 shadowTex = ApplyTexFactor3(gToon.Sample(gWrap, i.uv).rgb, gToonMul, gToonAdd, 1.0);
-        float term = sh * lerp(smoothstep(-0.03, 0.06, ndl), 1.0, flat);
+        ShadowVis term = sh * lerp(smoothstep(-0.03, 0.06, ndl), 1.0, flat);
         float3 light = saturate(gAmbient + gDiffuse.rgb * gLightColor);
         c = lerp(light * shadowTex, lit, term);
     } else if (gFlags & MAT_HAS_TOON) {
         // The cast shadow pushes the lookup toward the dark end of the material's own ramp.
-        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), sh);
+        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), ShadowScalar(sh));
         c = lit * ApplyTexFactor3(gToon.Sample(gClamp, float2(0.5, v)).rgb, gToonMul, gToonAdd, 1.0);
     } else if (gFlags & MAT_STAGE) {
         // `c` is the sun-lit MMD colour (scaled by gSunIntensity below); the hemisphere / punctual fill added later
@@ -522,7 +698,7 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
         // Hue-preserving shadow (c * c, slightly cooled): light MMD toon ramps alone read as
         // unlit; this keeps skin warm and hair rich on the shaded side. Flat materials skip
         // the N.L terminator and take a softened cast shadow only.
-        float term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp(1.0, sh, 0.8), flat);
+        ShadowVis term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp((ShadowVis)1.0, sh, 0.8), flat);
         float3 shade = c * lerp(1.0, saturate(c), 0.55) * float3(0.90, 0.90, 0.96);
         c = lerp(shade, c, term);
     }
@@ -533,14 +709,18 @@ PSOut MmdShade(VSOut i, bool front, float3 n, float3 L, float3 V, float4 tex, fl
     }
 
     float3 albedoLin = SrgbToLinear(saturate(albedo));
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
-    // Flat materials take an even fill (no sky/ground gradient modelling the face).
-    float3 hemi = lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85);
-    color += albedoLin * hemi * gHemiStrength;
-    color += albedoLin * PunctualDiffuse(i.worldPos, n, 1.0, flat);
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
+    if (STAGE_PHYSICAL && (gFlags & MAT_STAGE)) {
+        color = GiStageDirect(albedoLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
+        if (gSpecularPower > 0.0)
+            color += SrgbToLinear(saturate(pow(saturate(dot(normalize(L + V), n)), gSpecularPower) * gSpecular *
+                                           gLightColor * sh)) * gSunIntensity;
+    }
+    color += albedoLin * AmbientFill(n, flat);
+    color += albedoLin * PunctualDiffuse(i.worldPos, n, StagePunctualSoft(), flat);
     // S8b: the stage screens' area-light term (LED walls / video surfaces light the performer and the floor). Zero cost
     // without a screen light in the frame.
-    color += albedoLin * ScreenLightsDiffuse(i.worldPos, n);
+    if (!GI_ON) color += albedoLin * ScreenLightsDiffuse(i.worldPos, n);   // the GI rays see the screens themselves
 
     float reflectivity = gReflectivity;
     if (gFlags & MAT_STAGE) {
@@ -615,9 +795,9 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         return PackOutput(refl, alpha, n, slot >= 0 ? 0.0 : 2.0, i.curClip, i.prevClip);
     }
 
-    float rawSh = (gFlags & MAT_RECEIVE) ? SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy) : 1.0;
-    float occAmt = (1.0 - rawSh) * gSunShadowParams.z;
-    float sh = 1.0 - occAmt;
+    ShadowVis rawSh = (gFlags & MAT_RECEIVE) ? SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy) : 1.0;
+    ShadowVis occAmt = (1.0 - rawSh) * gSunShadowParams.z;
+    ShadowVis sh = 1.0 - occAmt;
     float ndl = dot(n, L);
     const float flat = (gFlags & MAT_FLAT) ? 1.0 : 0.0;
     const float3 mddLight = saturate(gAmbient + gDiffuse.rgb * gLightColor);   // MMD diffuse * light (gamma)
@@ -628,8 +808,8 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     if (model == 9u) {
         float hard = saturate(PbrCustomA(m, uv));
         float3 shadowColor = PbrCustomB(m, uv);
-        float litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
-        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(shadowColor, 1.0, litAmt) * gSunIntensity;
+        ShadowVis litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
+        float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(shadowColor, 1.0, litAmt) * ToonSunLevelAt(litAmt);
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
         c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
         c9 += saturate(PbrEmissive(m, uv));
@@ -641,17 +821,17 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     float3 cAlbedo = diffAlbedo * (1.0 - metal);   // metalness removes the diffuse
     float3 c = mddLight * cAlbedo;
     if (model == 8u) {
-        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), sh);
+        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), ShadowScalar(sh));
         c = mddLight * tex.rgb * ApplyTexFactor3(gToon.Sample(gClamp, float2(0.5, v)).rgb, gToonMul, gToonAdd, 1.0);
     } else if (!celLike) {
         // Hue-preserving shadow, kept for the PBR albedo too (MMD look).
-        float term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp(1.0, sh, 0.8), flat);
+        ShadowVis term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp((ShadowVis)1.0, sh, 0.8), flat);
         float3 shade = c * lerp(1.0, saturate(c), 0.55) * float3(0.90, 0.90, 0.96);
         c = lerp(shade, c, term);
     }
     c += mddLight * cAlbedo * gSunShadowColor.rgb * occAmt;
 
-    float3 color = SrgbToLinear(saturate(c)) * gSunIntensity;
+    float3 color = SrgbToLinear(saturate(c)) * ToonSunLevel(sh, ndl, flat);
 
     // Lambert metalness: the fill terms use (1 - metalness) too.
     float3 f0mma = PbrSlotF0(m.slots[PBR_SLOT_SPECULAR], uv);
@@ -676,11 +856,12 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     }
 
     // Hemispheric + punctual diffuse fill, scaled by (1 - metalness) and the PBR AO.
-    float3 hemi = lerp(Hemisphere(n), lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity, flat * 0.85);
-    color += diffLin * hemi * gHemiStrength * ao;
-    color += diffLin * PunctualDiffuse(i.worldPos, n, 1.0, flat) * ao;
+    if (STAGE_PHYSICAL && (gFlags & MAT_STAGE) && !celLike)
+        color = GiStageDirect(diffLin, SrgbToLinear(saturate(gAmbient * tex.rgb)), ndl, rawSh);
+    color += diffLin * AmbientFill(n, flat) * ao;
+    color += diffLin * PunctualDiffuse(i.worldPos, n, celLike ? 1.0 : StagePunctualSoft(), flat) * ao;
     // S8b: the screen area lights (one-sided, unshadowed; the same average-colour scale as the screen's emission)
-    color += diffLin * ScreenLightsDiffuse(i.worldPos, n) * ao;
+    if (!GI_ON) color += diffLin * ScreenLightsDiffuse(i.worldPos, n) * ao;
 
     // Environment specular: the sky the path tracer reflects (SkyColor at full radiance, not the hemiStrength fill),
     // seen along the GGX dominant direction and pre-blurred toward the normal's sky for rough lobes, weighted by the
@@ -696,7 +877,11 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         float pr = sqrt(saturate(rough));   // perceptual roughness (rough is GGX alpha)
         float3 R = reflect(-V, n);
         float3 Rd = normalize(lerp(n, R, (1.0 - pr) * (sqrt(1.0 - pr) + pr)));
-        float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr);
+        float3 env = lerp(SkyColor(Rd), Hemisphere(n), pr * pr) * SkyMirrorShare();
+        // Traced GI: a rough lobe mirrors the light that is really there. The sky keeps exactly the share the reflection
+        // pass swaps for what its ray hits (pbrReflW's fade), so a closed room holds no sky glow. It is the sky along R,
+        // the direction the composite takes back out: Rd's bluer sky left a blue sheen on every floor under a roof.
+        if (GI_ON) env = lerp(SkyColor(R), gGiFill, smoothstep(0.3, 0.65, pr));
         const float3 dfg = PbrEnvBrdfApprox(f0, pr, nv);
         envSpec = dfg * env * ao;
         color += envSpec;
@@ -749,8 +934,10 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     float reflectivity = celLike ? gReflectivity
                                  : saturate(dot(f0, float3(0.2126, 0.7152, 0.0722)) * (1.0 - rough));
     if (gFlags & MAT_STAGE) {
-        color += PunctualSpecular(i.worldPos, n, V, 48.0) * reflectivity;
-        color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 48.0) * reflectivity;
+        if (!GI_ON || celLike) {   // the GGX lobes above are the whole highlight of a record, as in the path tracer
+            color += PunctualSpecular(i.worldPos, n, V, 48.0) * reflectivity;
+            color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 48.0) * reflectivity;
+        }
     } else {
         // Rim stays; metals tint it by F0 (lerp toward F0's luminance).
         float rim = pow(1.0 - saturate(dot(n, V)), 4.0);
@@ -770,6 +957,11 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
     // traced on the RayTraced path (see GlassReflection), the planar reflection of flat glass on raster (#31). Curved
     // raster glass keeps the pre-blurred sky only (SSR reaches it at grazing angles, where the Fresnel is large).
     const float transp = PbrTransmissionAt(m, uv);
+#ifdef RT_SHADOWS
+    float3 facetN = cross(ddx(i.worldPos), ddy(i.worldPos));   // the triangle's own normal, towards the camera
+    facetN = dot(facetN, facetN) > 1e-20 ? normalize(facetN) : n;
+    if (dot(facetN, V) < 0.0) facetN = -facetN;
+#endif
     if (transp > 0.0) {
         const float nv = saturate(dot(n, V));
         const float fres = FresnelDielectric(nv, max(m.transmission.y, 1.0));
@@ -780,6 +972,15 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
         // sky the environment specular added, and the reflection passes must not add theirs (tag 0). Rough glass
         // fades back to the pre-blurred sky.
         const bool traced = gAutoLumParams.y > 0.5 && glassGloss > 0.0;
+        if (traced && m.transmission.z > 0.0 && transp > 0.0) {   // a solid: its own refracted view, no blend with what is behind
+            const float3 gi = GI_ON ? gGiFill : float3(-1, -1, -1);
+            const float3 through = saturate(PbrAlbedo(m, uv, gDiffuse.rgb));
+            const float facetFres = FresnelDielectric(saturate(dot(facetN, V)), max(m.transmission.y, 1.0));
+            color -= envSpec * glassGloss;
+            color = max(color, 0.0) * (1.0 - transp) + GlassReflection(i.worldPos, facetN, facetN, V, gi) * facetFres;
+            color += GlassRefraction(i.worldPos, facetN, V, m, gi) * through * (transp * (1.0 - facetFres));
+            return PackOutput(color, alpha, n, gAutoLumParams.y > 0.5 ? 0.0 : reflectivity, i.curClip, i.prevClip, 0u, true);
+        }
         if (traced) color -= envSpec * glassGloss;
 #endif
 #ifndef RT_SHADOWS
@@ -815,7 +1016,7 @@ PSOut MmdShadePbr(VSOut i, bool front, GpuPbrMaterial m, float3 n0, float4 tex, 
 #endif
 #ifdef RT_SHADOWS
         if (traced) {
-            color += GlassReflection(i.worldPos, n, n0, V) * (glassGloss * fres / max(coverage, 1e-3));
+            color += GlassReflection(i.worldPos, n, n0, V, GI_ON ? gGiFill : float3(-1, -1, -1)) * (glassGloss * fres / max(coverage, 1e-3));
             color = max(color, 0.0);
         }
         // RT glass never takes the reflection pass's ray, rough glass included (no second reflection where the fade ends)
@@ -844,6 +1045,7 @@ PSOut PSMain(VSOut i, bool front : SV_IsFrontFace) {
                                             : float4(1, 1, 1, 1);
     float alpha = gDiffuse.a * tex.a;
     if (alpha < 0.004) discard;
+    GiBegin(i.curClip, n);
 
     // S5: a stage screen surface shows only its bound texture, as HDR emission (see ScreenEmission).
     // nt.z = -1: emission takes no AO (RTAO's per-frame noise dimmed whole far screens in TAA-less video renders).
@@ -864,6 +1066,31 @@ PSOut PSMain(VSOut i, bool front : SV_IsFrontFace) {
                           i.curClip, i.prevClip);
 
     return MmdShade(i, front, n, L, V, tex, alpha);
+}
+
+// What a transmissive material does to the light behind it, drawn right before the material itself with a multiply blend
+// (ScenePass::DrawGlassTint). The lit draw then blends over it with alpha = 1 - A + A T (T = transmission x (1 - Fresnel)),
+// so the factor here is the colour of exactly the share that blend lets through: a clear pane (white) multiplies by 1.
+// As in TransmissiveShadowTint, a body with a thickness is tinted once (its front face); a thin pane tints on both sides.
+float4 PSGlassTint(VSOut i, bool front : SV_IsFrontFace) : SV_Target0 {
+    PbrSetUvGradients(ddx(i.uv), ddy(i.uv));
+    if (dot(gClipPlane, float4(i.worldPos, 1.0)) < 0.0) discard;
+    if (gPbrActive == 0u) discard;
+    const float4 tex = (gFlags & MAT_HAS_TEXTURE) ? ApplyTexFactor(gTexture.Sample(gWrap, i.uv), gTexMul, gTexAdd)
+                                                  : float4(1, 1, 1, 1);
+    const GpuPbrMaterial m = PbrLoadMaterial(gPbrSrv, gPbrIndex);
+    float alpha = gDiffuse.a * tex.a;
+    if (alpha < 0.004) discard;
+    if ((m.flags & PBR_FLAG_CUTOUT) && PbrAlpha(m, i.uv) < m.alphaThreshold) discard;
+    if (!front && m.transmission.z > 0.0) discard;
+    float3 n = normalize(i.nrm);
+    if (!front) n = -n;
+    const float fres = FresnelDielectric(saturate(dot(n, normalize(gEyePos - i.worldPos))), max(m.transmission.y, 1.0));
+    const float through = alpha * PbrTransmissionAt(m, i.uv) * (1.0 - fres);
+    float3 tint = saturate(PbrAlbedo(m, i.uv, gDiffuse.rgb));
+    if (m.transmission.z > 0.0)
+        tint *= DielectricAbsorb(saturate(m.attenuation.xyz), max(m.transmission.w, 0.0), m.transmission.z);
+    return float4((1.0 - alpha + through * tint) / max(1.0 - alpha + through, 1e-4), 1.0);
 }
 
 // DLSS Ray Reconstruction guides (RayTraced path, ScenePass::DrawGuides): default material data even for
@@ -952,10 +1179,11 @@ PSOut PSPack(VSOut i, bool front : SV_IsFrontFace) {
     const float alphaKey = PackAlphaKey(gPackClass);
     if (alphaKey > 0.0 && s.tex.r < alphaKey) discard;
     s.materialClass = (PackClassLow(gPackClass) == PACK_CLASS_OFF) ? PACK_BODY : PackClassLow(gPackClass);
-    float rawShadow = (gFlags & MAT_RECEIVE) ? SHADOW_TERM(i.worldPos, s.N, i.viewZ, i.pos.xy) : 1.0;
+    float rawShadow = (gFlags & MAT_RECEIVE) ? ShadowScalar(SHADOW_TERM(i.worldPos, s.N, i.viewZ, i.pos.xy)) : 1.0;   // the pack API takes one number
     float occ = (1.0 - rawShadow) * gSunShadowParams.z;
     s.shadow = 1.0 - occ;
     PackHeadFrame(s);
+    GiBegin(i.curClip, s.N);
     PackResult r = PackShade(s);
     r.color += SrgbToLinear(saturate(gDiffuse.rgb * s.tex.rgb)) * gSunShadowColor.rgb * occ * gSunIntensity;
 #if defined(PACK_CAP_SURFACE_OUTPUT) && PACK_CAP_SURFACE_OUTPUT
@@ -1013,7 +1241,7 @@ EdgeOut VSEdge(VSIn v) {
 
 PSOut PSEdge(EdgeOut i) {
     PSOut o;
-    o.color = float4(SrgbToLinear(gEdgeColor.rgb) * gSunIntensity * 0.85, gEdgeColor.a);
+    o.color = float4(SrgbToLinear(gEdgeColor.rgb) * ToonSunLevelAt(0.0) * 0.85, gEdgeColor.a);
     o.normal = float4(OctEncode(float3(0, 0, -1)), 0.0, gEdgeColor.a);
     o.velocity = Velocity(i.curClip, i.prevClip);
     return o;
@@ -1037,7 +1265,7 @@ PSOut PSEdgePack(EdgeOut i) {
     uint edgeClass = (PackClassLow(gPackClass) == PACK_CLASS_OFF) ? PACK_BODY : PackClassLow(gPackClass);
     PackEdgeResult e = PackEdge(edgeClass, gEdgeColor, gEdgeSize);
     PSOut o;
-    o.color = float4(SrgbToLinear(saturate(e.color.rgb)) * gSunIntensity * 0.85, saturate(e.color.a));
+    o.color = float4(SrgbToLinear(saturate(e.color.rgb)) * ToonSunLevelAt(0.0) * 0.85, saturate(e.color.a));
     o.normal = float4(OctEncode(float3(0, 0, -1)), 0.0, saturate(e.color.a));
     o.velocity = Velocity(i.curClip, i.prevClip);
     return o;
@@ -1095,7 +1323,7 @@ PSOut PSFloor(VSOut i) {
     if (dot(gClipPlane, float4(i.worldPos, 1.0)) < 0.0) discard;
     float3 n = float3(0, 1, 0);
     float3 L = -gLightDir;
-    float sh = SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy);
+    ShadowVis sh = SHADOW_TERM(i.worldPos, n, i.viewZ, i.pos.xy);
     float r = length(i.worldPos.xz);
     // Unlit (gShading 1): flat albedo, no sun / hemispheric / punctual lighting; the fade into
     // the sky at the edge stays so there is no visible horizon seam.
@@ -1109,9 +1337,11 @@ PSOut PSFloor(VSOut i) {
     float3 albedo = lerp(float3(0.80, 0.83, 0.86), gSkyHorizon * 0.95, smoothstep(40.0, 420.0, r));
     float3 sunLin = SrgbToLinear(gLightColor) * 1.65;
     float ndl = saturate(dot(n, L));
-    float3 color = albedo * (sunLin * ndl * lerp(0.42, 1.0, sh) + Hemisphere(n) * 0.55) * gSunIntensity;
+    float3 color = albedo * (sunLin * ndl * lerp((ShadowVis)0.42, (ShadowVis)1.0, sh) + Hemisphere(n) * 0.55) * gSunIntensity;
+    GiBegin(i.curClip, n);
+    if (GI_ON) color = GiStageDirect(albedo, 0.0, dot(n, L), sh) + albedo * gGiFill;
     color += albedo * PunctualDiffuse(i.worldPos, n, 0.0, 0.0);
-    color += albedo * ScreenLightsDiffuse(i.worldPos, n);   // S8b: the stage screens light the studio floor
+    if (!GI_ON) color += albedo * ScreenLightsDiffuse(i.worldPos, n);   // S8b: the stage screens light the studio floor
     float3 V = normalize(gEyePos - i.worldPos);
     color += PunctualSpecular(i.worldPos, n, V, 64.0) * 0.35;
     color += ScreenLightsSpecularBlinn(i.worldPos, n, V, 64.0) * 0.35;
@@ -1178,5 +1408,39 @@ void PSShadowAlpha(ShadowOut i) {
     clip(a - 0.5);
     const float alphaKey = PackAlphaKey(gPackClass);
     if (alphaKey > 0.0) clip(tex.r - alphaKey);
+}
+
+// The sun tint map (sun_tint.hlsli): ShadowPass draws the transmissive casters here instead of into the depth map.
+// Blend: rgb = rgb x tint, a = min. The rules of the shadow rays (pbr_common.hlsli TransmissiveTintAt): the front face
+// carries the body's colour and absorption, the back face only its interface loss.
+struct SunTintOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float3 nrm : TEXCOORD1; };
+
+SunTintOut VSSunTint(VSIn v) {
+    SunTintOut o;
+    float3 wp3, wn;
+    Skin(v, wp3, wn);
+    o.pos = mul(float4(wp3, 1.0), gShadowViewProj[min(gCascade, 2u)]);
+    o.uv = v.uv;
+    o.nrm = wn;
+    return o;
+}
+
+float4 PSSunTint(SunTintOut i, bool towardSun : SV_IsFrontFace) : SV_Target0 {
+    // a hole in the glass does not colour the light (CandidateAlpha of the shadow rays, PSShadowAlpha of the depth map)
+    const float4 tex = (gFlags & MAT_HAS_TEXTURE) ? gTexture.Sample(gWrap, i.uv) : float4(1, 1, 1, 1);
+    if (gDiffuse.a * tex.a < 0.5) discard;
+    const bool front = !towardSun;   // a shadow ray runs from the receiver to the sun: it meets the other side
+    PbrSetUvGradients(ddx(i.uv), ddy(i.uv));
+    const GpuPbrMaterial m = PbrLoadMaterial(gPbrSrv, gPbrIndex);
+    if ((m.flags & PBR_FLAG_CUTOUT) && PbrAlpha(m, i.uv) < m.alphaThreshold) discard;
+    const float ior = max(m.transmission.y, 1.0);
+    const float fres = FresnelDielectric(abs(dot(normalize(i.nrm), gLightDir)), front ? ior : 1.0 / ior);
+    float3 tint = 1.0 - fres;
+    if (front) {
+        tint *= PbrTransmissionAt(m, i.uv) * saturate(PbrAlbedo(m, i.uv, gDiffuse.rgb));
+        if (m.transmission.z > 0.0)
+            tint *= DielectricAbsorb(saturate(m.attenuation.xyz), max(m.transmission.w, 0.0), m.transmission.z);
+    }
+    return float4(tint, max(i.pos.z, 0.0));
 }
 #endif

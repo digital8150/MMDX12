@@ -129,8 +129,8 @@ distance are read from the record's factor (the maps are carried, not sampled: a
 
 | path | what a transmissive material does |
 |---|---|
-| raster / RT camera view | no screen-space refraction (S2b): the surface is blended with `alpha = 1 − transmission × (1 − Fresnel(N·V, ior))`, its blended colour is tinted by the base colour. The blended normal target dilutes the Fresnel below the reflection passes' gate, so the scene shader adds the reflection itself, weighted by the Fresnel: on the RayTraced path a ray-traced reflection, on raster the planar reflection of **flat** glass (the material's triangles are fitted to a plane at load, like a mirror; see “Planar mirrors”). Curved raster glass shows the pre-blurred sky, and SSR reaches it only at grazing angles |
-| RT (ray-query shadows / reflections) and PT, offline GI shadows | a shadow ray is tinted by `transmission × baseColour × (1 − Fresnel)` per crossing (`TraceShadowRayTinted`) instead of being stopped, and by the volume's absorption over the chord travelled inside; no caustics. Glass therefore casts a coloured shadow that darkens toward its rim |
+| raster / RT camera view | no screen-space refraction (S2b): the surface is blended with `alpha = 1 − transmission × (1 − Fresnel(N·V, ior))`, its blended colour is tinted by the base colour, and **what is seen through it is multiplied by the base colour** (and by the volume's absorption) first, so stained glass colours the view behind it in real time too. Materials draw in file order: a surface behind the glass must come before it, or the glass hides it. The blended normal target dilutes the Fresnel below the reflection passes' gate, so the scene shader adds the reflection itself, weighted by the Fresnel: on the RayTraced path a ray-traced reflection, on raster the planar reflection of **flat** glass (the material's triangles are fitted to a plane at load, like a mirror; see “Planar mirrors”). Curved raster glass shows the pre-blurred sky, and SSR reaches it only at grazing angles |
+| RT (ray-query shadows / reflections) and PT, offline GI shadows | a shadow ray is tinted by `transmission × baseColour × (1 − Fresnel)` per crossing (`TraceShadowRayTinted`) instead of being stopped (per colour channel, on surfaces and in the haze, so sunlight through stained glass lands and hangs in the air in colour; the raster path keeps the same picture in a tint map beside the sun's shadow map, `shaders/sun_tint.hlsli`), and by the volume's absorption over the chord travelled inside; no caustics. Glass therefore casts a coloured shadow that darkens toward its rim |
 | PT, offline GI (path continuation) | at a hit, the transmission event is chosen with probability = the transmission factor, else the ordinary BSDF. The event is Fresnel-weighted reflection vs refraction with the material's ior; thin-walled (`thickness` 0) transmits straight through without bending, a volume refracts and absorbs over the segment it travels inside (`sigma = -ln(attenuationColour) / attenuationDistance`). Smooth when roughness < 0.1; above that the interface normal is a GGX-sampled microfacet normal, so a frosted panel blurs what is seen through it. The base colour tints the light entering the material (glTF), and the offline GI irradiance cache is never read across the interface (that path is brute force) |
 | renders of the benchmark glass cube | unchanged: the analytic cube keeps its own dispersion path through the same shared dielectric step (`shaders/dielectric.hlsli`) |
 
@@ -193,13 +193,13 @@ Falloff curves (all windowed to 0 at `range`): `none` = 1 / (1 + (d / 50)^2), `l
 same intensity values work after switching the curve (the peak near the source is capped at 4x).
 
 S9 haze fields: `values.volumetric` (0..20, how much of the light shows in the volumetric haze; 1 = the physical share,
-0 = the light is invisible in the medium) and `volumetricG` (the light's Henyey-Greenstein anisotropy, -0.9..0.95; absent
+0 = the light is invisible in the medium; on a `sky` / `ambient` light: its share of the haze's own glow, which knows no roof, so an indoor stage under a sky lowers it, next engine release) and `volumetricG` (the light's Henyey-Greenstein anisotropy, -0.9..0.95; absent
 = the fog's own, from `environment.fog.anisotropy`). A `fog_volume` light is a local participating-medium volume: it lights
 no surface, `values.position` is its centre, `values.extent` the half size, `values.intensity` the extra density as a multiple of the
 base haze density (`fog.density`) added inside it (4 = five times as hazy there), `values.color` the medium tint, `fogShape` (`box` / `sphere`) the shape and `fogEdge` (0..1) the soft
 border band. Both keys are omitted from a written file while at their defaults, so older files are unchanged.
 
-Rules: at most one `sun` and one `ambient`; `coneInner <= coneOuter`; a `sun` cannot carry `keys` (use cues on its
+Rules: at most one `sun` and one `ambient` (another sky for a variant = bind `sky.zenith` / `sky.horizon` / `sky.ground`); `coneInner <= coneOuter`; a `sun` cannot carry `keys` (use cues on its
 `intensity` / `color` / `direction` instead). Play mode's lighting picker gains a "스테이지 조명" entry in S1b.
 
 ### `gobo` (S7b): a texture projected through a spot's cone
@@ -430,8 +430,8 @@ get a reflection per frame).
   their own reflection render.
 * **Flat glass** (raster, #31): a material with transmission > 0 whose triangles are coplanar (the same 1 % test; curved
   glass is skipped silently) is a candidate for the same two slots. Its reflection is weighted by the interface Fresnel
-  instead of a tint, and a glass plane ranks at a quarter of a mirror of the same on-screen size, so a mirror keeps its
-  slot. RT / PT / GI reflect glass through their own paths (unchanged).
+  instead of a tint, and every mirror that covers more than a speck of the screen goes before glass (a mirror at `alpha` 0 takes no slot). `"mirror": false` on
+  the pane keeps it from asking for one: a stained window hardly shows its reflection, and each costs a scene render. RT / PT / GI reflect glass through their own paths (unchanged).
 * Zero cost without a mirror or flat glass material: no textures are created, no extra scene render runs, and the frame
   is identical.
   Mirror materials are excluded from the shadow-map casters by default in `mirror_room` (`"castShadow": false`).
@@ -454,13 +454,28 @@ get a reflection per frame).
 exponential height decay per unit, `radius` the haze sphere around the origin (default 180 units; grown automatically
 to hold every fog volume, so an arena that spans 500 units sets e.g. 450). While a stage with an `environment.fog` block is loaded it turns the volumetric pass
 on and sets its values (in play mode and in the studio; the user's volumetric switch still turns the pass off). The
-user's density slider scales `density`.
+user's density slider scales `density`. Params, variants and cues drive it through `environment.fog.density` /
+`.color` / `.anisotropy` / `.heightFalloff` bindings in a stage whose `minAppVersion` is 3.6.0 or later; an older stage
+keeps the values of the block (earlier apps ignored those bindings).
 
 `environment.fogVolumes` (S9) are local medium volumes: each becomes a `fog_volume` light of the stage's rig (appended
 after `lights`, so a light index keeps its meaning). `shape` is `box` (default) or `sphere`, `position` the centre,
 `extent` the half size (sphere: the three radii), `density` the extra density as a multiple of `fog.density`, `color` the tint and `edge`
 (0..1) the soft border band; `id` names the light (default `안개 <n>`). `ambient` overrides the ambient light's sky /
 ground colours and hemisphere strength.
+
+`environment.shade` (next engine release) decides how the stage's own surfaces look in the shade in the paths that trace
+no global illumination (raster, and RT with it off). `"mmd"` (default) fills the shade with the MMD shade colour, a share
+of the full sun: right for an open stage, but the inside of a building glows. `"physical"` leaves only what the lights and
+the ambient light bring (`lights` ambient `intensity` scales it), like the ray-traced global illumination, the path tracer
+and the offline renderer.
+It also says the stage has a roof, in every path: the app's own distance haze (a share of the horizon colour) stays out
+(the air is what `environment.fog` sets), and in the paths without traced global illumination a glossy surface mirrors
+the sky with the ambient light's `intensity` where its reflection finds nothing.
+A material's own ambient colour stays at the level of a sun of 1 in every path there, however strong the sun is, so light
+shafts keep their contrast; raise the ambient / sky light when the shade is too dark.
+Characters keep their MMD look there, with one difference: their shaded side stays at the plain MMD level (a sun of 1)
+and only the sun-lit side follows the Sun's intensity, so a strong sun behind the singer does not light the face.
 
 ## `packs`
 
@@ -546,7 +561,7 @@ order and applied in that order. Target paths:
 
 | path | value type |
 |---|---|
-| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
+| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
 | `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` (bool), `screen` (string) |
 | `screens.<id>.<field>` | `brightness` (float), `width` / `height` (int), `emitLight` / `enabled` (bool), `source` / `file` / `camera` (string) |
 | `packs.<index>.params.<key>` | float |
@@ -564,11 +579,15 @@ The evaluator never crashes on such a target: it reports it in its warnings and 
 ```json
 "cues": [
   {"param": "keyIntensity", "keys": [{"frame": 0, "value": 1.1}, {"frame": 300, "value": 1.5}]},
-  {"param": "fogDensity", "stepped": true, "keys": [{"frame": 0, "value": 0.004}, {"frame": 900, "value": 0.012}]}
+  {"param": "fogDensity", "variants": ["show"], "stepped": true, "keys": [{"frame": 0, "value": 0.004}, {"frame": 900, "value": 0.012}]}
 ]
 ```
 
-One track per param (two tracks for one param is an error), `keys` sorted by the parser, one key per frame (a repeated
+`variants` (optional, a list of variant ids) limits a track to those variants; without it the track runs in all of them.
+A cue beats the variant's own value, so a stage whose show drives the params its variants set lists the show's variants
+here, or every variant looks the same.
+
+One track per param and variant (two tracks for one param that can run in the same variant is an error), `keys` sorted by the parser, one key per frame (a repeated
 frame keeps the last). `stepped: true` holds the last key at or before the frame; otherwise the value is linear between
 the two neighbours (colours component-wise). `int` / `bool` / `enum` keys always hold (no interpolation). Before the
 first key and after the last, that key holds (as MMD does). Frames are 30 fps song frames: `frame = time * 30`.
@@ -680,7 +699,7 @@ warning; the stage still loads its other parts.
 * **Variant**: the lobby's select screen ("셰이더" tab) shows a combo when the selected stage has >= 2 variants, saved as
   `stageVariant=<variant id>|<stage id>` in `mmdx12.ini`; `--stage-variant <id>` wins for one run. Empty = the
   manifest's `defaultVariant`.
-* Ignored silently until their milestones: `packs.*` and `environment.*` targets (S6 / S9). They are parsed, validated
+* Ignored silently until their milestones: `environment.ambient.*` targets. They are parsed, validated
   and carried, never warned about at run time. S2a gives clearcoat its own specular lobe, S2b renders transmission as a
   mesh dielectric (see the glTF feature table and “Transmission per render path”), S5 renders `screen` and S10 renders
   `mirror` (see “Planar mirrors”).

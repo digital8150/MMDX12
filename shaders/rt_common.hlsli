@@ -154,6 +154,15 @@ void LoadAddUv(RtGeometry g, uint3 tri, float2 bary, out float4 uv1, out float4 
           asfloat(adduv.Load4(tri.z * kAddUvStride + 16)) * w.z;
 }
 
+// How much uv one world unit covers on a triangle (the square root of the area ratio).
+float UvPerUnit(RtGeometry g, uint prim) {
+    ByteAddressBuffer vb = gBindlessBuf[NonUniformResourceIndex(g.vertexSrv)];
+    const uint3 a = LoadTriangle(g, prim) * kRtVertexStride;
+    const float3 p0 = asfloat(vb.Load3(a.x)), e1 = asfloat(vb.Load3(a.y)) - p0, e2 = asfloat(vb.Load3(a.z)) - p0;
+    const float2 t0 = asfloat(vb.Load2(a.x + 24)), u1 = asfloat(vb.Load2(a.y + 24)) - t0, u2 = asfloat(vb.Load2(a.z + 24)) - t0;
+    return sqrt(abs(u1.x * u2.y - u1.y * u2.x) / max(length(cross(e1, e2)), 1e-8));
+}
+
 RtSurface FetchSurface(RtGeometry g, uint prim, float2 bary) {
     ByteAddressBuffer vb = gBindlessBuf[NonUniformResourceIndex(g.vertexSrv)];
     uint3 tri = LoadTriangle(g, prim);

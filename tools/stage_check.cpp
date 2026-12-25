@@ -246,7 +246,7 @@ int SelfTest() {
       "sockets": [{"name": "world", "position": [0, 0, 0]}, {"name": "node_socket", "node": "Box"}],
       "cameras": [{"name": "wide", "position": [0, 20, -60], "target": [0, 10, 0], "fov": 40}],
       "screens": [{"id": "led", "materials": ["led*"], "source": "image", "file": "led.png", "width": 512, "height": 256}],
-      "environment": {"fog": {"density": 0.03, "color": [0.5, 0.6, 0.7], "anisotropy": 0.5},
+      "environment": {"shade": "physical", "fog": {"density": 0.03, "color": [0.5, 0.6, 0.7], "anisotropy": 0.5},
                       "fogVolumes": [{"id": "beam", "shape": "box", "position": [0, 20, 0],
                                       "extent": [30, 20, 30], "density": 2.0, "color": [0.8, 0.9, 1.0], "edge": 0.4},
                                      {"shape": "sphere", "extent": [20, 20, 20], "density": 0.5}]},
@@ -324,6 +324,29 @@ int SelfTest() {
     auto r5 = mmdx::EvaluateStage(m, "nosuchvariant", bad, 0.0);
     check(r5.warnings.size() == 2, "unknown override + unknown variant warn", std::to_string(r5.warnings.size()));
     check(r5.params.at("coveColor").x == 0.5f, "an unknown variant falls back to the defaults");
+
+    // a cue track limited to variants: the others keep their own value; two tracks may split the variants
+    {
+        const std::string head = R"({"format": "mmdx-stage", "formatVersion": 1, "id": "cv", "version": "1.0.0", "name": {"en": "CV"},
+          "models": [{"file": "a.glb"}], "params": [{"key": "k", "type": "float", "default": 1, "min": 0, "max": 9}],
+          "variants": [{"id": "show", "values": {"k": 2}}, {"id": "calm", "values": {"k": 3}}, {"id": "loud", "values": {"k": 4}}],
+          "defaultVariant": "show", "cues": )";
+        StageManifest cm;
+        std::string e;
+        const bool ok = mmdx::ParseStageManifest(head + R"([{"param": "k", "variants": ["show"], "keys": [{"frame": 0, "value": 7}]},
+            {"param": "k", "variants": ["loud"], "keys": [{"frame": 0, "value": 8}]}]})", fs::path("cv"), cm, e);
+        check(ok && mmdx::ValidateStageManifest(cm).empty(), "variant cues parse", e);
+        const auto at = [&](const char* v) { return mmdx::EvaluateStage(cm, v, {}, 0.0).params.at("k").x; };
+        check(at("") == 7.0f && at("show") == 7.0f, "a variant cue runs in its variant (also as the default one)");
+        check(at("calm") == 3.0f, "a variant cue leaves the other variants alone");
+        check(at("loud") == 8.0f, "a second track of the param runs in its own variant");
+        StageManifest dup, unknown;
+        const bool dupOk = mmdx::ParseStageManifest(head + R"([{"param": "k", "keys": [{"frame": 0, "value": 7}]},
+            {"param": "k", "variants": ["loud"], "keys": [{"frame": 0, "value": 8}]}]})", fs::path("cv"), dup, e);
+        check(!dupOk && !e.empty(), "two tracks that meet in one variant are an error");
+        mmdx::ParseStageManifest(head + R"([{"param": "k", "variants": ["nope"], "keys": [{"frame": 0, "value": 7}]}]})", fs::path("cv"), unknown, e);
+        check(!mmdx::ValidateStageManifest(unknown).empty(), "a cue for an unknown variant is an error");
+    }
 
     // S7b: a gobo target nests one level ("lights.<name>.gobo.<field>"): owner plus field split at the last dot
     {
@@ -675,6 +698,7 @@ int SelfTest() {
     check(m.lights.size() == 3 && m.lights[1].kind == mmdx::studio::LightKind::Spot, "lights parsed with kinds");
     check(m.screens.size() == 1 && m.screens[0].width == 512, "screens parsed");
     check(m.environment.fog.present && m.environment.fog.density == 0.03f, "fog parsed");
+    check(m.environment.shade == mmdx::StageShade::Physical, "environment.shade parsed");
     check(m.environment.fogVolumes.size() == 2 && !m.environment.fogVolumes[0].sphere &&
               m.environment.fogVolumes[1].sphere && m.environment.fogVolumes[0].density == 2.0f &&
               m.environment.fogVolumes[0].id == "beam" && m.environment.fogVolumes[0].extent.y == 20.0f,

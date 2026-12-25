@@ -23,6 +23,7 @@
 namespace mmdx {
 
 namespace {
+const char* const kRtgiNames[] = {"off", "low", "medium", "high"};
 const char* const kBloomKernelNames[] = {"cinema", "starburst", "glow", "anamorphic"};
 } // namespace
 
@@ -89,6 +90,7 @@ bool App::McpLeaveScreen(const nlohmann::json& args, McpPromise& promise) {
         return false;
     }
     if (screen_ == Screen::Studio && studio_) {
+        StudioCommitLookEdit(true);
         if (studio_->Dirty() && !args.value("discard_unsaved", false)) {
             promise.Reject("The studio project has unsaved changes: call studio_save first, or pass discard_unsaved: true");
             return false;
@@ -606,6 +608,9 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         }
         // the asset pointers stay valid: leaving a screen does not rescan the library
         if (!McpLeaveScreen(args, *promise)) return;
+        // like --stage-variant: for this run only, the saved choice stays ("" = back to the saved choice)
+        if (args.contains("stage_variant") && args["stage_variant"].is_string())
+            options_.stageVariant = args["stage_variant"].get<std::string>();
         // the lobby selection follows (the play overlay's title, get_state and the lobby after leaving read it)
         selCharacter_ = (int)(ch - library_.characters.data());
         selStage_ = st ? (int)(st - library_.stages.data()) : -1;
@@ -683,7 +688,16 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "get_render_settings") {
+        const ScreenLook& look = Look();   // the open project's effects while the studio is open
         nlohmann::json r;
+        if (studio_) {
+            static const char* const kViewRenderers[] = {"raster", "rt", "pt", "gi"};
+            static const char* const kViewUpscalers[] = {"none", "dlss", "fsr", "xess"};
+            r["studio_viewport"] = {{"renderer", kViewRenderers[std::clamp(settings_.studioRenderer, 0, 3)]},
+                                    {"resolution", settings_.studioResolution},
+                                    {"upscaler", kViewUpscalers[std::clamp(settings_.studioUpscaler, 0, 3)]},
+                                    {"frame_gen", settings_.studioFrameGen}};
+        }
         r["render_path"] = (settings_.renderPath == 1 ? "rt" : settings_.renderPath == 2 ? "pt" : "raster");
         r["pt_debug"] = PtDebugName(options_.ptDebug);
         r["light_debug"] = LightDebugName(options_.lightDebugOff);
@@ -691,32 +705,33 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         r["upscale_quality"] = (settings_.upscalerQuality == 0 ? "native" : settings_.upscalerQuality == 1 ? "quality" : settings_.upscalerQuality == 2 ? "balanced" : settings_.upscalerQuality == 3 ? "performance" : "ultra");
         r["lighting_preset"] = (int)PlayLighting();   // S1b: the scene's choice ("스테이지 조명" included)
         r["graphics_preset"] = settings_.graphicsPreset;
-        r["shadows"] = settings_.shadows;
-        r["ssao"] = settings_.ssao;
-        r["ssr"] = settings_.ssr;
-        r["bloom"] = settings_.bloom;
+        r["shadows"] = look.shadows;
+        r["ssao"] = look.ssao;
+        r["rtgi"] = kRtgiNames[std::clamp(look.rtgi, 0, 3)];
+        r["ssr"] = look.ssr;
+        r["bloom"] = look.bloom;
         r["taa"] = settings_.taa;
-        r["draw_edges"] = settings_.drawEdges;
-        r["dof"] = settings_.dof;
-        r["volumetric"] = settings_.volumetric;
-        r["bloom_convolution"] = settings_.bloomConvolution;
-        r["bloom_intensity"] = settings_.bloomIntensity;
-        r["bloom_threshold"] = settings_.bloomThreshold;
-        r["bloom_radius"] = settings_.bloomLook.radius;
-        r["bloom_blend"] = settings_.bloomLook.blend == 1 ? "energy" : "add";
-        r["bloom_depth_mask"] = settings_.bloomLook.depthMask;
-        r["bloom_kernel_preset"] = settings_.bloomKernelPreset >= 0 && settings_.bloomKernelPreset < kBloomKernelPresets
-                                       ? kBloomKernelNames[settings_.bloomKernelPreset]
+        r["draw_edges"] = look.drawEdges;
+        r["dof"] = look.dof;
+        r["volumetric"] = look.volumetric;
+        r["bloom_convolution"] = look.bloomConvolution;
+        r["bloom_intensity"] = look.bloomIntensity;
+        r["bloom_threshold"] = look.bloomThreshold;
+        r["bloom_radius"] = look.bloomLook.radius;
+        r["bloom_blend"] = look.bloomLook.blend == 1 ? "energy" : "add";
+        r["bloom_depth_mask"] = look.bloomLook.depthMask;
+        r["bloom_kernel_preset"] = look.bloomKernelPreset >= 0 && look.bloomKernelPreset < kBloomKernelPresets
+                                       ? kBloomKernelNames[look.bloomKernelPreset]
                                        : "custom";
         r["bloom_kernel"] = {
-            {"rays", settings_.bloomLook.kernel.rays},
-            {"rotation", settings_.bloomLook.kernel.rotation},
-            {"spike_length", settings_.bloomLook.kernel.spikeLength},
-            {"spike_intensity", settings_.bloomLook.kernel.spikeIntensity},
-            {"glow_radius", settings_.bloomLook.kernel.glowRadius},
-            {"glow_intensity", settings_.bloomLook.kernel.glowIntensity},
-            {"dispersion", settings_.bloomLook.kernel.dispersion},
-            {"anamorphic", settings_.bloomLook.kernel.anamorphic},
+            {"rays", look.bloomLook.kernel.rays},
+            {"rotation", look.bloomLook.kernel.rotation},
+            {"spike_length", look.bloomLook.kernel.spikeLength},
+            {"spike_intensity", look.bloomLook.kernel.spikeIntensity},
+            {"glow_radius", look.bloomLook.kernel.glowRadius},
+            {"glow_intensity", look.bloomLook.kernel.glowIntensity},
+            {"dispersion", look.bloomLook.kernel.dispersion},
+            {"anamorphic", look.bloomLook.kernel.anamorphic},
         };
         nlohmann::json fx = nlohmann::json::array();
         for (const EffectStackEntry& e : settings_.effectStack) {
@@ -747,6 +762,8 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "set_render_settings") {
+        ScreenLook& look = Look();
+        const ScreenLook lookBefore = look;
         // validate everything first: a bad value fails the call and changes nothing
         const auto pick = [&](const char* key, std::initializer_list<const char*> names, int& out) -> bool {
             if (!args.contains(key)) return true;
@@ -760,8 +777,9 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
             return false;
         };
         int renderPath = settings_.renderPath, upscaler = settings_.upscaler, upscaleQuality = settings_.upscalerQuality;
+        int rtgi = look.rtgi;
         if (!pick("render_path", {"raster", "rt", "pt"}, renderPath) ||
-            !pick("upscaler", {"none", "dlss", "fsr", "xess"}, upscaler) ||
+            !pick("rtgi", {"off", "low", "medium", "high"}, rtgi) || !pick("upscaler", {"none", "dlss", "fsr", "xess"}, upscaler) ||
             !pick("upscale_quality", {"native", "quality", "balanced", "performance", "ultra"}, upscaleQuality))
             return;
         int ptDebug = options_.ptDebug;
@@ -852,7 +870,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         bool haveKernelField = false;
         // preset first, then individual fields on top of it
         BloomKernel kernel = havePreset && bloomPreset >= 0 ? BloomKernelPreset(bloomPreset)
-                                                            : settings_.bloomLook.kernel;
+                                                            : look.bloomLook.kernel;
         if (args.contains("bloom_kernel")) {
             const nlohmann::json& k = args["bloom_kernel"];
             if (!k.is_object()) {
@@ -1037,28 +1055,35 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         std::vector<EffectStackEntry> worlds;
         if (args.contains("world_stack") && !parseStack("world_stack", PackType::World, "world", worlds)) return;
 
+        StudioCommitLookEdit(true);   // a slider still held is its own undo step, before this one
+        // read every remaining argument before anything changes: a wrongly typed one throws, and the project must not keep half
+        const bool dof = args.value("dof", look.dof);
+        const bool volumetric = args.value("volumetric", look.volumetric);
+        const bool bloomConv = args.value("bloom_conv", look.bloomConvolution);
+
         settings_.renderPath = renderPath;
+        look.rtgi = rtgi;
         settings_.upscaler = upscaler;
         settings_.upscalerQuality = upscaleQuality;
         if (args.contains("lighting_preset")) PlaySetLighting(args["lighting_preset"].get<int>());
         if (args.contains("quality")) ApplyGraphicsPreset(args["quality"].get<int>());
-        if (args.contains("dof")) settings_.dof = args["dof"].get<bool>();
-        if (args.contains("volumetric")) settings_.volumetric = args["volumetric"].get<bool>();
-        if (args.contains("bloom_conv")) settings_.bloomConvolution = args["bloom_conv"].get<bool>();
-        if (haveIntensity) settings_.bloomIntensity = bloomIntensity;
-        if (haveThreshold) settings_.bloomThreshold = bloomThreshold;
-        if (haveRadius) settings_.bloomLook.radius = bloomRadius;
-        if (haveDepthMask) settings_.bloomLook.depthMask = bloomDepthMask;
-        if (bloomBlend >= 0) settings_.bloomLook.blend = bloomBlend;
+        if (args.contains("dof")) look.dof = dof;
+        if (args.contains("volumetric")) look.volumetric = volumetric;
+        if (args.contains("bloom_conv")) look.bloomConvolution = bloomConv;
+        if (haveIntensity) look.bloomIntensity = bloomIntensity;
+        if (haveThreshold) look.bloomThreshold = bloomThreshold;
+        if (haveRadius) look.bloomLook.radius = bloomRadius;
+        if (haveDepthMask) look.bloomLook.depthMask = bloomDepthMask;
+        if (bloomBlend >= 0) look.bloomLook.blend = bloomBlend;
         if (havePreset && bloomPreset >= 0) {   // preset first, then individual kernel fields
-            settings_.bloomLook.kernel = BloomKernelPreset(bloomPreset);
-            settings_.bloomKernelPreset = bloomPreset;
+            look.bloomLook.kernel = BloomKernelPreset(bloomPreset);
+            look.bloomKernelPreset = bloomPreset;
         }
         if (haveKernelField) {
-            settings_.bloomLook.kernel = kernel;
-            settings_.bloomKernelPreset = 4;   // custom
+            look.bloomLook.kernel = kernel;
+            look.bloomKernelPreset = 4;   // custom
         }
-        if (havePreset && bloomPreset < 0 && !haveKernelField) settings_.bloomKernelPreset = 4;
+        if (havePreset && bloomPreset < 0 && !haveKernelField) look.bloomKernelPreset = 4;
         if (args.contains("shader_pack") || args.contains("shader_texture_folder")) {
             ShaderChoice sc = settings_.CharacterShader(scene_->characterId);  // keeps the pack's other choices
             if (args.contains("shader_pack")) {
@@ -1084,6 +1109,8 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
         options_.lightDebugOff = lightDebugOff;
         // a change made while an MCP render runs outlives it: the render's restore must not put the old value back
         if (mcpOptionsRestore_ && args.contains("light_debug")) mcpOptionsRestore_->lightDebugOff = lightDebugOff;
+        if (studio_ && !(look == lookBefore))
+            studio_->history.Push(std::make_unique<studio::LookCommand>(*studio_, Tr("화면 효과"), lookBefore, look));
         ApplyRenderSettings();
         settings_.Save(settingsPath_);
         ExecuteMcp("get_render_settings", {}, promise);  // answers with the settings now in effect
@@ -1367,6 +1394,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "undo") {
+        StudioCommitLookEdit(true);
         if (studio_ && studio_->history.CanUndo()) {
             std::string name = studio_->history.UndoName();
             studio_->history.Undo();
@@ -1380,6 +1408,7 @@ void App::ExecuteMcp(const std::string& tool, const nlohmann::json& args, std::s
     }
 
     if (tool == "redo") {
+        StudioCommitLookEdit(true);
         if (studio_ && studio_->history.CanRedo()) {
             std::string name = studio_->history.RedoName();
             studio_->history.Redo();

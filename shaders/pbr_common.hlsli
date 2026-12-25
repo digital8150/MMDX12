@@ -153,8 +153,14 @@ float2 PbrSlotUvDelta(GpuPbrSlot s, float2 d) {
 static float2 gPbrUvDx = 0, gPbrUvDy = 0;
 void PbrSetUvGradients(float2 dx, float2 dy) { gPbrUvDx = dx; gPbrUvDy = dy; }
 #endif
+// > 0: the width in uv of what a shadow ray's cone covers on the glass it crosses (TransmissiveShadowTint), which picks
+// the mip instead of the shaded surface's own gradients.
+static float gPbrConeUv = 0.0;
 float4 PbrSlotTexel(GpuPbrSlot s, float2 uv) {
     if (s.textureSrv >= 0) {
+        if (gPbrConeUv > 0.0)
+            return gPbrTex[NonUniformResourceIndex(SafeSrv(s.textureSrv))].SampleGrad(
+                gPbrWrap, PbrSlotUv(s, uv), PbrSlotUvDelta(s, float2(gPbrConeUv, 0.0)), PbrSlotUvDelta(s, float2(0.0, gPbrConeUv)));
 #ifdef PBR_SAMPLE_LEVEL0
         return gPbrTex[NonUniformResourceIndex(SafeSrv(s.textureSrv))].SampleLevel(gPbrWrap, PbrSlotUv(s, uv), 0);
 #else
@@ -459,9 +465,7 @@ float3 PbrSpecularSheen(float3 N, float3 V, float3 L, float rough, float3 fuzz) 
 // absorption over its thickness factor; an exit (back-face) crossing carries only its own (1 - Fresnel), so the
 // surface tint is applied once per body (glTF: the base colour tints the light entering the material) and a closed
 // solid loses (1 - F)^2 while a single-sheet pane loses its light once. No caustics: attenuated, never bent.
-float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, bool frontFace) {
-    GpuPbrMaterial m = PbrLoadMaterial((int)g.pbrSrv, g.pbrIndex);
-    const float2 uv = LoadUv(g, LoadTriangle(g, prim), bary);
+float3 TransmissiveTintAt(RtGeometry g, GpuPbrMaterial m, float2 uv, uint prim, float2 bary, float3 dir, bool frontFace) {
     const float transmission = PbrTransmissionAt(m, uv);
     if (transmission <= 0.0) return 0.0;   // no transmission: it blocks like an ordinary surface
     float3 faceN = FetchSurface(g, prim, bary).faceNormal;
@@ -469,11 +473,24 @@ float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, 
     const float eta = frontFace ? max(m.transmission.y, 1.0) : 1.0 / max(m.transmission.y, 1.0);
     const float fres = FresnelDielectric(saturate(dot(-dir, n)), eta);
     if (!frontFace) return float3(1.0 - fres, 1.0 - fres, 1.0 - fres);   // exit: only the interface loss
-    const float3 baseColor = SrgbToLinear(saturate(PbrAlbedo(m, uv, g.diffuse.rgb)));   // tint, once (glTF)
+    const float3 baseColor = saturate(PbrAlbedo(m, uv, g.diffuse.rgb));   // linear already; tint, once (glTF)
     float3 absorb = 1;
     if (m.transmission.z > 0.0)   // KHR_materials_volume over the material's thickness factor (order-independent)
         absorb = DielectricAbsorb(saturate(m.attenuation.xyz), max(m.transmission.w, 0.0), max(m.transmission.z, 0.0));
     return transmission * baseColor * (1.0 - fres) * absorb;
+}
+// `width` = the width of the light's cone at the crossing (0 = a thin ray, mip 0): a sun ray that stands for the whole
+// disc reads the glass pattern as blurred as the disc makes it, so a stained window's picture needs few rays.
+float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, bool frontFace, float width) {
+    GpuPbrMaterial m = PbrLoadMaterial((int)g.pbrSrv, g.pbrIndex);
+    const float2 uv = LoadUv(g, LoadTriangle(g, prim), bary);
+    gPbrConeUv = max(width * UvPerUnit(g, prim), 1e-7);
+    const float3 tint = TransmissiveTintAt(g, m, uv, prim, bary, dir, frontFace);
+    gPbrConeUv = 0.0;
+    return tint;
+}
+float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, bool frontFace) {
+    return TransmissiveShadowTint(g, prim, bary, dir, frontFace, 0.0);
 }
 
 // One traversal, no restart: a non-transmissive candidate is committed as a blocker (alpha-tested exactly like
@@ -484,7 +501,11 @@ float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, 
 // front-face (entry) crossing, where the exiting chord is not known yet in a single traversal, and the exit crossing
 // carries only its interface loss. The direction of a shadow ray is fixed, so the energy is right; the per-chord
 // detail is not (no caustics, by design).
-float3 TraceShadowRayTinted(float3 origin, float3 dir, float tMax, uint mask) {
+// How far away the last blocked shadow ray ended (an occluder on the way, not always the nearest).
+static float gShadowBlockerT = 0.0;
+
+// `cone` = the tangent of the light's half angle the ray stands for (0 = this direction only).
+float3 TraceShadowRayTinted(float3 origin, float3 dir, float tMax, uint mask, float cone) {
     // Same flags as TraceShadowRayMasked: the search ends at the first committed (blocking) hit, which is what makes a
     // scene without transmissive materials return the identical 0 / 1. Tinted crossings are only accumulated up to
     // that point, and a crossing behind a blocker cannot matter (the result is 0).
@@ -504,13 +525,18 @@ float3 TraceShadowRayTinted(float3 origin, float3 dir, float tMax, uint mask) {
         if ((g.flags & RTG_TRANSMISSIVE) != 0 && g.pbrIndex != 0xFFFFFFFFu) {
             // a dielectric crossing: tint the light instead of stopping it, and keep looking for a blocker behind it
             vis *= TransmissiveShadowTint(g, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir,
-                                          q.CandidateTriangleFrontFace());
+                                          q.CandidateTriangleFrontFace(), cone * q.CandidateTriangleRayT());
             if (dot(vis, float3(1, 1, 1)) <= 1e-4) return 0.0;   // fully absorbed: nothing to find behind it
             continue;   // do not commit: the traversal continues, a nearer opaque hit still ends the ray
         }
         q.CommitNonOpaqueTriangleHit();
     }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : vis;
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return vis;
+    gShadowBlockerT = q.CommittedRayT();
+    return 0.0;
+}
+float3 TraceShadowRayTinted(float3 origin, float3 dir, float tMax, uint mask) {
+    return TraceShadowRayTinted(origin, dir, tMax, mask, 0.0);
 }
 
 #endif // MMDX_RT_COMMON_HLSLI (tinted shadow rays exist in the ray paths only)

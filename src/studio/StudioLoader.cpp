@@ -372,6 +372,7 @@ bool LoadStudioProjectPackage(const std::filesystem::path& file, bool recovery, 
         out.projectPath = recovery ? pd.recoveryOf : file;
         out.mmePost = pd.mmePost;
         out.effects = pd.effects;
+        out.look = pd.look;
         out.worlds = pd.worlds;
         // Version 4: the MMDX stage entities. Their manifest comes from the saved (relative) stage.json; a missing file
         // leaves it null and the part models' own manifests fill it in (FinishStudioLoad).

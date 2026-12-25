@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -150,7 +151,11 @@ std::filesystem::path ResolvePath(const std::string& s, const std::filesystem::p
 int ReadInt(const nlohmann::json& j, const char* key, int def) {
     const auto it = j.find(key);
     if (it == j.end() || !it->is_number()) return def;
-    return it->get<int>();
+    // clamped, not wrapped: 2^32 must not read as 0
+    constexpr int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+    if (it->is_number_float()) return (int)std::clamp(it->get<double>(), (double)lo, (double)hi);
+    if (it->is_number_unsigned()) return (int)std::min<uint64_t>(it->get<uint64_t>(), (uint64_t)hi);
+    return (int)std::clamp<int64_t>(it->get<int64_t>(), lo, hi);
 }
 double ReadDouble(const nlohmann::json& j, const char* key, double def) {
     const auto it = j.find(key);
@@ -367,6 +372,99 @@ std::vector<SceneLight> ConvertLegacyLighting(const LegacyLighting& old, LegacyS
     }
     for (size_t i = 0; i < lights.size(); ++i) lights[i].uid = (uint32_t)i + 1;
     return lights;
+}
+
+// The project's screen effects. Shadows are not written: the studio always draws them (the self-shadow track is the
+// project's switch), and the fog anisotropy comes from the scene.
+nlohmann::json LookJson(const ScreenLook& l) {
+    const BloomKernel& k = l.bloomLook.kernel;
+    return {
+        {"exposure", l.exposure},
+        {"edges", l.drawEdges},
+        {"ssao", l.ssao},
+        {"ssr", l.ssr},
+        {"rtgi", l.rtgi},
+        {"autoLuminous", l.autoLuminous},
+        {"bloom",
+         {{"enabled", l.bloom},
+          {"intensity", l.bloomIntensity},
+          {"threshold", l.bloomThreshold},
+          {"convolution", l.bloomConvolution},
+          {"radius", l.bloomLook.radius},
+          {"blend", l.bloomLook.blend},
+          {"depthMask", l.bloomLook.depthMask},
+          {"kernelPreset", l.bloomKernelPreset},
+          {"kernel",
+           {{"rays", k.rays},
+            {"rotation", k.rotation},
+            {"spikeLength", k.spikeLength},
+            {"spikeIntensity", k.spikeIntensity},
+            {"glowRadius", k.glowRadius},
+            {"glowIntensity", k.glowIntensity},
+            {"dispersion", k.dispersion},
+            {"anamorphic", k.anamorphic}}}}},
+        {"dof", {{"enabled", l.dof}, {"aperture", l.dofAperture}}},
+        {"volumetric",
+         {{"enabled", l.volumetric},
+          {"density", l.volumetricDensity},
+          {"lightGain", l.volumetricLightGain},
+          {"ambientGain", l.volumetricAmbientGain},
+          {"range", l.volumetricRange},
+          {"full", l.volumetricFull}}},
+        {"lut", {{"id", l.colorLut}, {"intensity", l.lutIntensity}}},
+    };
+}
+
+ScreenLook ReadLook(const nlohmann::json& j) {
+    ScreenLook l;
+    const auto num = [](const nlohmann::json& o, const char* key, float def, float lo, float hi) {
+        const double v = ReadDouble(o, key, def);
+        return std::isfinite(v) ? (float)std::clamp(v, (double)lo, (double)hi) : def;
+    };
+    const auto group = [&](const char* key) {
+        return j.contains(key) && j[key].is_object() ? j[key] : nlohmann::json::object();
+    };
+    l.exposure = num(j, "exposure", l.exposure, 0.5f, 2.0f);
+    l.drawEdges = ReadBool(j, "edges", l.drawEdges);
+    l.ssao = ReadBool(j, "ssao", l.ssao);
+    l.ssr = ReadBool(j, "ssr", l.ssr);
+    l.rtgi = std::clamp(ReadInt(j, "rtgi", l.rtgi), 0, 3);
+    l.autoLuminous = ReadBool(j, "autoLuminous", l.autoLuminous);
+    const nlohmann::json b = group("bloom");
+    l.bloom = ReadBool(b, "enabled", l.bloom);
+    l.bloomIntensity = num(b, "intensity", l.bloomIntensity, 0.0f, 1.5f);
+    l.bloomThreshold = num(b, "threshold", l.bloomThreshold, 0.2f, 4.0f);
+    l.bloomConvolution = ReadBool(b, "convolution", l.bloomConvolution);
+    l.bloomLook.radius = num(b, "radius", l.bloomLook.radius, 0.0f, 1.0f);
+    l.bloomLook.blend = std::clamp(ReadInt(b, "blend", l.bloomLook.blend), 0, 1);
+    l.bloomLook.depthMask = num(b, "depthMask", l.bloomLook.depthMask, 0.0f, 1.0f);
+    l.bloomKernelPreset = std::clamp(ReadInt(b, "kernelPreset", l.bloomKernelPreset), 0, 4);
+    if (b.contains("kernel") && b["kernel"].is_object()) {
+        const nlohmann::json& kj = b["kernel"];
+        BloomKernel& k = l.bloomLook.kernel;
+        k.rays = std::clamp(ReadInt(kj, "rays", k.rays), 0, 16) & ~1;
+        k.rotation = num(kj, "rotation", k.rotation, 0.0f, 180.0f);
+        k.spikeLength = num(kj, "spikeLength", k.spikeLength, 0.0f, 1.0f);
+        k.spikeIntensity = num(kj, "spikeIntensity", k.spikeIntensity, 0.0f, 1.0f);
+        k.glowRadius = num(kj, "glowRadius", k.glowRadius, 0.0f, 1.0f);
+        k.glowIntensity = num(kj, "glowIntensity", k.glowIntensity, 0.0f, 1.0f);
+        k.dispersion = num(kj, "dispersion", k.dispersion, 0.0f, 1.0f);
+        k.anamorphic = num(kj, "anamorphic", k.anamorphic, 0.0f, 1.0f);
+    }
+    const nlohmann::json d = group("dof");
+    l.dof = ReadBool(d, "enabled", l.dof);
+    l.dofAperture = num(d, "aperture", l.dofAperture, 0.2f, 3.0f);
+    const nlohmann::json v = group("volumetric");
+    l.volumetric = ReadBool(v, "enabled", l.volumetric);
+    l.volumetricDensity = num(v, "density", l.volumetricDensity, 0.25f, 4.0f);
+    l.volumetricLightGain = num(v, "lightGain", l.volumetricLightGain, 0.0f, 8.0f);
+    l.volumetricAmbientGain = num(v, "ambientGain", l.volumetricAmbientGain, 0.0f, 2.0f);
+    l.volumetricRange = num(v, "range", l.volumetricRange, 0.0f, 1000.0f);
+    l.volumetricFull = ReadBool(v, "full", l.volumetricFull);
+    const nlohmann::json c = group("lut");
+    l.colorLut = ReadString(c, "id", l.colorLut);
+    l.lutIntensity = num(c, "intensity", l.lutIntensity, 0.0f, 1.0f);
+    return l;
 }
 
 } // namespace
@@ -679,6 +777,7 @@ bool SaveProject(const std::filesystem::path& file, const ProjectData& data, std
             }
             j["effects"] = std::move(effects);
         }
+        if (data.look) j["look"] = LookJson(*data.look);
         // Version 3: placed world entities (same track JSON as effects + "place").
         {
             nlohmann::json worlds = nlohmann::json::array();
@@ -1142,6 +1241,8 @@ bool LoadProject(const std::filesystem::path& file, ProjectData& out, std::strin
                 out.effects.push_back(std::move(e));
             }
         }
+
+        if (j.contains("look") && j["look"].is_object()) out.look = ReadLook(j["look"]);
 
         // Version 3: world entities. Missing keys keep defaults; malformed entries are skipped with a warning.
         if (version >= 3 && j.contains("worlds") && j["worlds"].is_array()) {

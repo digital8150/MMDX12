@@ -15,8 +15,8 @@
 // Temporal: gP0 = (history valid, current weight, previous nearZ, previous maxDistance), gP1 = (this frame's
 // maxDistance, numFog, sunVolumetric, radius), same gP2 / gP3. Integrate: gP0 = (maxDistance, 0, 0, 0), same gP3.
 #include "rt_common.hlsli"
+#include "pbr_common.hlsli"   // TraceShadowRayTinted: glass colours the shafts
 // light_cluster.hlsli reaches the cluster block through the bindless buffer table (rt_common.hlsli's gBindlessBuf).
-#define gPbrBuf gBindlessBuf
 #include "light_cluster.hlsli"
 #include "gobo.hlsli"   // S7b: spot gobos in the froxel injector
 #define VOL_GOBO 1      // volumetric_common.hlsli applies the spot gobos (the froxel pass has the bindless tables)
@@ -28,6 +28,7 @@ Texture3D<float4> gFroxelSrc : register(t0);       // CSFroxelLight output / the
 Texture3D<float4> gFroxelHistory : register(t1);   // the previous frame's temporally blended grid
 Texture2DArray<float> gShadowMap : register(t2);   // raster: sun cascades
 Texture2DArray<float> gSpotShadowMap : register(t3);   // raster: spot shadow slices
+Texture2D<float4> gSunTintMap : register(t4);   // raster: sunlight through glass (sun_tint.hlsli)
 RWTexture3D<float4> gFroxelOut : register(u0);
 
 // ---- visibility terms of volumetric_common.hlsli ---------------------------------------------
@@ -44,11 +45,12 @@ float CompareGather(Texture2DArray<float> map, float2 uv, float slice, float z) 
 #endif
 
 #include "volumetric_common.hlsli"
+#include "sun_tint.hlsli"
 
-float VolSunVisibility(float3 wp) {
+float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
 #ifdef VOL_RT_SHADOWS
-    return TraceShadowRay(wp, -gLightDir, 4000.0);
+    return TraceShadowRayTinted(wp, -gLightDir, 4000.0, 0xFFu, 0.012);   // one ray for a froxel: the glass read as wide as the sun
 #else
     float viewZ = mul(float4(wp, 1.0), gView).z;
     int c = viewZ < gCascadeSplits.x ? 0 : (viewZ < gCascadeSplits.y ? 1 : 2);
@@ -56,7 +58,9 @@ float VolSunVisibility(float3 wp) {
     float3 q = sp.xyz / sp.w;
     float2 suv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
     if (any(suv < 0.0) || any(suv > 1.0) || q.z > 1.0) return 1.0;
-    return CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    const float lit = CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    if (lit <= 0.0 || gSunShadowParams.w < 0.5) return lit;
+    return lit * SunGlassTintAir(gSunTintMap, gLinearClamp, suv, c, q.z);
 #endif
 }
 

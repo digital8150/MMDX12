@@ -85,6 +85,11 @@ void ResolveMmeObjectPair(const std::filesystem::path& path, std::filesystem::pa
 // ---------------------------------------------------------------------------
 
 namespace {
+void ClassicLook(ScreenLook& look) {   // --classic
+    look.ssao = look.ssr = look.bloom = look.bloomConvolution = look.autoLuminous = look.dof = look.volumetric = false;
+    look.colorLut.clear();
+}
+
 constexpr const char* kPtDebugNames[] = {"none", "raw", "history", "nan"};
 constexpr const char* kOfflineDebugNames[] = {"none", "raw", "samples", "error", "albedo", "normal"};
 struct LightDebugEntry { const char* name; uint32_t bit; };
@@ -277,6 +282,13 @@ AppOptions ParseCommandLine(int argc, wchar_t** argv) {
             else LOG_WARN("unknown --volumetric-mode value: %s (want froxel|march)", v.c_str());
         } else if (arg == L"--rtao-rays") {
             opt.rtaoRays = _wtoi(next().c_str());
+        } else if (arg == L"--rtgi") {
+            const std::string v = ToLowerAscii(WideToUtf8(next()));
+            if (v == "off" || v == "0") opt.rtgi = 0;
+            else if (v == "low" || v == "1") opt.rtgi = 1;
+            else if (v == "medium" || v == "2") opt.rtgi = 2;
+            else if (v == "high" || v == "3") opt.rtgi = 3;
+            else LOG_WARN("unknown --rtgi value: %s (want off|low|medium|high)", v.c_str());
         } else if (arg == L"--volumetric-ms") {
             opt.volumetricMs = _wtoi(next().c_str()) != 0 ? 1 : 0;
         } else if (arg == L"--bloom-conv") {
@@ -641,23 +653,14 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.dlssModel >= 0) settings_.dlssModel = std::clamp(options_.dlssModel, 0, 3);
     if (options_.dlssRayReconstruction >= 0) settings_.dlssRayReconstruction = options_.dlssRayReconstruction != 0;
     if (options_.frameGen >= 0) settings_.dlssFrameGen = options_.frameGen;
-    if (options_.dof >= 0) settings_.dof = options_.dof != 0;
-    if (options_.volumetric >= 0) settings_.volumetric = options_.volumetric != 0;
-    if (options_.volumetricDensity > 0.0f) settings_.volumetricDensity = std::clamp(options_.volumetricDensity, 0.25f, 4.0f);
+    if (options_.upscaler >= 0) settings_.studioUpscaler = settings_.upscaler;
+    if (options_.upscalerQuality >= 0)
+        settings_.studioResolution = settings_.upscalerQuality == 0 ? 100 : settings_.upscalerQuality <= 2 ? 67 : 50;
+    if (options_.frameGen >= 0) settings_.studioFrameGen = options_.frameGen;
+    ApplyLookOptions(settings_);
     if (options_.volumetricMode >= 0) settings_.volumetricMode = std::clamp(options_.volumetricMode, 0, 1);
     if (options_.rtaoRays >= 0) settings_.rtaoRays = std::clamp(options_.rtaoRays, 1, 64);
     if (options_.volumetricMs >= 0) settings_.volumetricMultiScatter = options_.volumetricMs != 0;
-    if (options_.bloomConv >= 0) settings_.bloomConvolution = options_.bloomConv != 0;
-    if (options_.bloomKernel >= 0) {
-        settings_.bloomKernelPreset = options_.bloomKernel;
-        settings_.bloomLook.kernel = BloomKernelPreset(options_.bloomKernel);
-    }
-    if (options_.bloomBlend >= 0) settings_.bloomLook.blend = options_.bloomBlend;
-    if (options_.bloomDepthMask >= 0.0f) settings_.bloomLook.depthMask = std::clamp(options_.bloomDepthMask, 0.0f, 1.0f);
-    if (options_.bloomIntensity >= 0.0f) settings_.bloomIntensity = std::clamp(options_.bloomIntensity, 0.0f, 1.5f);
-    if (options_.bloomThreshold >= 0.0f) settings_.bloomThreshold = std::clamp(options_.bloomThreshold, 0.2f, 4.0f);
-    if (options_.bloomRadius >= 0.0f) settings_.bloomLook.radius = std::clamp(options_.bloomRadius, 0.0f, 1.0f);
-    if (options_.autoLuminous >= 0) settings_.autoLuminous = options_.autoLuminous != 0;
     if (options_.screenLights >= 0) settings_.screenLights = options_.screenLights != 0;
     if (options_.motionLighting >= 0) settings_.motionLighting = options_.motionLighting != 0;
     if (options_.effectSet) settings_.effectStack = options_.effectStack;   // --effect, this run only
@@ -689,14 +692,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
         }
     }
     if (options_.classic) {   // --classic: vanilla-MMD look for this run only (never saved to the ini)
-        settings_.ssao = false;
-        settings_.ssr = false;
-        settings_.bloom = false;
-        settings_.bloomConvolution = false;
-        settings_.autoLuminous = false;
-        settings_.dof = false;
-        settings_.volumetric = false;
-        settings_.colorLut.clear();
+        ClassicLook(settings_);
         settings_.effectStack.clear();
         classicLighting_ = true;   // BuildFrameView: hard sun shadow, no rim light
         settings_.readOnly = true;  // a classic session never writes the ini (UI toggles save mid-run)
@@ -846,6 +842,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     // Studio work is never lost by closing the window: unsaved edits go to the recovery file, offered at the next
     // start (automated runs skip this, they would leave prompts behind for the next test).
     studioJobs_.clear();
+    StudioCommitLookEdit(true);
     if (studio_ && studio_->Dirty() && options_.quitAfterFrames == 0 && options_.uiScript.empty()) StudioAutosave(true, true);
     if (studioAutosave_.valid()) studioAutosave_.get();
     ShutdownMcp();
@@ -881,6 +878,9 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.upscaler >= 0) settings_.upscaler = persisted.upscaler;
     if (options_.upscalerQuality >= 0) settings_.upscalerQuality = persisted.upscalerQuality;
     if (options_.dlssModel >= 0) settings_.dlssModel = persisted.dlssModel;
+    if (options_.upscaler >= 0) settings_.studioUpscaler = persisted.studioUpscaler;
+    if (options_.upscalerQuality >= 0) settings_.studioResolution = persisted.studioResolution;
+    if (options_.frameGen >= 0) settings_.studioFrameGen = persisted.studioFrameGen;
     if (options_.dlssRayReconstruction >= 0) settings_.dlssRayReconstruction = persisted.dlssRayReconstruction;
     if (options_.frameGen >= 0) settings_.dlssFrameGen = persisted.dlssFrameGen;
     if (options_.dof >= 0) settings_.dof = persisted.dof;
@@ -888,6 +888,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.volumetricDensity > 0.0f) settings_.volumetricDensity = persisted.volumetricDensity;
     if (options_.volumetricMode >= 0) settings_.volumetricMode = persisted.volumetricMode;
     if (options_.rtaoRays >= 0) settings_.rtaoRays = persisted.rtaoRays;
+    if (options_.rtgi >= 0) settings_.rtgi = persisted.rtgi;
     if (options_.volumetricMs >= 0) settings_.volumetricMultiScatter = persisted.volumetricMultiScatter;
     if (options_.bloomConv >= 0) settings_.bloomConvolution = persisted.bloomConvolution;
     if (options_.bloomKernel >= 0) {
@@ -903,6 +904,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.screenLights >= 0) settings_.screenLights = persisted.screenLights;
     if (options_.motionLighting >= 0) settings_.motionLighting = persisted.motionLighting;
     if (!options_.lut.empty()) settings_.colorLut = persisted.colorLut;
+    if (lobbyVideoRenderer_ >= 0) settings_.video.renderer = lobbyVideoRenderer_;   // quit inside the studio
     if (options_.effectSet) settings_.effectStack = persisted.effectStack;   // --effect, that run only
     if (options_.worldSet) settings_.worldStack = persisted.worldStack;      // --world, that run only
     if (cliLookActive_) {   // --look, that run only
@@ -1354,6 +1356,8 @@ void App::RenderFrame() {
             BuildStudioFrameView(view);
             StudioAddQuadViews(view);
             studioGi = StudioGiActive();
+            // playback only: while editing, the held real frame would delay every drag
+            view.frameGen = studio_->playing && !studioGi && options_.capturePath.empty() && !ctx_.CapturePending();
         } else if (inScene) {
             const float frame = (float)(playTime_ * scene_->motionFps);
             UpdateScene(frame);
@@ -1386,8 +1390,7 @@ void App::RenderFrame() {
     // DLSS Frame Generation: copy the final (with UI) frame and generate the intermediate frames; EndFrame then
     // paces them (generated frames, then the held real frame). Captures always read the real frame.
     const bool frameGenPresented =
-        inScene && screen_ == Screen::Play && options_.capturePath.empty() && !ctx_.CapturePending() &&
-        renderer_.FrameGenEvaluate(cmd);
+        view.frameGen && options_.capturePath.empty() && !ctx_.CapturePending() && renderer_.FrameGenEvaluate(cmd);
 
     bool quit = false;
     bool sceneCapture = false;   // --capture-scene: read the final image once this frame is submitted
@@ -1425,7 +1428,8 @@ void App::RenderFrame() {
         for (int i = 0; i < n && i < 3; ++i) generated[i] = renderer_.FrameGenGeneratedFrame(i);
         // Even spacing over one rendered frame's wall time (the previous frames' rate).
         const float frameMs = ImGui::GetIO().Framerate > 1.0f ? 1000.0f / ImGui::GetIO().Framerate : 16.7f;
-        ctx_.EndFrameFrameGen(renderer_.Settings().vsync, n, generated, renderer_.FrameGenRealFrame(), frameMs);
+        ctx_.EndFrameFrameGen(renderer_.Settings().vsync, n, generated, renderer_.FrameGenRealFrame(), frameMs,
+                              renderer_.FrameGenWindow());
     } else {
         ctx_.EndFrame(renderer_.Settings().vsync);
     }
@@ -1837,6 +1841,45 @@ void App::SetThemeSetting(int theme) {
     themeDirty_ = true;
 }
 
+void App::ApplyLookOptions(ScreenLook& look) const {
+    if (options_.dof >= 0) look.dof = options_.dof != 0;
+    if (options_.volumetric >= 0) look.volumetric = options_.volumetric != 0;
+    if (options_.volumetricDensity > 0.0f) look.volumetricDensity = std::clamp(options_.volumetricDensity, 0.25f, 4.0f);
+    if (options_.rtgi >= 0) look.rtgi = options_.rtgi;
+    if (options_.bloomConv >= 0) look.bloomConvolution = options_.bloomConv != 0;
+    if (options_.bloomKernel >= 0) {
+        look.bloomKernelPreset = options_.bloomKernel;
+        look.bloomLook.kernel = BloomKernelPreset(options_.bloomKernel);
+    }
+    if (options_.bloomBlend >= 0) look.bloomLook.blend = options_.bloomBlend;
+    if (options_.bloomDepthMask >= 0.0f) look.bloomLook.depthMask = std::clamp(options_.bloomDepthMask, 0.0f, 1.0f);
+    if (options_.bloomIntensity >= 0.0f) look.bloomIntensity = std::clamp(options_.bloomIntensity, 0.0f, 1.5f);
+    if (options_.bloomThreshold >= 0.0f) look.bloomThreshold = std::clamp(options_.bloomThreshold, 0.2f, 4.0f);
+    if (options_.bloomRadius >= 0.0f) look.bloomLook.radius = std::clamp(options_.bloomRadius, 0.0f, 1.0f);
+    if (options_.autoLuminous >= 0) look.autoLuminous = options_.autoLuminous != 0;
+}
+
+void App::ApplyRunLook(ScreenLook& look) const {
+    ApplyLookOptions(look);
+    if (!options_.lut.empty()) look.colorLut = settings_.colorLut;   // resolved by RefreshColorLuts
+    if (cliLookActive_) {
+        AppSettings s = settings_;
+        static_cast<ScreenLook&>(s) = look;
+        ApplyLook(cliLook_, s, nullptr);
+        look = s;
+    }
+    if (options_.classic) ClassicLook(look);
+    look.shadows = true;   // the self-shadow track is the project's switch
+}
+
+ScreenLook App::StudioStartLook() const {
+    ScreenLook look = settings_;
+    look.shadows = look.ssao = look.ssr = true;
+    look.rtgi = std::max(look.rtgi, 2);
+    look.volumetricAnisotropy = -1.0f;   // the last play scene's
+    return look;
+}
+
 void App::ApplyGraphicsPreset(int preset) {
     settings_.graphicsPreset = preset;
     switch (preset) {
@@ -1874,20 +1917,22 @@ std::vector<EffectStackEntry> App::UsableEffectStack() const {
 }
 
 void App::ApplyRenderSettings() {
+    const ScreenLook& look = Look();
+    appliedLook_ = look;
     RenderSettings rs = renderer_.Settings();
     rs.msaaSamples = settings_.msaa;
     rs.renderScale = settings_.renderScale;
     rs.vsync = settings_.vsync;
-    rs.drawEdges = settings_.drawEdges;
-    rs.shadows = settings_.shadows;
+    rs.drawEdges = look.drawEdges;
+    rs.shadows = look.shadows;
     rs.shadowMapSize = (uint32_t)settings_.shadowMapSize;
-    rs.ssao = settings_.ssao;
-    rs.ssr = settings_.ssr;
-    rs.bloom = settings_.bloom;
-    rs.autoLuminous = settings_.autoLuminous;
+    rs.ssao = look.ssao;
+    rs.ssr = look.ssr;
+    rs.bloom = look.bloom;
+    rs.autoLuminous = look.autoLuminous;
     rs.screenLights = settings_.screenLights;
     rs.taa = settings_.taa;
-    rs.exposure = settings_.exposure;
+    rs.exposure = look.exposure;
     rs.renderPath = (RenderPath)settings_.renderPath;
     rs.pbrDebug = (PbrDebug)std::clamp(options_.pbrDebug, 0, 7);
     rs.ptDebug = (PtDebug)std::clamp(options_.ptDebug, 0, 3);
@@ -1900,20 +1945,38 @@ void App::ApplyRenderSettings() {
     rs.dlssModel = (DlssModel)settings_.dlssModel;
     rs.dlssRayReconstruction = settings_.dlssRayReconstruction;
     rs.rtaoRays = (uint32_t)settings_.rtaoRays;
+    rs.rtgiPaths = look.rtgi <= 0 ? 0u : 1u << (look.rtgi - 1);   // 1, 2, 4
+    rs.rtgiCutPaths = 8;
+    rs.rtgiBounces = 2;
     rs.ptSamples = (uint32_t)settings_.ptSamples;
     rs.ptBounces = (uint32_t)settings_.ptBounces;
-    rs.dof = settings_.dof;
-    rs.dofAperture = settings_.dofAperture;
-    rs.volumetric = settings_.volumetric || stageFogVolumetric_;
-    rs.volumetricDensity = settings_.volumetricDensity;
+    rs.dof = look.dof;
+    rs.dofAperture = look.dofAperture;
+    rs.volumetric = look.volumetric || (stageFogVolumetric_ && !studio_);
+    rs.volumetricDensity = look.volumetricDensity;
     rs.volumetricMode = settings_.volumetricMode;
     rs.volumetricMultiScatter = settings_.volumetricMultiScatter;
-    rs.volumetricAnisotropy = settings_.volumetricAnisotropy;
-    rs.bloomConvolution = settings_.bloomConvolution;
-    rs.bloomIntensity = settings_.bloomIntensity;
-    rs.bloomThreshold = settings_.bloomThreshold;
-    rs.bloomLook = settings_.bloomLook;
-    rs.lutIntensity = settings_.lutIntensity;
+    rs.volumetricAnisotropy = look.volumetricAnisotropy;
+    rs.bloomConvolution = look.bloomConvolution;
+    rs.bloomIntensity = look.bloomIntensity;
+    rs.bloomThreshold = look.bloomThreshold;
+    rs.bloomLook = look.bloomLook;
+    rs.lutIntensity = look.lutIntensity;
+    if (studio_) {
+        // The studio viewport shows what the outputs will: full quality whatever play mode's graphics settings are. Its
+        // own speed settings change the resolution only (with an upscaler, its input); Unlit / Wireframe are the fast views.
+        rs.msaaSamples = std::max(4, settings_.msaa);
+        rs.shadowMapSize = 4096;
+        rs.taa = false;
+        rs.renderScale = (float)settings_.studioResolution / 100.0f;
+        rs.upscaler = (UpscalerKind)settings_.studioUpscaler;
+        rs.upscalerQuality = settings_.studioResolution >= 100 ? UpscalerQuality::NativeAA
+                             : settings_.studioResolution >= 67 ? UpscalerQuality::Quality
+                                                                : UpscalerQuality::Performance;
+        rs.frameGen = settings_.studioFrameGen;
+        rs.rtaoRays = std::max(8u, rs.rtaoRays);
+        rs.ptBounces = std::max(4u, rs.ptBounces);
+    }
     // effect packs (the shader screens edit them); while the studio is open, the project's own stack evaluated at the
     // playhead (keyed parameters, docs/effect_ecosystem.md), as the MME post stack below
     rs.packEffects = UsableEffectStack();
@@ -1974,16 +2037,16 @@ void App::RefreshColorLuts() {
 }
 
 void App::ApplyColorLut() {
-    if (settings_.colorLut == appliedLut_) return;
-    appliedLut_ = settings_.colorLut;
+    if (Look().colorLut == appliedLut_) return;
+    appliedLut_ = Look().colorLut;
     const ColorLutEntry* entry = nullptr;
     for (const ColorLutEntry& e : luts_) {
-        if (e.id == settings_.colorLut) {
+        if (e.id == Look().colorLut) {
             entry = &e;
             break;
         }
     }
-    if (settings_.colorLut.empty() || !entry) {
+    if (Look().colorLut.empty() || !entry) {
         renderer_.SetColorLut(nullptr);
         return;
     }
@@ -2211,6 +2274,7 @@ void App::PollLoad() {
     rs.shadowMapSize = 2048;
     rs.ssao = true;
     rs.ssr = true;
+    rs.rtgiPaths = 0;   // the leaderboard's RT scores are without traced GI
     rs.bloom = true;
     rs.taa = false;
     rs.exposure = 1.0f;
@@ -2918,18 +2982,17 @@ void App::BuildFrameView(float frame, FrameView& view) {
         // S9: a stage's environment.fog drives the haze's tint, density and height falloff while the stage is loaded; the
         // user's volumetric switch still decides whether the pass runs at all (the anisotropy is a render setting, set
         // when the scene loads).
-        if (const StageFog& fog = scene_->stage->Manifest()->environment.fog; fog.present) {
-            view.light.volumetricSigma0 = std::max(fog.density, 0.0f);
-            view.light.volumetricColor = fog.color;
-            view.light.volumetricFalloff = std::max(fog.heightFalloff, 0.0f);
-            view.light.volumetricAnisotropy = std::clamp(fog.anisotropy, -0.9f, 0.95f);
-            view.light.volumetricRadius = fog.radius;
-        }
+        ApplyStageFog(scene_->stage->Fog(), view.light);
     } else {
         // "스테이지 조명" without a stage rig (or a classic stage): the Studio preset, as before.
         BuildLighting(preset == LightingPreset::Stage ? LightingPreset::Studio : preset, playTime_, focus, view.light);
         ApplyHazeGains(view.light, settings_.volumetricLightGain, settings_.volumetricAmbientGain);
     }
+    // the roof is the stage's, whatever lights the user picked (as in the studio)
+    if (scene_->stage && scene_->stage->Valid() && screen_ != Screen::BenchRun)
+        view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
+    // the benchmark keeps the fixed sun shadow range of every earlier version (scores stay comparable)
+    if (screen_ == Screen::BenchRun) view.shadowDistance = RenderSettings{}.shadowDistance;
     if (settings_.volumetricRange >= 50.0f) view.light.volumetricRadius = settings_.volumetricRange;   // "안개 범위"
     // --classic: vanilla-MMD shading (plain toon key light): a hard-edged sun shadow, no rim / specular rim light
     if (classicLighting_) {

@@ -20,8 +20,23 @@ using namespace ui;
 
 // ---- shared screen-effect block (the play panel's 효과 tab and the lobby 세부 tab) -----------------------------------
 
+// Real-time GI of the ray-traced path: shown only where that path draws (the lobby / play panel and the studio's effects).
+bool App::DrawRtgiControl(float width) {
+    SectionLabel(Tr("실시간 전역 조명"));
+    const char* labels[] = {Tr("끔"), Tr("낮음"), Tr("보통"), Tr("높음")};
+    int v = std::clamp(Look().rtgi, 0, 3);
+    if (!Segmented("##rtgi", labels, 4, &v, width / Dpi(), 34.0f)) return false;
+    Look().rtgi = v;
+    return true;
+}
+
 void App::DrawScreenEffectControls(float width) {
     const float chipW = (width / Dpi() - 8.0f) * 0.5f;
+    bool fx = false;
+    if (settings_.renderPath == 1) {
+        fx |= DrawRtgiControl(width);
+        Gap(14.0f);
+    }
     // bloom / auto-luminous leave the named graphics presets (as the lobby's toggles do); the rest is per-effect.
     bool preset = false;
     preset |= Switch("##bloom", Tr("블룸"), &settings_.bloom);
@@ -31,7 +46,7 @@ void App::DrawScreenEffectControls(float width) {
                      Tr("AutoLuminous 규격 재질의 자체 발광"));
     Gap(14.0f);
     SectionLabel(Tr("효과"));
-    bool fx = bloomFx;
+    fx |= bloomFx;
     fx |= Switch("##dof", Tr("피사계 심도"), &settings_.dof, Tr("캐릭터에 초점을 맞추고 배경을 흐림"));
     if (settings_.dof) { Gap(6.0f); fx |= SliderRow("##dofap", Tr("조리개"), &settings_.dofAperture, 0.2f, 3.0f, "%.2f"); Gap(6.0f); }
     // S9: a fog stage turns the haze on for its scene (stageFogVolumetric_); switching it here is the user's choice.
@@ -175,63 +190,64 @@ void App::DrawScreenEffectControls(float width) {
 // Bloom detail rows shared by the play panel's 효과 tab / the lobby 세부 tab (DrawScreenEffectControls) and the studio
 // effects panel (DrawStudioEffectsPanel). Only drawn while bloom is on; the convolution switch lives here too.
 void App::DrawBloomControls(float width, bool* changed) {
-    if (!settings_.bloom) return;
+    ScreenLook& look = Look();
+    if (!look.bloom) return;
     bool c = false;
-    c |= SliderRow("##bloomint", Tr("세기"), &settings_.bloomIntensity, 0.0f, 1.5f, "%.2f");
-    c |= SliderRow("##bloomthr", Tr("임계값"), &settings_.bloomThreshold, 0.2f, 4.0f, "%.2f");
+    c |= SliderRow("##bloomint", Tr("세기"), &look.bloomIntensity, 0.0f, 1.5f, "%.2f");
+    c |= SliderRow("##bloomthr", Tr("임계값"), &look.bloomThreshold, 0.2f, 4.0f, "%.2f");
     const char* blendLabels[] = {Tr("더하기"), Tr("에너지 보존")};
     const char* blendTips[2] = {nullptr, Tr("빛의 총량을 지키며 번짐 · 화면이 뿌옇게 밝아지지 않음")};
     {
-        int blend = std::clamp(settings_.bloomLook.blend, 0, 1);
+        int blend = std::clamp(look.bloomLook.blend, 0, 1);
         if (Segmented("##bloomblend", blendLabels, 2, &blend, width / Dpi(), 34.0f, nullptr, nullptr, blendTips)) {
-            settings_.bloomLook.blend = blend;
+            look.bloomLook.blend = blend;
             c = true;
         }
     }
-    c |= SliderRow("##bloomdepth", Tr("깊이 마스크"), &settings_.bloomLook.depthMask, 0.0f, 1.0f, "%.2f");
-    if (!settings_.bloomConvolution)
-        c |= SliderRow("##bloomrad", Tr("반경"), &settings_.bloomLook.radius, 0.0f, 1.0f, "%.2f");
-    c |= Switch("##bloomconv", Tr("컨볼루션 블룸"), &settings_.bloomConvolution, Tr("FFT 스타버스트 블룸"));
-    if (settings_.bloomConvolution) {
+    c |= SliderRow("##bloomdepth", Tr("깊이 마스크"), &look.bloomLook.depthMask, 0.0f, 1.0f, "%.2f");
+    if (!look.bloomConvolution)
+        c |= SliderRow("##bloomrad", Tr("반경"), &look.bloomLook.radius, 0.0f, 1.0f, "%.2f");
+    c |= Switch("##bloomconv", Tr("컨볼루션 블룸"), &look.bloomConvolution, Tr("FFT 스타버스트 블룸"));
+    if (look.bloomConvolution) {
         Gap(6.0f);
         const char* kernelLabels[] = {Tr("시네마"), Tr("별빛"), Tr("글로우"), Tr("아나모픽")};
-        int preset = settings_.bloomKernelPreset >= 0 && settings_.bloomKernelPreset < kBloomKernelPresets
-                         ? settings_.bloomKernelPreset
+        int preset = look.bloomKernelPreset >= 0 && look.bloomKernelPreset < kBloomKernelPresets
+                         ? look.bloomKernelPreset
                          : -1;   // custom: no segment highlighted
         if (Segmented("##bloomkernel", kernelLabels, kBloomKernelPresets, &preset, width / Dpi(), 34.0f)) {
-            settings_.bloomLook.kernel = BloomKernelPreset(preset);
-            settings_.bloomKernelPreset = preset;
+            look.bloomLook.kernel = BloomKernelPreset(preset);
+            look.bloomKernelPreset = preset;
             c = true;
         }
         Gap(4.0f);
         if (ImGui::TreeNodeEx(Tr("커널 세부"))) {
             bool k = false;
-            int rays = settings_.bloomLook.kernel.rays;
+            int rays = look.bloomLook.kernel.rays;
             float raysF = (float)rays;
             if (SliderRow("##bloomrays", Tr("빛줄기 수"), &raysF, 0.0f, 16.0f, "%.0f")) {
                 rays = (int)std::lround(raysF) & ~1;   // even (two rays per line through the centre)
                 rays = std::clamp(rays, 0, 16);
-                if (rays != settings_.bloomLook.kernel.rays) {
-                    settings_.bloomLook.kernel.rays = rays;
+                if (rays != look.bloomLook.kernel.rays) {
+                    look.bloomLook.kernel.rays = rays;
                     k = true;
                 }
             }
-            k |= SliderRow("##bloomrot", Tr("회전"), &settings_.bloomLook.kernel.rotation, 0.0f, 180.0f, "%.0f°");
-            k |= SliderRow("##bloomspikel", Tr("빛줄기 길이"), &settings_.bloomLook.kernel.spikeLength, 0.0f, 1.0f, "%.2f");
-            k |= SliderRow("##bloomspikei", Tr("빛줄기 세기"), &settings_.bloomLook.kernel.spikeIntensity, 0.0f, 1.0f, "%.2f");
-            k |= SliderRow("##bloomglowr", Tr("글로우 반경"), &settings_.bloomLook.kernel.glowRadius, 0.0f, 1.0f, "%.2f");
-            k |= SliderRow("##bloomglowi", Tr("글로우 세기"), &settings_.bloomLook.kernel.glowIntensity, 0.0f, 1.0f, "%.2f");
-            k |= SliderRow("##bloomdisp", Tr("색 분산"), &settings_.bloomLook.kernel.dispersion, 0.0f, 1.0f, "%.2f");
-            k |= SliderRow("##bloomanam", Tr("아나모픽"), &settings_.bloomLook.kernel.anamorphic, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomrot", Tr("회전"), &look.bloomLook.kernel.rotation, 0.0f, 180.0f, "%.0f°");
+            k |= SliderRow("##bloomspikel", Tr("빛줄기 길이"), &look.bloomLook.kernel.spikeLength, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomspikei", Tr("빛줄기 세기"), &look.bloomLook.kernel.spikeIntensity, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomglowr", Tr("글로우 반경"), &look.bloomLook.kernel.glowRadius, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomglowi", Tr("글로우 세기"), &look.bloomLook.kernel.glowIntensity, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomdisp", Tr("색 분산"), &look.bloomLook.kernel.dispersion, 0.0f, 1.0f, "%.2f");
+            k |= SliderRow("##bloomanam", Tr("아나모픽"), &look.bloomLook.kernel.anamorphic, 0.0f, 1.0f, "%.2f");
             if (k) {
-                settings_.bloomKernelPreset = 4;   // custom
+                look.bloomKernelPreset = 4;   // custom
                 c = true;
             }
             if (Button("##bloomreset", Tr("기본값"), nullptr, ButtonKind::Ghost)) {
-                settings_.bloomLook = BloomLook{};
-                settings_.bloomIntensity = 0.35f;
-                settings_.bloomThreshold = 1.1f;
-                settings_.bloomKernelPreset = 0;
+                look.bloomLook = BloomLook{};
+                look.bloomIntensity = 0.35f;
+                look.bloomThreshold = 1.1f;
+                look.bloomKernelPreset = 0;
                 c = true;
             }
             ImGui::TreePop();

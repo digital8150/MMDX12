@@ -8,6 +8,7 @@
 //     gP2 = (per-image seed, ambient scale, pointBoost, tint.b), gP3 = (numFogVolumes, sun volumetric share, tint.rg)
 //   CSVolBlur: t0 gbuffer, t1 src (half resolution), u0 out; gP0.xy = integer pixel direction
 #include "rt_common.hlsli"
+#include "pbr_common.hlsli"   // TraceShadowRayTinted: glass colours the shafts
 #include "gobo.hlsli"   // S7b: spot gobos in the medium
 #define VOL_GOBO 1      // volumetric_common.hlsli applies the spot gobos (the offline march has the bindless tables)
 cbuffer PassCB : register(b1) { float4 gP0; float4 gP1; float4 gP2; float4 gP3; };
@@ -18,9 +19,9 @@ RWTexture2D<float4> gOut : register(u0);
 
 #include "volumetric_common.hlsli"
 
-float VolSunVisibility(float3 wp) {
+float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
-    return TraceShadowRay(wp, -gLightDir, 4000.0);
+    return TraceShadowRayTinted(wp, -gLightDir, 4000.0, 0xFFu);
 }
 
 float VolSpotVisibility(VolLight l, float3 wp) {

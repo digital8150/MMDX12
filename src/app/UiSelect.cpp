@@ -1634,7 +1634,7 @@ void App::DrawSelect() {
                     settings_.msaa = mi == 0 ? 1 : mi == 1 ? 2 : mi == 2 ? 4 : 8;
                     changed = true;
                 }
-                if (settings_.renderPath == 1) {
+                if (settings_.renderPath == 1 && settings_.rtgi == 0) {   // the traced GI carries its own occlusion
                     Gap(14.0f);
                     SectionLabel(Tr("RTAO 광선 수"));
                     const char* rays[] = {"4", "8", "16"};

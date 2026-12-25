@@ -222,6 +222,9 @@ struct StudioDoc {
     // the play-mode stack (RenderSettings::packEffects) and offline renders use it. Saved in the project.
     std::vector<StudioEffect> effects;
     uint32_t nextEffectUid = 1;
+    // The project's screen effects: the viewport and every output read them (App::Look), play mode has its own.
+    // Edits go through LookCommand. Saved in the project.
+    ScreenLook look;
     // Version 3: world entities (StudioWorld above), keyable like effects. Saved in the project.
     std::vector<StudioWorld> worlds;
     uint32_t nextWorldUid = 1;
@@ -497,6 +500,22 @@ private:
     StudioDoc& doc_;
     std::string name_;
     std::vector<StudioEffect> before_, after_;
+};
+
+// Changes the project's screen effects (undoable): one step per switch or slider drag.
+class LookCommand : public Command {
+public:
+    LookCommand(StudioDoc& doc, std::string name, ScreenLook before, ScreenLook after)
+        : doc_(doc), name_(std::move(name)), before_(std::move(before)), after_(std::move(after)) {}
+    void Do() override { doc_.look = after_; }
+    void Undo() override { doc_.look = before_; }
+    std::string Name() const override { return name_; }
+    size_t Bytes() const override { return sizeof(*this) + name_.size(); }
+
+private:
+    StudioDoc& doc_;
+    std::string name_;
+    ScreenLook before_, after_;
 };
 
 // Adds, removes, reorders or edits world entities (undoable): holds the whole list before and after.
@@ -784,6 +803,8 @@ struct StudioPackage {
     std::vector<MmePostEntry> mmePost;
     // Version 3: the project's own effect stack (StudioEffects.h).
     std::vector<StudioEffect> effects;
+    // The project's screen effects (absent: a file saved before they were part of it, a new project).
+    std::optional<ScreenLook> look;
     // Version 3: the project's world entities (StudioWorld).
     std::vector<StudioWorld> worlds;
     // Version 4: the project's MMDX stage entities (StudioStage; a version <= 3 file's part variants become these).

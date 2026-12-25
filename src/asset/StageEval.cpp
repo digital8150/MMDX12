@@ -146,7 +146,7 @@ StageEvalResult EvaluateStage(const StageManifest& manifest, const std::string& 
             result.warnings.push_back("cue track for unknown param \"" + cue.param + "\"");
             continue;
         }
-        if (skipCues.count(cue.param)) continue;
+        if (skipCues.count(cue.param) || !cue.RunsIn(variant ? variant->id : std::string())) continue;
         StageValue value;
         if (SampleStageCue(cue, *p, timeSeconds, value)) result.params[cue.param] = ClampStageParamValue(*p, value);
     }

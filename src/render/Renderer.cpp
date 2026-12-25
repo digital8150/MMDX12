@@ -190,6 +190,10 @@ bool Renderer::Initialize(Dx12Context& ctx, const std::filesystem::path& shaderD
     passes_.push_back(std::make_unique<MmeOffscreenPass>());
     // S7c: the clustered light cull (a no-op unless the frame has more than kClusterMinLights lights)
     passes_.push_back(std::make_unique<LightCullPass>());
+    // Real-time GI: before the scene pass, whose shaders read it (a no-op unless RenderSettings::rtgiPaths is set)
+    auto* rtgiPass = new RtgiPass();
+    rtgiPass_ = rtgiPass;
+    passes_.push_back(std::unique_ptr<RtgiPass>(rtgiPass));
     auto* scenePass = new ScenePass();
     scenePass_ = scenePass;   // S5: the stage screen camera feeds draw through it (owned by passes_)
     passes_.push_back(std::unique_ptr<ScenePass>(scenePass));
@@ -1028,8 +1032,10 @@ void Renderer::UpdateMirrors(ID3D12GraphicsCommandList* cmd, const FrameView& vi
             // projected size: world area x foreshortening / distance^2
             const float dist = std::max(XMVectorGetX(XMVector3Length(XMVectorSubtract(c, eye))), 1.0f);
             const float face = std::fabs(XMVectorGetX(XMVector3Dot(n, XMVector3Normalize(XMVectorSubtract(eye, c)))));
-            // #31: a glass plane reflects only its Fresnel share, so a mirror of similar size wins the slot
-            const float score = p.area * scale * scale * std::max(face, 0.05f) / (dist * dist) * (p.glass ? 0.25f : 1.0f);
+            // #31: a glass plane reflects only its Fresnel share and keeps the sky without a slot, while a mirror
+            // without one is a flat plate of its tint: a mirror that is more than a speck goes before any glass
+            float score = p.area * scale * scale * std::max(face, 0.05f) / (dist * dist);
+            if (!p.glass && score > 1e-3f) score += 1e3f;
             if (candCount < kMaxMirrorPlanes) {
                 cand[candCount].plane = {XMVectorGetX(n), XMVectorGetY(n), XMVectorGetZ(n),
                                          -XMVectorGetX(XMVector3Dot(n, c))};
@@ -1123,6 +1129,28 @@ void Renderer::EnsureShadowMap(uint32_t size) {
                                   L"shadow.spots", 1, kSpotShadowSlices);
 }
 
+void Renderer::EnsureSunTint(const FrameView& view) {
+    if (targets_.sunTint || !ctx_) return;
+    bool glass = false;
+    for (const GpuModel* m : view.models) glass |= m && CastsSunTint(*m);
+    if (!glass) return;
+    // The lead of a window stays sharp in the depth map; the sun's disc blurs the colours wider than a texel of this.
+    constexpr uint32_t kTile = 1024;
+    const float white[4] = {1, 1, 1, 1};
+    if (!targets_.sunTint.Create(*ctx_, kTile * kShadowCascades, kTile, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                 L"shadow.sunTint", 1, 1, white)) {
+        targets_.sunTint.Release(*ctx_);   // Create may leave the resource without its views; the next frame tries again
+        return;
+    }
+    if (targets_.sunTintSrv == DescriptorHeap::kInvalid) targets_.sunTintSrv = ctx_->SrvHeap().Allocate(1);
+    if (targets_.sunTintSrv == DescriptorHeap::kInvalid) {
+        targets_.sunTint.Release(*ctx_);
+        return;
+    }
+    targets_.sunTint.WriteSrv(ctx_->Device(), ctx_->SrvHeap().Cpu(targets_.sunTintSrv));
+}
+
 void Renderer::EnsurePointShadowMap(const LightParams& light, bool offscreen) {
     const uint32_t count = PointShadowsWanted(settings_, EffectivePath(), offscreen)
                                ? PointShadowCount(light, kMaxPunctualLights) : 0;
@@ -1195,6 +1223,27 @@ void Renderer::ReleaseTargets() {
     targets_.msaa = 1;
 }
 
+// How far from the eye the sun's cascades reach. What lies past them is drawn fully lit, so a wide shot lost the
+// performers' shadows and the inside of a closed stage turned into open sunlight: the reach follows the performers, and
+// on a stage of the MMDX format it takes in the set behind them too. A close shot of another stage keeps `base`.
+static float SunShadowReach(const FrameView& view, float base) {
+    const DirectX::XMVECTOR eye = DirectX::XMLoadFloat3(&view.camera.eye);
+    float performers = -1.0f;
+    bool pbrStage = false;
+    for (const GpuModel* m : view.models) {
+        if (!m) continue;
+        if (m->Role() == ModelRole::Stage) pbrStage |= m->HasPbrRecords() && m->HasPbr();
+        if (m->Role() != ModelRole::Character) continue;
+        DirectX::XMFLOAT3 c;
+        float r = 0.0f;
+        if (!m->LiveBoundingSphere(c, r)) continue;
+        const float d = DirectX::XMVectorGetX(DirectX::XMVector3Length(DirectX::XMVectorSubtract(DirectX::XMLoadFloat3(&c), eye)));
+        performers = std::max(performers, d + r);
+    }
+    if (performers < 0.0f) performers = DirectX::XMVectorGetX(DirectX::XMVector3Length(eye));   // an empty stage: its centre
+    return std::clamp(performers + (pbrStage ? 480.0f : 60.0f), base, 1000.0f);
+}
+
 void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h, bool offscreen, SceneConstants& sc) {
     const CameraParams& cam = view.camera;
     const float aspect = (float)w / (float)h;
@@ -1238,7 +1287,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     XMVECTOR L = XMVector3Normalize(XMLoadFloat3(&view.light.direction));
     const uint32_t mapSize = targets_.shadowMap ? targets_.shadowMap.width : 2048;
     const float n = cam.nearZ;
-    const float f = std::max(n + 1.0f, std::min(view.shadowDistance > 0.0f ? view.shadowDistance : settings_.shadowDistance, cam.farZ));
+    const float f = std::max(n + 1.0f, std::min(view.shadowDistance > 0.0f ? view.shadowDistance : SunShadowReach(view, settings_.shadowDistance), cam.farZ));
     float splits[kShadowCascades + 1];
     for (uint32_t i = 0; i <= kShadowCascades; ++i) {
         const float p = (float)i / kShadowCascades;
@@ -1307,6 +1356,11 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.shadowParams = {1.0f / mapSize, 1.2f, 1.6f, sunShadowsOff ? 1.0f : 0.0f};  // w: path tracer sun shadows off
     sc.cascadeTexel = {texel[0], texel[1], texel[2], back};
     sc.sunShadowParams = {(float)(uint8_t)view.light.sunShadow, view.light.sunShadowSoftness, view.light.sunShadowDensity, 0.0f};
+    if (targets_.sunTint && SunCascadesWanted(settings_, view, EffectivePath(), offscreen)) {
+        bool glass = false;
+        for (const GpuModel* m : view.models) glass |= m && CastsSunTint(*m);
+        if (glass) sc.sunShadowParams.w = 1.0f + (float)targets_.sunTintSrv;
+    }
     sc.sunShadowColor = {view.light.sunShadowColor.x, view.light.sunShadowColor.y, view.light.sunShadowColor.z, 0.0f};
     uint32_t pointCount = 0;
     if (targets_.pointShadowMap && PointShadowsWanted(settings_, EffectivePath(), offscreen)) {
@@ -1365,7 +1419,8 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.skyEnvParams = {(float)(int32_t)DescriptorHeap::kInvalid, (float)kSkyEnvW, (float)kSkyEnvH, 0.0f};
     sc.floorGloss = (settings_.ssr || EffectivePath() == RenderPath::PathTraced) ? settings_.floorGloss : 0.0f;
     sc.rimColor = lp.rimColor;
-    sc.fog = settings_.fog;
+    // a stage with physical shade has a roof and its own air (environment.fog): no outdoor haze on its walls
+    sc.fog = view.light.physicalStageShade ? 0.0f : settings_.fog;
     sc.viewportSize = {(float)w, (float)h};
     sc.edgeScale = (float)h / 1080.0f;
     sc.transparentBg = (settings_.transparentBackground || settings_.exportAlpha) ? 1.0f : 0.0f;
@@ -1377,7 +1432,8 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     // AutoLuminous (そぼろ): the global glow switch (settings_.autoLuminous) reaches every path through SceneConstants.
     // y = RT glass reflections traced in the scene PS (reflections on, RayTraced path)
     sc.autoLumParams = {settings_.autoLuminous ? 1.0f : 0.0f,
-                        (settings_.ssr && EffectivePath() == RenderPath::RayTraced) ? 1.0f : 0.0f, 0.0f, 0.0f};
+                        (settings_.ssr && EffectivePath() == RenderPath::RayTraced) ? 1.0f : 0.0f,
+                        view.light.physicalStageShade ? 1.0f : 0.0f, 0.0f};
     // The DXR scene shaders read shading as 0 (Lit): RayTraced / PathTraced ignore the setting.
     // The quad view's extra views get their own shading from their SceneConstants below.
     uint32_t shading = (EffectivePath() == RenderPath::Raster) ? (uint32_t)settings_.shading : 0u;
@@ -1393,6 +1449,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.goboParams = {-1.0f, 0.0f, 0.0f, 0.0f};         // S7b: no gobos unless RecordScene filled the table
     // S8b: no screen lights unless RecordScene filled the table (a feed / extra view / RenderToImage keeps -1)
     sc.screenLightParams = {-1.0f, 0.0f, -1.0f, 0.0f};
+    sc.rtgiParams = {-1.0f, -1.0f, 0.0f, 0.0f};   // RecordScene sets it for the ray-traced main view
 }
 
 uint32_t Renderer::FillGpuLights(const LightParams& light, GpuLight* out, const std::vector<int>* spotSlices,
@@ -1784,6 +1841,7 @@ void Renderer::UpdateEmissiveTable(uint32_t cbSlot) {
 void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t w, uint32_t h,
                            uint32_t cbSlot, uint64_t frame, bool offscreen) {
     EnsurePointShadowMap(view.light, offscreen);
+    EnsureSunTint(view);
     DrainMmeForget();
     SceneConstants sc{};
     FillSceneConstants(view, w, h, offscreen, sc);
@@ -1903,6 +1961,8 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
     if (rt) {
         UpdateEmissiveTable(cbSlot);
         sc.emissiveParams = emissiveParams_;
+        if (rtgiPass_ && path == RenderPath::RayTraced && settings_.rtgiPaths > 0)
+            sc.rtgiParams = rtgiPass_->Prepare(*ctx_, targets_);
         memcpy(sceneCbMapped_ + (size_t)cbSlot * kSceneCbSize, &sc, sizeof(sc));
     }
     const bool quad = !offscreen && !view.extraViews.empty() && path == RenderPath::Raster;
@@ -2108,7 +2168,17 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
         if (frameGen_) frameGen_->SetActive(*ctx_, false);   // toggled off / left the play scene: free the feature
     }
 
-    for (auto& pass : passes_) pass->Execute(pc);
+    if (offscreen) {
+        for (auto& pass : passes_) pass->Execute(pc);
+    } else {
+        passTimer_.Begin(*ctx_, ctx_->FrameSlot(), passes_.size());
+        for (uint32_t i = 0; i < passes_.size(); ++i) {
+            passTimer_.Mark(cmd, i);
+            passes_[i]->Execute(pc);
+        }
+        passTimer_.Mark(cmd, (uint32_t)passes_.size());
+        passTimer_.End(cmd, passes_);
+    }
 
     if (!offscreen) {
         prevViewProj_ = sc.viewProjNoJitter;
@@ -2269,6 +2339,7 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
     // Background AVI (背景AVI): update the screen.bmp texture before anything draws models.
     if (screenVideo_) screenVideo_->Update(*ctx_, cmd, view);
     RecordScene(cmd, view, w, h, slot, ctx_->FrameNumber(), false);
+    FitInArea(area, (float)outW, (float)outH, presentRect_);
     if (frameGenPending_) FrameGenCopyHudless(cmd);
 
     cmd->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
@@ -2281,7 +2352,6 @@ void Renderer::Render(ID3D12GraphicsCommandList* cmd, const FrameView& view) {
         targets_.uiBackdrop->WriteSrv(ctx_->Device(), ctx_->SrvHeap().Cpu(backdropSrv_));
         backdropSrvRes_ = targets_.uiBackdrop->res.Get();
     }
-    FitInArea(area, (float)outW, (float)outH, presentRect_);
     sceneVisible_ = !settings_.headless;
     hasFinal_ = true;
 }
@@ -2630,7 +2700,15 @@ const char* Renderer::FrameGenReason() const { return frameGen_ ? frameGen_->Rea
 void Renderer::FrameGenCopyHudless(ID3D12GraphicsCommandList* cmd) {
     if (!frameGen_ || !frameGenPending_ || !ctx_) return;
     // The back buffer is in RENDER_TARGET state right now (RenderPass contract).
-    frameGen_->CopyHudless(*ctx_, cmd, ctx_->BackBuffer());
+    frameGenRegion_ = {0, 0, ctx_->Width(), ctx_->Height()};
+    if (settings_.viewportW > 0 && settings_.viewportH > 0) {   // the studio viewport
+        FrameGenRegion& r = frameGenRegion_;
+        r.x = std::min((uint32_t)std::max(0.0f, std::round(presentRect_[0])), r.width - 1);
+        r.y = std::min((uint32_t)std::max(0.0f, std::round(presentRect_[1])), r.height - 1);
+        r.width = std::clamp((uint32_t)std::round(presentRect_[2]), 1u, r.width - r.x);
+        r.height = std::clamp((uint32_t)std::round(presentRect_[3]), 1u, r.height - r.y);
+    }
+    frameGen_->CopyHudless(*ctx_, cmd, ctx_->BackBuffer(), frameGenRegion_);
 }
 
 bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
@@ -2640,7 +2718,7 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
     if (ctx_->DeviceLost()) return false;
     frameGenPending_ = false;
     ID3D12Resource* bb = ctx_->BackBuffer();
-    if (!bb || !frameGen_->CopyFinal(*ctx_, cmd, bb)) return false;
+    if (!bb || !frameGen_->CopyFinal(*ctx_, cmd, bb, frameGenRegion_)) return false;
 
     FrameGenInputs in{};
     in.cmd = cmd;
@@ -2649,8 +2727,8 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
     in.velocity = targets_.velocity.res.Get();
     in.depthState = targets_.depth.state;
     in.velocityState = targets_.velocity.state;
-    in.width = ctx_->Width();
-    in.height = ctx_->Height();
+    in.width = frameGenRegion_.width;
+    in.height = frameGenRegion_.height;
     in.renderWidth = frameGenData_.width;
     in.renderHeight = frameGenData_.height;
     in.multiplier = std::clamp(settings_.frameGen, 0, std::max(1, frameGen_->MaxMultiplier()));
@@ -2703,6 +2781,9 @@ bool Renderer::FrameGenEvaluate(ID3D12GraphicsCommandList* cmd) {
 int Renderer::FrameGenGeneratedCount() const { return frameGen_ ? frameGen_->GeneratedCount() : 0; }
 ID3D12Resource* Renderer::FrameGenGeneratedFrame(int i) const {
     return frameGen_ ? frameGen_->GeneratedFrame(i) : nullptr;
+}
+FrameGenWindowPart Renderer::FrameGenWindow() const {
+    return {frameGen_ ? frameGen_->Window() : nullptr, frameGenRegion_.x, frameGenRegion_.y};
 }
 ID3D12Resource* Renderer::FrameGenRealFrame() const { return frameGen_ ? frameGen_->RealFrame() : nullptr; }
 
@@ -2792,6 +2873,9 @@ void Renderer::Shutdown() {
     mirrorCount_ = 0;
     loggedMirrors_ = UINT32_MAX;
     targets_.shadowMap.Release(*ctx_);
+    targets_.sunTint.Release(*ctx_);
+    if (targets_.sunTintSrv != DescriptorHeap::kInvalid) ctx_->SrvHeap().Free(targets_.sunTintSrv, 1);
+    targets_.sunTintSrv = DescriptorHeap::kInvalid;
     targets_.spotShadowMap.Release(*ctx_);
     targets_.pointShadowMap.Release(*ctx_);
     lut_.Release(*ctx_);

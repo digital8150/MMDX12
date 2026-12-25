@@ -90,6 +90,10 @@ struct RenderTargets {
     Texture ldr;      // PostPass output (output resolution), sRGB-encoded 8-bit (what PresentPass shows)
     // Shadow cascades (owned here so the scene pass can bind them)
     Texture shadowMap;  // R32_TYPELESS array, kShadowCascades slices
+    // What glass lets through of the sun, per cascade (shaders/sun_tint.hlsli): kShadowCascades square tiles side by
+    // side, RGBA16F. Created with the first frame that has transmissive casters; sunTintSrv = its bindless index.
+    Texture sunTint;
+    uint32_t sunTintSrv = DescriptorHeap::kInvalid;
     Texture spotShadowMap;  // R32_TYPELESS array, kSpotShadowSlices perspective slices (ShadowPass)
     Texture pointShadowMap; // R32_TYPELESS array, 6 cubemap face slices per shadowed point light (ShadowPass)
     // Outputs of optional passes for this frame (null when the pass is disabled)

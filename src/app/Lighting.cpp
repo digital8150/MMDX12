@@ -192,6 +192,7 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         out.skyHorizon = ambient->skyHorizon;
         out.groundColor = ambient->groundColor;
         out.hemiStrength = ambient->v.intensity;
+        out.skyVolumetric = std::max(ambient->v.volumetric, 0.0f);
     } else {
         out.hemiStrength = 0.0f;  // the default sky colours stay
     }
@@ -215,6 +216,7 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         in.sunDirToScene = out.direction;
         EvaluatePhysicalSky(in, out.sky);
         out.physicalSky = true;
+        out.skyVolumetric = std::max(v.volumetric, 0.0f);
         out.skyZenith = out.sky.skyZenith;
         out.skyHorizon = out.sky.skyHorizon;
         out.groundColor = out.sky.groundColor;
@@ -296,6 +298,8 @@ void BuildSceneLighting(const std::vector<studio::SceneLight>& lights, const std
         // list (a stage's rig appends them after its lights).
         if (out.punctual.size() >= Renderer::kMaxPunctualLights) continue;
         const studio::LightValues v = studio::SampleLightValues(l, frame);
+        // a light turned down to nothing (a stage's night lamps by day) still cost every pixel in its reach
+        if (v.intensity * std::max({v.color.x, v.color.y, v.color.z}) <= 0.0f) continue;
         PunctualLight p;
         p.position = v.position;
         p.range = v.range;

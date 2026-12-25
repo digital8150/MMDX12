@@ -109,6 +109,10 @@ bool App::FinishStudioLoad() {
     auto doc = std::make_unique<StudioDoc>();
     UploadBatch batch(ctx_);
     std::vector<int> remap(pkg.models.size(), -1);  // package index -> doc index (prop parents)
+    doc->look = pkg.look ? *pkg.look : StudioStartLook();
+    if (!doc->look.colorLut.empty() &&
+        std::none_of(luts_.begin(), luts_.end(), [&](const ColorLutEntry& e) { return e.id == doc->look.colorLut; }))
+        pkg.warnings.push_back(Tr("컬러 LUT를 찾을 수 없습니다: ") + doc->look.colorLut.substr(doc->look.colorLut.find(':') + 1));
     for (size_t i = 0; i < pkg.models.size(); ++i) {
         StudioPackageModel& m = pkg.models[i];
         auto sm = std::make_unique<StudioModel>();
@@ -279,13 +283,12 @@ bool App::FinishStudioLoad() {
             doc->SetAspect(pkg.pmmWidth, pkg.pmmHeight);
         // MME effect controllers -> native render settings (bloom / DoF / SSAO / AutoLuminous / ...).
         const PmmEffectSettings& fx = pkg.pmmEffects;
-        if (fx.autoLuminous) settings_.autoLuminous = true;
-        if (fx.bloom) settings_.bloom = true;
-        if (fx.ssao) settings_.ssao = true;
-        if (fx.dof) settings_.dof = true;
-        if (fx.dofAperture >= 0.0f) settings_.dofAperture = std::clamp(fx.dofAperture, 0.2f, 3.0f);
-        if (fx.lutIntensity >= 0.0f) settings_.lutIntensity = std::clamp(fx.lutIntensity, 0.0f, 1.0f);
-        ApplyRenderSettings();
+        if (fx.autoLuminous) doc->look.autoLuminous = true;
+        if (fx.bloom) doc->look.bloom = true;
+        if (fx.ssao) doc->look.ssao = true;
+        if (fx.dof) doc->look.dof = true;
+        if (fx.dofAperture >= 0.0f) doc->look.dofAperture = std::clamp(fx.dofAperture, 0.2f, 3.0f);
+        if (fx.lutIntensity >= 0.0f) doc->look.lutIntensity = std::clamp(fx.lutIntensity, 0.0f, 1.0f);
         if (!fx.recognised.empty()) {
             LOG_INFO("studio: pmm MME effects: %d recognised, %d unsupported",
                      (int)fx.recognised.size(), (int)fx.unsupported.size());
@@ -303,10 +306,8 @@ bool App::FinishStudioLoad() {
             std::vector<SceneLight> rig;
             if (!StudioStageRigLights(*doc, stage.uid, rig)) continue;
             doc->lights = std::move(rig);
-            if (stage.manifest && stage.manifest->environment.fog.present && !settings_.volumetric) {
-                settings_.volumetric = true;   // as StudioApplyStageLightRig: a fog stage turns the haze on
-                ApplyRenderSettings();
-            }
+            if (stage.manifest && stage.manifest->environment.fog.present)
+                doc->look.volumetric = true;   // as StudioApplyStageLightRig: a fog stage turns the haze on
             break;   // one rig per project (the first stage that has one), as an added stage replaces the lights
         }
         // the character (the last model of a library scene); the camera in an empty project
@@ -315,6 +316,12 @@ bool App::FinishStudioLoad() {
             if (doc->models[(size_t)i]->kind == ModelKind::Character) { doc->selectedModel = i; break; }
         doc->time = std::max(0.0, options_.seekSeconds);
     }
+    // the CLI's overrides win over the project's effects for this run; a save keeps the project's own (StudioProjectData)
+    doc->look.shadows = true;
+    const ScreenLook projectLook = doc->look;
+    ApplyRunLook(doc->look);
+    studioRunLook_.reset();
+    if (!(doc->look == projectLook)) studioRunLook_.emplace(projectLook, doc->look);
     options_.seekSeconds = 0;
     if (options_.hasCamera) {
         const float* c = options_.camera;
@@ -359,6 +366,7 @@ bool App::FinishStudioLoad() {
 
 void App::StudioEnter(std::unique_ptr<StudioDoc> doc) {
     studio_ = std::move(doc);
+    studioLookBefore_.reset();
     studioCamPath_.clear();  // cached per camera evaluator version, which restarts with the document
     studioCamKeys_.clear();
     studioKeyEdit_ = false;
@@ -407,6 +415,10 @@ void App::LeaveStudio() {
         for (const studio::StudioStage& stage : studio_->stages)
             if (stage.manifest) ShaderPacks().UnregisterStagePacks(stage.manifest->id);
     studio_.reset();
+    studioLookBefore_.reset();
+    studioRunLook_.reset();
+    if (lobbyVideoRenderer_ >= 0) settings_.video.renderer = lobbyVideoRenderer_;
+    lobbyVideoRenderer_ = -1;
     audio_.Unload();
     RenderSettings rs = renderer_.Settings();
     rs.viewportX = rs.viewportY = rs.viewportW = rs.viewportH = 0;
@@ -491,10 +503,12 @@ void App::UpdateStudio(double dt) {
         const auto pressed = [](ImGuiKey k, bool repeat = true) { return ImGui::IsKeyPressed(k, repeat); };
         const auto kbd2 = [&](const char* a) { return (ImGuiKey)settings_.KeyFor(a); };
         if (pressed(kbd2("togglePlay"), false)) StudioSetPlaying(!d.playing);
-        const bool redo = ctrl && (pressed(ImGuiKey_Y) || (shift && pressed(ImGuiKey_Z)));
+        // not while an effects slider is held: its edit is not in the history yet and would land on the undone state
+        const bool undoKeys = ctrl && !studioLookBefore_;
+        const bool redo = undoKeys && (pressed(ImGuiKey_Y) || (shift && pressed(ImGuiKey_Z)));
         // the selection refers to key frames that an undo/redo may have moved: drop it
         if (redo && d.history.CanRedo()) { d.history.Redo(); d.selection.clear(); d.rowsKey = ~0ull; }
-        else if (!redo && ctrl && pressed(ImGuiKey_Z) && d.history.CanUndo()) {
+        else if (!redo && undoKeys && pressed(ImGuiKey_Z) && d.history.CanUndo()) {
             d.history.Undo();
             d.selection.clear();
             d.rowsKey = ~0ull;
@@ -1647,7 +1661,7 @@ void App::BuildStudioFrameView(FrameView& view) {
 
     LightAnchors anchors = StudioBuildLightAnchors();
     BuildSceneLighting(d.lights, d.camera.light, d.time, anchors, view.light);
-    ApplyHazeGains(view.light, settings_.volumetricLightGain, settings_.volumetricAmbientGain);
+    ApplyHazeGains(view.light, Look().volumetricLightGain, Look().volumetricAmbientGain);
     // S7b: a gobo path that came from a stage is relative to that stage folder: resolve it for the renderer, which keys
     // its texture cache by absolute path (a studio light's own pick is already absolute).
     for (PunctualLight& p : view.light.punctual) {
@@ -1674,17 +1688,16 @@ void App::BuildStudioFrameView(FrameView& view) {
     }
     // S9: a stage's environment.fog is the project's medium while that stage is in the scene (the stage panel shows the
     // same values; a later stage in the list wins, as its rig would).
+    const StageSignals stageSig = StageAudioSignals(d.time - d.audioOffset);
     for (const StudioStage& s : d.stages) {
         if (!s.manifest) continue;
-        const StageFog& fog = s.manifest->environment.fog;
-        if (!fog.present) continue;
-        view.light.volumetricSigma0 = std::max(fog.density, 0.0f);
-        view.light.volumetricColor = fog.color;
-        view.light.volumetricFalloff = std::max(fog.heightFalloff, 0.0f);
-        view.light.volumetricAnisotropy = std::clamp(fog.anisotropy, -0.9f, 0.95f);
-        view.light.volumetricRadius = fog.radius;
+        view.light.physicalStageShade |= s.manifest->environment.shade == StageShade::Physical;
+        if (!s.manifest->environment.fog.present) continue;
+        const studio::StudioStageOverrides ov = studio::StageOverridesAt(s, (float)(d.time * kMmdFps));
+        ApplyStageFog(ResolveStageFog(*s.manifest, EvaluateStage(*s.manifest, s.variant, ov.values, d.time, ov.skipCues,
+                                                                 &stageSig)), view.light);
     }
-    if (settings_.volumetricRange >= 50.0f) view.light.volumetricRadius = settings_.volumetricRange;   // "안개 범위"
+    if (Look().volumetricRange >= 50.0f) view.light.volumetricRadius = Look().volumetricRange;   // "안개 범위"
     StudioApplyLightTracks(view);
     // DoF: the focus track over the automatic focus (UiStudioFocus.cpp)
     StudioComputeFocus(view);
@@ -1734,7 +1747,6 @@ void App::BuildStudioFrameView(FrameView& view) {
     }
     // S6: each stage's bundled world packs, after the project's own worlds and at their sockets (the socket's node bone
     // world matrix x its explicit offset; the parts were posed by UpdateStudioScene). Not editable outliner entities.
-    const StageSignals stageSig = StageAudioSignals(d.time - d.audioOffset);
     for (const studio::StudioStage& stage : d.stages) {
         if (!stage.manifest || stage.manifest->packs.empty()) continue;
         const studio::StudioStageOverrides ov = studio::StageOverridesAt(stage, worldFrame);
@@ -4472,6 +4484,84 @@ void App::StudioSetViewportRenderer(int choice) {
     settings_.Save(settingsPath_);
 }
 
+void App::StudioSetViewportSpeed(int resolution, int upscaler, int frameGen) {
+    settings_.studioResolution = resolution <= 58 ? 50 : resolution <= 83 ? 67 : 100;
+    settings_.studioUpscaler = std::clamp(upscaler, 0, 3);
+    settings_.studioFrameGen = frameGen < 2 ? 0 : std::min(frameGen, 4);
+    ApplyRenderSettings();
+    settings_.Save(settingsPath_);
+}
+
+// The viewport's speed: a pill that shows what is on ("67% · DLSS · 2x") and opens the three choices.
+std::string App::StudioViewportSpeedLabel() {
+    std::string label = std::to_string(settings_.studioResolution) + "%";
+    const int up = std::clamp(settings_.studioUpscaler, 0, 3);
+    static const char* const kNames[4] = {"", " · DLSS", " · FSR", " · XeSS"};
+    if (renderer_.UpscalerAvailable((UpscalerKind)up)) label += kNames[up];
+    if (renderer_.FrameGenAvailable() && settings_.studioFrameGen >= 2)
+        label += " · " + std::to_string(std::min(settings_.studioFrameGen, std::max(2, renderer_.FrameGenMaxMultiplier()))) + "x";
+    return label;
+}
+
+void App::DrawStudioViewportSpeed(float right, float y) {
+    using namespace ui;
+    const Palette& p = P();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const char* upNames[4] = {Tr("없음"), "DLSS", "FSR", "XeSS"};
+    int up = std::clamp(settings_.studioUpscaler, 0, 3);
+    if (up != 0 && !renderer_.UpscalerAvailable((UpscalerKind)up)) up = 0;
+    const bool fgOk = renderer_.FrameGenAvailable();
+    const int fgMax = std::max(2, renderer_.FrameGenMaxMultiplier());
+    const int fgOn = fgOk && settings_.studioFrameGen >= 2 ? std::min(settings_.studioFrameGen, fgMax) : 0;
+    const std::string label = StudioViewportSpeedLabel();
+
+    const ImVec2 ts = TextSize(Font::Semibold, size::Small, label.c_str());
+    const float w = ts.x + Dp(40.0f), h = Dp(30.0f);
+    const ImVec2 a(right - w, y), b(right, y + h);
+    ImGui::SetCursorScreenPos(a);
+    const bool click = ImGui::InvisibleButton("##vpspeed", ImVec2(w, h));
+    uiprobe::Info(ImGui::GetItemID(), "##vpspeed", label.c_str());
+    dl->AddRectFilled(a, b, ImGui::IsItemHovered() ? p.surface : p.sunken, h * 0.5f);
+    Text(dl, Font::Semibold, size::Small, ImVec2(a.x + Dp(14.0f), a.y + (h - ts.y) * 0.5f), p.ink, label.c_str());
+    Icon(dl, icon::CaretDown, 11.0f, ImVec2(b.x - Dp(14.0f), a.y + h * 0.5f), p.ink2);
+    Tooltip(Tr("뷰포트 해상도 (출력물에는 적용되지 않습니다)"));
+    if (click) ImGui::OpenPopup("##vpspeedpop");
+    const float popW = 300.0f, innerW = popW - 32.0f;
+    ImGui::SetNextWindowPos(ImVec2(b.x - Dp(popW), b.y + Dp(4.0f)));
+    ImGui::SetNextWindowSize(ImVec2(Dp(popW), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Dp(16.0f), Dp(14.0f)));
+    if (ImGui::BeginPopup("##vpspeedpop")) {
+        SectionLabel(Tr("해상도"));
+        static const int kRes[3] = {50, 67, 100};
+        const char* resNames[3] = {"50%", "67%", "100%"};
+        int res = settings_.studioResolution <= 50 ? 0 : settings_.studioResolution < 100 ? 1 : 2;
+        if (Segmented("##vpres", resNames, 3, &res, innerW, 32.0f))
+            StudioSetViewportSpeed(kRes[res], settings_.studioUpscaler, settings_.studioFrameGen);
+        Gap(10.0f);
+        SectionLabel(Tr("업스케일러"));
+        bool upOff[4] = {};
+        const char* upTips[4] = {};
+        for (int k = 1; k < 4; ++k)
+            if (!renderer_.UpscalerAvailable((UpscalerKind)k)) {
+                upOff[k] = true;
+                upTips[k] = Tr("이 PC에서는 사용할 수 없습니다");
+            }
+        if (Segmented("##vpup", upNames, 4, &up, innerW, 32.0f, nullptr, upOff, upTips))
+            StudioSetViewportSpeed(settings_.studioResolution, up, settings_.studioFrameGen);
+        Gap(10.0f);
+        SectionLabel(Tr("재생 중 프레임 생성"));
+        const char* fgNames[4] = {Tr("끔"), "2x", "3x", "4x"};
+        const bool fgOff[4] = {false, !fgOk, !fgOk || fgMax < 3, !fgOk || fgMax < 4};
+        const char* cap = fgOk ? Tr("이 GPU는 프레임 생성을 2x까지만 지원합니다") : Tr(renderer_.FrameGenReason());
+        const char* fgTips[4] = {nullptr, fgOff[1] ? cap : nullptr, fgOff[2] ? cap : nullptr, fgOff[3] ? cap : nullptr};
+        int fg = fgOn == 0 ? 0 : fgOn - 1;
+        if (Segmented("##vpfg", fgNames, 4, &fg, innerW, 32.0f, nullptr, fgOff, fgTips))
+            StudioSetViewportSpeed(settings_.studioResolution, settings_.studioUpscaler, fg == 0 ? 0 : fg + 1);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+}
+
 // Physics switch (the transport's ##physics, the ribbon's 애니메이션 tab): the next frame starts from the motion's pose.
 void App::StudioTogglePhysics() {
     if (!studio_) return;
@@ -4606,6 +4696,10 @@ void App::DrawStudio() {
     DrawVideoRenderDialog();   // the render dialog (top bar render menu); starting it leaves for Screen::Offline
     if (screen_ != Screen::Studio) return;
     DrawToast();
+
+    // undo / redo, MCP and scripts change the project's effects without the panel
+    if (!(appliedLook_ == d.look)) ApplyRenderSettings();
+    StudioCommitLookEdit();
 
     // The 3D view fills the viewport panel (back buffer pixels = ImGui display pixels).
     // The chosen studio renderer draws the lit single view; Unlit / Wireframe shading and the quad view are
@@ -6892,7 +6986,6 @@ void App::DrawStudioViewport(float x0, float y0, float x1, float y1) {
     ImVec2 bs;
     Badge(dl, ImVec2(x0 + Dp(12.0f), y0 + Dp(12.0f)), label, d.possessCamera ? p.accent : WithAlpha(p.surface, 0.85f),
           d.possessCamera ? p.onAccent : p.ink2, &bs);
-    StudioViewportToolbar(x0 + Dp(12.0f) + bs.x + Dp(10.0f), y0 + Dp(12.0f) + bs.y * 0.5f);
     {
         // viewport shading, top right: solid / unlit / wireframe (the ray-traced paths always show lit)
         const char* modes[] = {Tr("솔리드"), Tr("언릿"), Tr("와이어")};
@@ -6910,8 +7003,18 @@ void App::DrawStudioViewport(float x0, float y0, float x1, float y1) {
         if (cur == 3 && !giOk) cur = 0;
         const char* names[4] = {Tr("래스터"), Tr("레이 트레이싱"), Tr("패스 트레이싱"), Tr("GI 미리보기")};
         const ImVec2 ts = TextSize(Font::Semibold, size::Small, names[cur]);
-        const float rw = ts.x + Dp(40.0f), rh = Dp(30.0f);
-        const ImVec2 ra(x1 - Dp(segW) - Dp(12.0f) - Dp(layW) - Dp(16.0f) - rw, y0 + Dp(8.0f)), rb(ra.x + rw, ra.y + rh);
+        const float rw = ts.x + Dp(40.0f), rh = Dp(30.0f), rowH = Dp(40.0f);
+        // A narrow viewport stacks the controls: the two pills take the second row, the pose toolbar the first row
+        // that has room for it next to what is already there.
+        const float pillsW = rw + Dp(8.0f) + TextSize(Font::Semibold, size::Small, StudioViewportSpeedLabel().c_str()).x + Dp(40.0f);
+        const float badgeEnd = x0 + Dp(12.0f) + bs.x + Dp(10.0f), segLeft = x1 - Dp(segW + layW + 20.0f);
+        const float toolW = d.Selected() ? Dp(257.0f + 8.0f) : 0.0f;   // StudioViewportToolbar's width and a gap
+        const bool oneRow = badgeEnd + toolW <= segLeft - Dp(8.0f) - pillsW;
+        const float pillsRight = oneRow ? segLeft - Dp(8.0f) : x1 - Dp(12.0f);
+        const float rowY = y0 + Dp(12.0f) + bs.y * 0.5f;
+        if (badgeEnd + toolW <= (oneRow ? pillsRight - pillsW : segLeft)) StudioViewportToolbar(badgeEnd, rowY);
+        else StudioViewportToolbar(x0 + Dp(12.0f), rowY + (x0 + Dp(12.0f) + toolW <= pillsRight - pillsW ? rowH : rowH * 2.0f));
+        const ImVec2 ra(pillsRight - rw, y0 + Dp(8.0f) + (oneRow ? 0.0f : rowH)), rb(ra.x + rw, ra.y + rh);
         ImGui::SetCursorScreenPos(ra);
         const bool rClick = ImGui::InvisibleButton("##vprenderer", ImVec2(rw, rh));
         uiprobe::Info(ImGui::GetItemID(), "##vprenderer", names[cur]);
@@ -6922,6 +7025,7 @@ void App::DrawStudioViewport(float x0, float y0, float x1, float y1) {
              liveView ? p.ink : p.ink3, names[cur]);
         Icon(dl, icon::CaretDown, 11.0f, ImVec2(rb.x - Dp(14.0f), ra.y + rh * 0.5f), p.ink2);
         Tooltip(liveView ? Tr("뷰포트 렌더러") : Tr("뷰포트 렌더러 (솔리드 단일 뷰에서만 적용)"));
+        const float speedRight = ra.x - Dp(8.0f);
         if (rClick) ImGui::OpenPopup("##vprendererpop");
         ImGui::SetNextWindowPos(ImVec2(ra.x, rb.y + Dp(4.0f)));
         ImGui::SetNextWindowSize(ImVec2(Dp(220.0f), 0));
@@ -6941,6 +7045,7 @@ void App::DrawStudioViewport(float x0, float y0, float x1, float y1) {
             }
             ImGui::EndPopup();
         }
+        DrawStudioViewportSpeed(speedRight, ra.y);
     }
     if (StudioGiActive()) {
         // GI preview progress, bottom-left of the viewport

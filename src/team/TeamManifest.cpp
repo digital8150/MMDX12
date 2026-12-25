@@ -300,19 +300,19 @@ bool Materialize(const TeamManifest& m, TeamBlobCache& cache, const fs::path& jo
     return true;
 }
 
-int SegmentPreroll(const std::string& renderer) {
-    if (renderer == "pt") return 32;
+int SegmentPreroll(const std::string& renderer, bool rtgi) {
+    if (renderer == "pt" || (renderer == "rt" && rtgi)) return 32;
     if (renderer == "gi") return 0;
     return 8;
 }
 
-std::vector<SegmentPlan> PlanSegments(int frameCount, int workerCount, int fps, const std::string& renderer) {
+std::vector<SegmentPlan> PlanSegments(int frameCount, int workerCount, int fps, const std::string& renderer, bool rtgi) {
     std::vector<SegmentPlan> out;
     if (frameCount <= 0 || workerCount <= 0 || fps <= 0) return out;
     const int minLen = 5 * fps;
     int count = std::min(3 * workerCount, std::max(1, frameCount / minLen));
     count = std::clamp(count, 1, frameCount);
-    const int base = frameCount / count, rem = frameCount % count, pre = SegmentPreroll(renderer);
+    const int base = frameCount / count, rem = frameCount % count, pre = SegmentPreroll(renderer, rtgi);
     int start = 0;
     for (int i = 0; i < count; ++i) {
         const int len = base + (i < rem ? 1 : 0);

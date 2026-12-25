@@ -166,6 +166,12 @@ struct RenderSettings {
     float ssaoRadius = 2.2f;         // MMD units (1 unit ~ 8 cm)
     uint32_t rtaoRays = 4;   // RTAO rays per half-res pixel per frame (1..64)
     float rtaoHistoryMax = 32.0f;   // RTAO temporal history length cap (frames)
+    // Real-time ray-traced GI (RayTraced path): paths per half-res pixel per frame, 0 = off. It replaces the ambient fill
+    // and the ambient occlusion, and lights stage materials with the path tracer's sun (docs/dev/renderer.md).
+    uint32_t rtgiPaths = 0;
+    uint32_t rtgiCutPaths = 0;       // paths on a frame without history (cut, first frame); 0 = rtgiPaths
+    uint32_t rtgiBounces = 2;        // last frame's result carries the bounces after these
+    float rtgiHistoryMax = 32.0f;    // temporal history length cap (frames)
     float ssaoIntensity = 0.85f;     // 0..1 blend toward the occluded value
     bool ssr = true;
     float floorGloss = 0.35f;        // reflectivity of upward-facing stage surfaces
@@ -302,6 +308,7 @@ struct LightParams {
     DirectX::XMFLOAT3 rimColor{1.0f, 0.97f, 0.92f};
     std::vector<PunctualLight> punctual;  // up to Renderer::kMaxPunctualLights used
     float sunVolumetric = 1.0f;           // S9: the sun's share of the haze (LightValues::volumetric)
+    float skyVolumetric = 1.0f;           // the sky / ambient light's share of the haze: under a roof the haze sees less sky
     float sunVolumetricG = -1.0f;         // S9: the sun's scattering anisotropy (-1 = the fog's)
     std::vector<FogVolume> fogVolumes;    // S9: local medium volumes, up to Renderer::kMaxFogVolumes used
     // S9: the global medium (a stage's environment.fog fills these; BuildSceneLighting leaves the defaults, which are the
@@ -321,6 +328,9 @@ struct LightParams {
     // enabled Sky light: SkyColor then renders the model instead of skyZenith / skyHorizon / groundColor, which the
     // model also writes (the hemisphere fill, the floor and the haze stay coherent with it).
     bool physicalSky = false;
+    // A stage's environment.shade "physical": without traced GI its surfaces take the sun and the ambient light alone,
+    // not the MMD shade colour. (The ray-traced GI, the path tracer and the offline renderer always do.)
+    bool physicalStageShade = false;
     PhysicalSkyState sky;
     // S9b-3: the Sky light's image (render/SkyMap.h): `skyMap` is the file (absolute: the stage runtime / the studio
     // resolve a relative one before the renderer sees it), empty = no image and the procedural sky above draws.

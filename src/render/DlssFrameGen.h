@@ -12,6 +12,12 @@ namespace mmdx {
 class Dx12Context;
 using Microsoft::WRL::ComPtr;
 
+// The part of the window that shows the scene (play: all of it; the studio: its viewport). Frames are generated for
+// that part only: the feature, its inputs and its outputs have this size.
+struct FrameGenRegion {
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+};
+
 // Everything DLSS-G needs for one rendered frame, already converted to the SDK's conventions.
 struct FrameGenInputs {
     ID3D12GraphicsCommandList* cmd = nullptr;
@@ -21,7 +27,7 @@ struct FrameGenInputs {
     ID3D12Resource* velocity = nullptr;     // render resolution, uv(cur) - uv(prev)
     D3D12_RESOURCE_STATES depthState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     D3D12_RESOURCE_STATES velocityState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    uint32_t width = 0, height = 0;         // output / feature size
+    uint32_t width = 0, height = 0;         // output / feature size (the region's)
     uint32_t renderWidth = 0, renderHeight = 0;
     int multiplier = 0;                     // 2 / 3 / 4 (1 generated frame .. 3 generated frames)
     bool reset = false;                     // camera cut / seek / scene change
@@ -54,8 +60,11 @@ public:
     const char* Reason() const { return reason_; }
 
     // Copies the current back buffer (hudless: before ImGui; final: after ImGui) into this frame's slot.
-    bool CopyHudless(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer);
-    bool CopyFinal(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer);
+    bool CopyHudless(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer,
+                     const FrameGenRegion& region);
+    // A region smaller than the window also keeps the whole window (Window()): the presenter puts the frames into it.
+    bool CopyFinal(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer,
+                   const FrameGenRegion& region);
 
     // Creates/recreates the feature as needed, then records one Evaluate per generated frame.
     bool Evaluate(Dx12Context& ctx, const FrameGenInputs& in);
@@ -68,6 +77,7 @@ public:
     int GeneratedCount() const { return generatedCount_; }
     ID3D12Resource* GeneratedFrame(int i) const;
     ID3D12Resource* RealFrame() const;
+    ID3D12Resource* Window() const;   // this frame's whole window, nullptr when the region covers it
 
 private:
     struct Slot {
@@ -75,6 +85,8 @@ private:
         ComPtr<ID3D12Resource> hudless;
         ComPtr<ID3D12Resource> generated[3];
         ComPtr<ID3D12Resource> real;
+        ComPtr<ID3D12Resource> window;   // only with a region
+        D3D12_RESOURCE_STATES windowState = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES finalState = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES hudlessState = D3D12_RESOURCE_STATE_COMMON;
         D3D12_RESOURCE_STATES generatedState[3] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON,
@@ -82,7 +94,11 @@ private:
         D3D12_RESOURCE_STATES realState = D3D12_RESOURCE_STATE_COMMON;
     };
     bool EnsureResources(Dx12Context& ctx, uint32_t width, uint32_t height);
-    void ReleaseResources();
+    bool EnsureWindow(Dx12Context& ctx, bool needed);
+    void CopyRegion(ID3D12GraphicsCommandList* cmd, ID3D12Resource* backbuffer, ID3D12Resource* dst,
+                    D3D12_RESOURCE_STATES& dstState, const FrameGenRegion& region);
+    void ReleaseResources();   // the region-sized ones (a viewport drag)
+    void ReleaseWindow();
     void ReleaseFeature(Dx12Context& ctx);
     ID3D12Device* device_ = nullptr;
     void* params_ = nullptr;    // NVSDK_NGX_Parameter*

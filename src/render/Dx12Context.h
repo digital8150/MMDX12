@@ -62,6 +62,12 @@ struct DeviceCaps {
     bool tearingSupported = false;
 };
 
+// Frame generation over a part of the window: the presented frames are `window` with the generated picture at (x, y).
+struct FrameGenWindowPart {
+    ID3D12Resource* window = nullptr;   // COPY_SOURCE state; nullptr = the frames cover the whole window
+    uint32_t x = 0, y = 0;
+};
+
 class Dx12Context {
 public:
     static constexpr uint32_t kFramesInFlight = 2;
@@ -90,7 +96,7 @@ public:
     // `frameTimeMs` (the rendered frame's wall time). Generated/real frames are copied into the swap chain's back
     // buffers; the swap chain is presented once per frame. Detects device loss like EndFrame.
     void EndFrameFrameGen(bool vsync, int generatedCount, ID3D12Resource* const* generated,
-                          ID3D12Resource* real, float frameTimeMs);
+                          ID3D12Resource* real, float frameTimeMs, const FrameGenWindowPart& part = {});
     void WaitForGpu();
     // Inside a recorded frame: submits what `cmd` holds so far, waits for the GPU and reopens the list, so a long
     // run of dispatches (world-pack re-simulation) never sits in one submission long enough to trip the driver's

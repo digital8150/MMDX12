@@ -9,13 +9,15 @@
 #include "app/VideoConfig.h"
 #include "app/TeamSession.h"
 #include "asset/MaterialChoice.h"
+#include "render/ScreenLook.h"
 #include "render/ShaderPack.h"
 
 namespace mmdx {
 
 // Persisted as UTF-8 "key=value" lines in mmdx12.ini next to the executable.
 // Unknown keys are ignored; malformed values keep the default.
-struct AppSettings {
+// The screen effects (shadows .. LUT) are the ScreenLook base: play mode's own, the studio reads its project's.
+struct AppSettings : ScreenLook {
     std::string libraryPath;   // empty => auto: first existing of <exe>/library, then FindUpward(exe, "library")
     std::string nickname;
     int theme = 0;             // colour theme: 0 auto (follow Windows), 1 light, 2 dark
@@ -24,15 +26,12 @@ struct AppSettings {
     int msaa = 4;              // 1, 2, 4, 8
     float renderScale = 1.0f;  // 0.5 .. 2.0
     float volume = 0.8f;       // 0 .. 1
-    bool drawEdges = true;
     bool motionLighting = true;   // play mode: the camera VMD's light / self-shadow tracks (when not just defaults)
     bool physics = true;       // rigid-body physics (hair, skirts) on the character
     bool mcpEnabled = true;    // named pipe server for MCP control
     // Graphics quality: 0 low, 1 medium, 2 high, 3 ultra, 4 custom (toggles below as set).
     int graphicsPreset = 2;
-    bool shadows = true, ssao = true, ssr = true, bloom = true, taa = false;
-    // そぼろ AutoLuminous convention: PMX materials the author marked (black specular, power >= 100) glow. Default on.
-    bool autoLuminous = true;
+    bool taa = false;
     // S8b: stage screens light the raster / RT scene as area lights (ini screenLights=0|1, CLI --screen-lights).
     bool screenLights = true;
     bool readOnly = false;     // runtime only, never saved: Save() is a no-op (--classic runs)
@@ -48,9 +47,12 @@ struct AppSettings {
     int mmeWorkflow = 0;       // 0 manual, 1 auto
     int shadowMapSize = 2048;
     int lighting = 0;          // LightingPreset (app/Lighting.h)
-    float exposure = 1.0f;     // 0.5 .. 2.0
     int renderPath = 0;        // RenderPath: 0 raster, 1 ray traced, 2 path traced
     int studioRenderer = 0;    // studio viewport (lit single view): 0 raster, 1 ray traced, 2 path traced, 3 GI preview
+    // Studio viewport speed (its popup; never an output). The resolution is the upscaler's input when one is chosen.
+    int studioResolution = 100;  // percent of the viewport: 50, 67, 100
+    int studioUpscaler = 0;      // UpscalerKind
+    int studioFrameGen = 0;      // 0 off, 2 / 3 / 4; only while the timeline plays
     // Studio ribbon (UiStudioRibbon.cpp): the selected tab (0 home, 1 anim, 2 camera, 3 light, 4 render, 5 view) and
     // whether the tool row is collapsed. Scripted / --frames runs start expanded on the home tab.
     int studioRibbonTab = 0;
@@ -66,35 +68,10 @@ struct AppSettings {
     int rtaoRays = 4;   // 4, 8, 16
     int ptSamples = 1;         // 1, 2, 4
     int ptBounces = 3;         // 1..6
-    // Post effects (independent of graphicsPreset; the benchmark turns them all off).
-    bool dof = false;
-    float dofAperture = 1.0f;        // 0.2 .. 3.0
-    bool volumetric = false;
-    float volumetricDensity = 1.0f;  // 0.25 .. 4.0
-    // Haze light shares (ini volumetricLightGain= / volumetricAmbientGain=): multiply every spot / point light's
-    // in-scattering ("빛줄기 강도", 0..8) and the sun + sky's ("환경 산란", 0..2). 1 / 1 = the lights' own values. Shafts read
-    // only when the sun / sky do not fill the whole medium: an arena wants a low ambient share and a high light gain.
-    float volumetricLightGain = 1.0f;
-    float volumetricAmbientGain = 1.0f;
-    // "안개 범위" (ini volumetricRange=): the haze sphere's radius around the origin, 0 = automatic (the stage's
-    // environment.fog.radius, else 180 grown to hold the lights that show in the haze), 50 .. 1000 = fixed.
-    float volumetricRange = 0.0f;
     // S9d: the real-time volumetric mode: 0 = froxel grid (default), 1 = the per-pixel march (A/B, fallback) and the
     // multiple-scatter approximation switch (froxel injector).
     int volumetricMode = 0;
     bool volumetricMultiScatter = true;
-    // S9c: offline GI computes the medium inside the paths (full) instead of the single-scatter pass (fast).
-    bool volumetricFull = true;
-    // S9: the fog's Henyey-Greenstein anisotropy (a stage "environment.fog.anisotropy" sets it); -1 = the built-in
-    // constants of the volumetric pass (sun 0.55, punctual 0.3).
-    float volumetricAnisotropy = -1.0f;
-    bool bloomConvolution = false;
-    float bloomIntensity = 0.35f;    // 0 .. 1.5
-    float bloomThreshold = 1.1f;     // 0.2 .. 4
-    BloomLook bloomLook;
-    int bloomKernelPreset = 0;       // 0..3 = BloomKernelPreset(i), 4 = custom
-    std::string colorLut;            // ColorLutEntry::id, empty = none
-    float lutIntensity = 1.0f;       // 0 .. 1
     VideoRenderConfig video;         // video render (lobby dialog)
     std::vector<VideoProbe> videoProbes;  // measured sample renders, oldest first
     std::string leaderboardUrl = "https://home.codingbot.kr/api/benchmark";

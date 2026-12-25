@@ -252,15 +252,18 @@ void App::StudioApplyStageLightRig(uint32_t stageUid) {
     std::vector<SceneLight> after;
     if (!StudioStageRigLights(d, stageUid, after)) return;
     const std::shared_ptr<const StageManifest> manifest = d.FindStage(stageUid)->manifest;
-    d.history.Push(std::make_unique<LightsCommand>(d, Tr("스테이지 조명"), before, after));
+    // S9: a stage with an environment.fog turns the volumetric haze on (the user's switch can still turn it off).
+    std::vector<std::unique_ptr<Command>> parts;
+    parts.push_back(std::make_unique<LightsCommand>(d, Tr("스테이지 조명"), before, after));
+    if (manifest->environment.fog.present && !d.look.volumetric) {
+        ScreenLook look = d.look;
+        look.volumetric = true;
+        parts.push_back(std::make_unique<LookCommand>(d, Tr("화면 효과"), d.look, look));
+    }
+    d.history.Push(std::make_unique<CompositeCommand>(Tr("스테이지 조명"), std::move(parts)));
     d.selectedLightUid = 0;
     ++d.projectVersion;
     d.rowsKey = ~0ull;
-    // S9: a stage with an environment.fog turns the volumetric haze on (the user's switch can still turn it off).
-    if (manifest->environment.fog.present && !settings_.volumetric) {
-        settings_.volumetric = true;
-        ApplyRenderSettings();
-    }
     toast_ = {Tr("스테이지 조명을 불러왔어요"),
               manifest->DisplayName(StageLanguage()) + "  ·  " + std::to_string(after.size()) + Tr("개 조명"),
               {}, false, timeSeconds_ + 4.0};
@@ -508,7 +511,8 @@ void App::DrawStudioLightInspector(float w) {
         const int frame = d.Frame();
         LightKey* k = FindKey(light->keys, frame);
         const bool isKeyed = (k != nullptr);
-        const bool willKey = isKeyed || !light->keys.empty() || d.autoKey;
+        // the ambient light has no keys (SampleLightValues reads its base values)
+        const bool willKey = light->kind != LightKind::Ambient && (isKeyed || !light->keys.empty() || d.autoKey);
         const bool locked = field && stageOwns(field);
         if (locked) ImGui::BeginDisabled(true);
         bool changed = row(label, [&] { return widget(); });
@@ -919,17 +923,17 @@ void App::DrawStudioLightInspector(float w) {
         float zenith[3] = {light->skyZenith.x, light->skyZenith.y, light->skyZenith.z};
         basePropEdit(Tr("하늘 천정"),
             [&] { return ui::ColorField("##zenith", zenith); },
-            [&](SceneLight& l) { l.skyZenith = {zenith[0], zenith[1], zenith[2]}; });
+            [&](SceneLight& l) { l.skyZenith = {zenith[0], zenith[1], zenith[2]}; }, "sky.zenith");
 
         float horizon[3] = {light->skyHorizon.x, light->skyHorizon.y, light->skyHorizon.z};
         basePropEdit(Tr("하늘 지평선"),
             [&] { return ui::ColorField("##horizon", horizon); },
-            [&](SceneLight& l) { l.skyHorizon = {horizon[0], horizon[1], horizon[2]}; });
+            [&](SceneLight& l) { l.skyHorizon = {horizon[0], horizon[1], horizon[2]}; }, "sky.horizon");
 
         float ground[3] = {light->groundColor.x, light->groundColor.y, light->groundColor.z};
         basePropEdit(Tr("지면"),
             [&] { return ui::ColorField("##ground", ground); },
-            [&](SceneLight& l) { l.groundColor = {ground[0], ground[1], ground[2]}; });
+            [&](SceneLight& l) { l.groundColor = {ground[0], ground[1], ground[2]}; }, "sky.ground");
 
         float strength = light->v.intensity;
         basePropEdit(Tr("강도"),
@@ -1204,9 +1208,9 @@ void App::DrawStudioLightInspector(float w) {
         ImGui::Dummy(ImVec2(w, Dp(6.0f)));
     }
 
-    // S9: haze (every light that shows in the medium: sun, point, spot, area)
+    // S9: haze (every light that shows in the medium; the sky's / ambient light's share is the whole haze's own glow)
     if (light->kind == LightKind::Sun || light->kind == LightKind::Point || light->kind == LightKind::Spot ||
-        light->kind == LightKind::Area) {
+        light->kind == LightKind::Area || light->kind == LightKind::Sky || light->kind == LightKind::Ambient) {
         separator(8.0f);
         SectionLabel(Tr("안개"));
 
@@ -1217,7 +1221,8 @@ void App::DrawStudioLightInspector(float w) {
         // unchecked = the fog's own anisotropy (-1); checked = this light's g (negative values scatter backwards)
         bool ownG = light->volumetricG > -0.99f;
         float aniso = ownG ? light->volumetricG : 0.6f;
-        basePropEdit(Tr("산란 방향"),
+        if (light->kind != LightKind::Sky && light->kind != LightKind::Ambient)   // those come from every side
+            basePropEdit(Tr("산란 방향"),
             [&] {
                 bool changed = ImGui::Checkbox("##volumetricgown", &ownG);
                 ImGui::SameLine();
