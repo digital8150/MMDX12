@@ -38,17 +38,24 @@ ResolveOut PSResolve(FsOut i) {
     int2 p = int2(i.pos.xy);
     ResolveOut o;
 #if MSAA_SAMPLES > 1
-    float4 sum = 0;
-    float wsum = 0;
     float best = 2.0;
     int bestIdx = 0;
+    [unroll] for (int j = 0; j < MSAA_SAMPLES; ++j) {
+        float d = gDepth.Load(p, j);
+        if (d < best) { best = d; bestIdx = j; }
+    }
+    // A mirror sample (reflectivity 2, mmd.hlsl) holds its tint, not light: the composite multiplies the traced
+    // reflection in afterwards, and only where the pixel's tag says mirror. Averaged into the pixel of another surface
+    // that tint stayed as a bright fringe around everything that stands in the water, so the two kinds never mix.
+    const bool mirror = gNormal.Load(p, bestIdx).z > 1.5;
+    float4 sum = 0;
+    float wsum = 0;
     [unroll] for (int s = 0; s < MSAA_SAMPLES; ++s) {
+        if ((gNormal.Load(p, s).z > 1.5) != mirror) continue;
         float4 c = gColor.Load(p, s);
         float w = 1.0 / (1.0 + Luminance(max(c.rgb, 0.0)));
         sum += float4(c.rgb * w, c.a * w);
         wsum += w;
-        float d = gDepth.Load(p, s);
-        if (d < best) { best = d; bestIdx = s; }
     }
     o.color = sum / wsum;
     o.normal = gNormal.Load(p, bestIdx);
