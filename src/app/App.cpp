@@ -2980,6 +2980,7 @@ void App::BuildFrameView(float frame, FrameView& view) {
         // S9: a stage's environment.fog drives the haze's tint, density and height falloff while the stage is loaded; the
         // user's volumetric switch still decides whether the pass runs at all (the anisotropy is a render setting, set
         // when the scene loads).
+        view.light.physicalStageShade = scene_->stage->Manifest()->environment.shade == StageShade::Physical;
         if (const StageFog& fog = scene_->stage->Manifest()->environment.fog; fog.present) {
             view.light.volumetricSigma0 = std::max(fog.density, 0.0f);
             view.light.volumetricColor = fog.color;

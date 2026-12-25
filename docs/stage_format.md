@@ -130,7 +130,7 @@ distance are read from the record's factor (the maps are carried, not sampled: a
 | path | what a transmissive material does |
 |---|---|
 | raster / RT camera view | no screen-space refraction (S2b): the surface is blended with `alpha = 1 − transmission × (1 − Fresnel(N·V, ior))`, its blended colour is tinted by the base colour, and **what is seen through it is multiplied by the base colour** (and by the volume's absorption) first, so stained glass colours the view behind it in real time too. Materials draw in file order: a surface behind the glass must come before it, or the glass hides it. The blended normal target dilutes the Fresnel below the reflection passes' gate, so the scene shader adds the reflection itself, weighted by the Fresnel: on the RayTraced path a ray-traced reflection, on raster the planar reflection of **flat** glass (the material's triangles are fitted to a plane at load, like a mirror; see “Planar mirrors”). Curved raster glass shows the pre-blurred sky, and SSR reaches it only at grazing angles |
-| RT (ray-query shadows / reflections) and PT, offline GI shadows | a shadow ray is tinted by `transmission × baseColour × (1 − Fresnel)` per crossing (`TraceShadowRayTinted`) instead of being stopped (per colour channel, on surfaces and in the haze, so sunlight through stained glass lands and hangs in the air in colour; the raster path has no coloured shadow map: there glass does not shadow the sun at all), and by the volume's absorption over the chord travelled inside; no caustics. Glass therefore casts a coloured shadow that darkens toward its rim |
+| RT (ray-query shadows / reflections) and PT, offline GI shadows | a shadow ray is tinted by `transmission × baseColour × (1 − Fresnel)` per crossing (`TraceShadowRayTinted`) instead of being stopped (per colour channel, on surfaces and in the haze, so sunlight through stained glass lands and hangs in the air in colour; the raster path keeps the same picture in a tint map beside the sun's shadow map, `shaders/sun_tint.hlsli`), and by the volume's absorption over the chord travelled inside; no caustics. Glass therefore casts a coloured shadow that darkens toward its rim |
 | PT, offline GI (path continuation) | at a hit, the transmission event is chosen with probability = the transmission factor, else the ordinary BSDF. The event is Fresnel-weighted reflection vs refraction with the material's ior; thin-walled (`thickness` 0) transmits straight through without bending, a volume refracts and absorbs over the segment it travels inside (`sigma = -ln(attenuationColour) / attenuationDistance`). Smooth when roughness < 0.1; above that the interface normal is a GGX-sampled microfacet normal, so a frosted panel blurs what is seen through it. The base colour tints the light entering the material (glTF), and the offline GI irradiance cache is never read across the interface (that path is brute force) |
 | renders of the benchmark glass cube | unchanged: the analytic cube keeps its own dispersion path through the same shared dielectric step (`shaders/dielectric.hlsli`) |
 
@@ -461,6 +461,12 @@ after `lights`, so a light index keeps its meaning). `shape` is `box` (default) 
 `extent` the half size (sphere: the three radii), `density` the extra density as a multiple of `fog.density`, `color` the tint and `edge`
 (0..1) the soft border band; `id` names the light (default `안개 <n>`). `ambient` overrides the ambient light's sky /
 ground colours and hemisphere strength.
+
+`environment.shade` (next engine release) decides how the stage's own surfaces look in the shade in the paths that trace
+no global illumination (raster, and RT with it off). `"mmd"` (default) fills the shade with the MMD shade colour, a share
+of the full sun: right for an open stage, but the inside of a building glows. `"physical"` leaves only what the lights and
+the ambient light bring (`lights` ambient `intensity` scales it), like the ray-traced global illumination, the path tracer
+and the offline renderer, which ignore this field.
 
 ## `packs`
 

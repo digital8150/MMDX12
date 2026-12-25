@@ -189,7 +189,7 @@ void VolumetricPass::ExecuteMarch(PassContext& pc) {
                           0.25f * pc.view.light.skyVolumetric, 0.45f, (float)fogCount, pc.view.light.sunVolumetric,
                           tint.x, tint.y, tint.z, mediumRadius};
     const uint32_t c0Size = 16;
-    march_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {&t.depth, &t.shadowMap, &t.spotShadowMap}),
+    march_.Dispatch(pc, pc.transient.SrvTable(pc.ctx, {&t.depth, &t.shadowMap, &t.spotShadowMap, t.sunTint ? &t.sunTint : nullptr}),
                     pc.transient.UavTable(pc.ctx, {&raw_}), c0, c0Size, Groups(raw_.width), Groups(raw_.height));
 
     // 2. temporal accumulation -> history_[cur] (history only across consecutive frames, no cuts)
@@ -272,7 +272,7 @@ void VolumetricPass::ExecuteFroxel(PassContext& pc) {
     if (pc.path == RenderPath::Raster || !pc.rt) {
         t.shadowMap.Transition(cmd, kSrvAll);
         t.spotShadowMap.Transition(cmd, kSrvAll);
-        froxelLight_[0].Dispatch(pc, pc.transient.SrvTable(pc.ctx, {nullptr, nullptr, &t.shadowMap, &t.spotShadowMap}),
+        froxelLight_[0].Dispatch(pc, pc.transient.SrvTable(pc.ctx, {nullptr, nullptr, &t.shadowMap, &t.spotShadowMap, t.sunTint ? &t.sunTint : nullptr}),
                                  pc.transient.UavTable(pc.ctx, {&froxelRaw_}), params, 16, groupsX, groupsY);
     } else {
         // RT / PT: the light pass traces its shadows against the TLAS

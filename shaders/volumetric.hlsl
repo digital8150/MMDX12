@@ -8,6 +8,7 @@
 //     gP0 = (history valid 0/1, current weight, maxDistance, 0)
 //   CSBlur:     t0 src (half res), t1 depth (full res), u0 out; gP0.xy = integer pixel direction.
 #include "common.hlsli"
+#include "sun_tint.hlsli"
 cbuffer PassCB : register(b1) { float4 gP0; float4 gP1; float4 gP2; float4 gP3; };
 SamplerState gPoint : register(s0);
 SamplerState gLinear : register(s1);
@@ -19,6 +20,7 @@ Texture2D<float4> gSrc : register(t0);
 Texture2D<float4> gHistory : register(t1);
 Texture2D<float> gDepthBlur : register(t1);   // CSBlur
 Texture2D<float> gDepthTemporal : register(t2);
+Texture2D<float4> gSunTintMap : register(t3);   // sunlight through glass (sun_tint.hlsli)
 RWTexture2D<float4> gOut : register(u0);
 
 // Shadow-map visibility: four point compares of the 2x2 footprint (smooth shaft edges).
@@ -36,7 +38,9 @@ float3 VolSunVisibility(float3 wp) {
     float3 q = sp.xyz / sp.w;
     float2 suv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
     if (any(suv < 0.0) || any(suv > 1.0) || q.z > 1.0) return 1.0;
-    return CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    const float lit = CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    if (lit <= 0.0 || gSunShadowParams.w < 0.5) return lit;
+    return lit * SunGlassTintAir(gSunTintMap, gLinear, suv, c, q.z);
 }
 
 #include "volumetric_common.hlsli"

@@ -1682,6 +1682,7 @@ void App::BuildStudioFrameView(FrameView& view) {
     // same values; a later stage in the list wins, as its rig would).
     for (const StudioStage& s : d.stages) {
         if (!s.manifest) continue;
+        view.light.physicalStageShade |= s.manifest->environment.shade == StageShade::Physical;
         const StageFog& fog = s.manifest->environment.fog;
         if (!fog.present) continue;
         view.light.volumetricSigma0 = std::max(fog.density, 0.0f);

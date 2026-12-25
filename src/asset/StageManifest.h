@@ -111,6 +111,10 @@ struct StageFog {
     float radius = 0.0f;   // S9: the haze fills a sphere of this radius around the origin (<= 0: the built-in 180)
 };
 
+// "environment.shade": how the stage's surfaces look in the shade where no global illumination is traced (raster, RT
+// with it off). "mmd" = the MMD shade colour, a share of the full sun; "physical" = the ambient light alone.
+enum class StageShade : uint8_t { Mmd, Physical };
+
 struct StageAmbient {
     bool present = false;
     std::optional<DirectX::XMFLOAT3> skyZenith, skyHorizon, ground;
@@ -131,6 +135,7 @@ struct StageFogVolume {
 };
 
 struct StageEnvironment {
+    StageShade shade = StageShade::Mmd;
     StageFog fog;
     StageAmbient ambient;
     std::vector<StageFogVolume> fogVolumes;

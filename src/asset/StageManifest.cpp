@@ -930,6 +930,10 @@ void ParseScreens(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
 void ParseEnvironment(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
     const nlohmann::json* env = ObjectAt(j, "environment");
     if (!env) return;
+    if (const std::string shade = Lower(ReadString(*env, "shade", "mmd")); shade == "physical")
+        out.environment.shade = StageShade::Physical;
+    else if (shade != "mmd")
+        ctx.Add("environment.shade: unknown value \"" + shade + "\" (\"mmd\" or \"physical\")");
     if (const nlohmann::json* fog = ObjectAt(*env, "fog")) {
         StageFog f;
         f.present = true;

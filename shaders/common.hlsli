@@ -61,10 +61,10 @@ cbuffer SceneCB : register(b0) {
     float4 gFloorParams;     // xyz albedo, w = reflectivity (< 0: default floor)
     float4x4 gSpotViewProj[16];   // spot shadow map slices (Light.pad.x = slice)
     float4 gSpotShadowParams;    // x = slices rendered this frame, y = 1/mapSize
-    float4 gSunShadowParams;     // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = unused (sun shadows: only x/y/z are read)
+    float4 gSunShadowParams;     // x = shadowType (0=NoCast, 1=Hard, 2=Soft), y = softness, z = density, w = 1 + SRV index of the sun tint map (sun_tint.hlsli), 0 = none
     float4 gSunShadowColor;      // xyz = shadow colour (linear RGB), w = unused
     float4 gPointShadowParams;   // x = point lights shadowed this frame (0 = none), y = 1/pointMapSize
-    float4 gAutoLumParams;       // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), zw unused
+    float4 gAutoLumParams;       // x = AutoLuminous glow enabled (0/1), y = RT glass reflection rays (0/1), z = physical stage shade (0/1), w unused
     float4 gBgOverride;          // xyz = transparent-export background colour (linear), w = enabled (offline GI)
     // Shader pack typed inputs (PACK_CAP_INPUTS_SCENE / PACK_CAP_INPUTS_AUDIO)
     GpuPackInputRoleHLSL gPackRoles[8];

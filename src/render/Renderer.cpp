@@ -1127,6 +1127,26 @@ void Renderer::EnsureShadowMap(uint32_t size) {
                                   L"shadow.spots", 1, kSpotShadowSlices);
 }
 
+void Renderer::EnsureSunTint(const FrameView& view) {
+    if (targets_.sunTint || !ctx_) return;
+    bool glass = false;
+    for (const GpuModel* m : view.models) glass |= m && CastsSunTint(*m);
+    if (!glass) return;
+    // The lead of a window stays sharp in the depth map; the sun's disc blurs the colours wider than a texel of this.
+    constexpr uint32_t kTile = 1024;
+    const float white[4] = {1, 1, 1, 1};
+    if (!targets_.sunTint.Create(*ctx_, kTile * kShadowCascades, kTile, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                                 L"shadow.sunTint", 1, 1, white))
+        return;
+    if (targets_.sunTintSrv == DescriptorHeap::kInvalid) targets_.sunTintSrv = ctx_->SrvHeap().Allocate(1);
+    if (targets_.sunTintSrv == DescriptorHeap::kInvalid) {
+        targets_.sunTint.Release(*ctx_);
+        return;
+    }
+    targets_.sunTint.WriteSrv(ctx_->Device(), ctx_->SrvHeap().Cpu(targets_.sunTintSrv));
+}
+
 void Renderer::EnsurePointShadowMap(const LightParams& light, bool offscreen) {
     const uint32_t count = PointShadowsWanted(settings_, EffectivePath(), offscreen)
                                ? PointShadowCount(light, kMaxPunctualLights) : 0;
@@ -1199,6 +1219,27 @@ void Renderer::ReleaseTargets() {
     targets_.msaa = 1;
 }
 
+// How far from the eye the sun's cascades reach. What lies past them is drawn fully lit, so a wide shot lost the
+// performers' shadows and the inside of a closed stage turned into open sunlight: the reach follows the performers, and
+// on a stage of the MMDX format it takes in the set behind them too. A close shot of another stage keeps `base`.
+static float SunShadowReach(const FrameView& view, float base) {
+    const DirectX::XMVECTOR eye = DirectX::XMLoadFloat3(&view.camera.eye);
+    float performers = -1.0f;
+    bool pbrStage = false;
+    for (const GpuModel* m : view.models) {
+        if (!m) continue;
+        if (m->Role() == ModelRole::Stage) pbrStage |= m->HasPbrRecords() && m->HasPbr();
+        if (m->Role() != ModelRole::Character) continue;
+        DirectX::XMFLOAT3 c;
+        float r = 0.0f;
+        if (!m->LiveBoundingSphere(c, r)) continue;
+        const float d = DirectX::XMVectorGetX(DirectX::XMVector3Length(DirectX::XMVectorSubtract(DirectX::XMLoadFloat3(&c), eye)));
+        performers = std::max(performers, d + r);
+    }
+    if (performers < 0.0f) performers = DirectX::XMVectorGetX(DirectX::XMVector3Length(eye));   // an empty stage: its centre
+    return std::clamp(performers + (pbrStage ? 240.0f : 60.0f), base, 1000.0f);
+}
+
 void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h, bool offscreen, SceneConstants& sc) {
     const CameraParams& cam = view.camera;
     const float aspect = (float)w / (float)h;
@@ -1242,7 +1283,7 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     XMVECTOR L = XMVector3Normalize(XMLoadFloat3(&view.light.direction));
     const uint32_t mapSize = targets_.shadowMap ? targets_.shadowMap.width : 2048;
     const float n = cam.nearZ;
-    const float f = std::max(n + 1.0f, std::min(view.shadowDistance > 0.0f ? view.shadowDistance : settings_.shadowDistance, cam.farZ));
+    const float f = std::max(n + 1.0f, std::min(view.shadowDistance > 0.0f ? view.shadowDistance : SunShadowReach(view, settings_.shadowDistance), cam.farZ));
     float splits[kShadowCascades + 1];
     for (uint32_t i = 0; i <= kShadowCascades; ++i) {
         const float p = (float)i / kShadowCascades;
@@ -1311,6 +1352,11 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     sc.shadowParams = {1.0f / mapSize, 1.2f, 1.6f, sunShadowsOff ? 1.0f : 0.0f};  // w: path tracer sun shadows off
     sc.cascadeTexel = {texel[0], texel[1], texel[2], back};
     sc.sunShadowParams = {(float)(uint8_t)view.light.sunShadow, view.light.sunShadowSoftness, view.light.sunShadowDensity, 0.0f};
+    if (targets_.sunTint && SunCascadesWanted(settings_, view, EffectivePath(), offscreen)) {
+        bool glass = false;
+        for (const GpuModel* m : view.models) glass |= m && CastsSunTint(*m);
+        if (glass) sc.sunShadowParams.w = 1.0f + (float)targets_.sunTintSrv;
+    }
     sc.sunShadowColor = {view.light.sunShadowColor.x, view.light.sunShadowColor.y, view.light.sunShadowColor.z, 0.0f};
     uint32_t pointCount = 0;
     if (targets_.pointShadowMap && PointShadowsWanted(settings_, EffectivePath(), offscreen)) {
@@ -1381,7 +1427,8 @@ void Renderer::FillSceneConstants(const FrameView& view, uint32_t w, uint32_t h,
     // AutoLuminous (そぼろ): the global glow switch (settings_.autoLuminous) reaches every path through SceneConstants.
     // y = RT glass reflections traced in the scene PS (reflections on, RayTraced path)
     sc.autoLumParams = {settings_.autoLuminous ? 1.0f : 0.0f,
-                        (settings_.ssr && EffectivePath() == RenderPath::RayTraced) ? 1.0f : 0.0f, 0.0f, 0.0f};
+                        (settings_.ssr && EffectivePath() == RenderPath::RayTraced) ? 1.0f : 0.0f,
+                        view.light.physicalStageShade ? 1.0f : 0.0f, 0.0f};
     // The DXR scene shaders read shading as 0 (Lit): RayTraced / PathTraced ignore the setting.
     // The quad view's extra views get their own shading from their SceneConstants below.
     uint32_t shading = (EffectivePath() == RenderPath::Raster) ? (uint32_t)settings_.shading : 0u;
@@ -1789,6 +1836,7 @@ void Renderer::UpdateEmissiveTable(uint32_t cbSlot) {
 void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view, uint32_t w, uint32_t h,
                            uint32_t cbSlot, uint64_t frame, bool offscreen) {
     EnsurePointShadowMap(view.light, offscreen);
+    EnsureSunTint(view);
     DrainMmeForget();
     SceneConstants sc{};
     FillSceneConstants(view, w, h, offscreen, sc);
@@ -2820,6 +2868,9 @@ void Renderer::Shutdown() {
     mirrorCount_ = 0;
     loggedMirrors_ = UINT32_MAX;
     targets_.shadowMap.Release(*ctx_);
+    targets_.sunTint.Release(*ctx_);
+    if (targets_.sunTintSrv != DescriptorHeap::kInvalid) ctx_->SrvHeap().Free(targets_.sunTintSrv, 1);
+    targets_.sunTintSrv = DescriptorHeap::kInvalid;
     targets_.spotShadowMap.Release(*ctx_);
     targets_.pointShadowMap.Release(*ctx_);
     lut_.Release(*ctx_);

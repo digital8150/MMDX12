@@ -59,6 +59,11 @@ inline bool PointShadowsWanted(const RenderSettings& s, RenderPath path, bool of
 // Number of qualifying point lights (no cap besides maxLights).
 uint32_t PointShadowCount(const LightParams& light, uint32_t maxLights);
 
+// Whether this frame draws the sun cascades (ShadowPass; Renderer::FillSceneConstants switches the tint map with it).
+bool SunCascadesWanted(const RenderSettings& settings, const FrameView& view, RenderPath path, bool offscreen);
+// A model with a sun-casting transmissive material: the frame needs the tint map.
+bool CastsSunTint(const GpuModel& model);
+
 class ShadowPass final : public IRenderPass {
 public:
     const char* Name() const override { return "Shadow"; }
@@ -69,8 +74,11 @@ private:
     // `light`: skip the models outside this light's lit volume (their shadow could not land on anything it lights).
     void DrawSlice(PassContext& pc, const Texture& map, uint32_t slice, uint32_t matrixIndex, bool charactersOnly,
                    const DirectX::XMMATRIX* overrideMatrix = nullptr, const PunctualLight* light = nullptr);
-    ComPtr<ID3D12RootSignature> rootSig_;
-    ComPtr<ID3D12PipelineState> psoOpaque_, psoAlpha_;
+    // The transmissive casters of the sun cascades into RenderTargets::sunTint (shaders/sun_tint.hlsli).
+    void DrawSunTint(PassContext& pc);
+    ComPtr<ID3D12RootSignature> rootSig_, tintRootSig_;
+    ComPtr<ID3D12PipelineState> psoOpaque_, psoAlpha_, psoTint_;
+    ComPtr<ID3D12PipelineState> psoSunOpaque_, psoSunAlpha_;   // the sun cascades: no near clip
 };
 
 // S7c: clustered light cull (shaders/light_cull.hlsl): one thread group per froxel of the main camera's 16 x 9 x 24

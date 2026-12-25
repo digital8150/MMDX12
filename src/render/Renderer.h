@@ -193,6 +193,7 @@ public:
 private:
     void EnsureTargets(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, uint32_t msaa);
     void EnsureShadowMap(uint32_t size);
+    void EnsureSunTint(const FrameView& view);   // targets_.sunTint, once a frame needs it
     void EnsurePointShadowMap(const LightParams& light, bool offscreen);
     void EnsureOffline();   // takes over the background-created offline renderer, waiting while it is created
     void ReleaseTargets();

@@ -108,6 +108,10 @@ float3 ReflectHitRadiance(RtHit hit, float3 R, float3 gi) {
                albedoLin * (gi * 0.6 + ReflectPunctualLights(s, false));   // 0.6 = mmd.hlsl kGiToon
     }
     float3 hemi = lerp(gGroundColor, gSkyZenith, saturate(s.normal.y * 0.5 + 0.5)) * gSunIntensity;
+    if (gAutoLumParams.z > 0.5 && (g.flags & MAT_STAGE) && (g.flags & MAT_SCREEN) == 0u)   // environment.shade: "physical"
+        return SrgbToLinear(saturate(g.ambient * tex.rgb)) * gSunIntensity * 0.5 + pbrEmissive +
+               albedoLin * (SrgbToLinear(gLightColor) * (3.0 * gSunIntensity * saturate(ndl)) * shTrans +
+                            hemi * gHemiStrength + ReflectPunctualLights(s, true));
     return SrgbToLinear(saturate(c)) * gSunIntensity + albedoLin * hemi * gHemiStrength + pbrEmissive +
            albedoLin * ReflectPunctualLights(s, false);
 }

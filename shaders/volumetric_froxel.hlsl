@@ -28,6 +28,7 @@ Texture3D<float4> gFroxelSrc : register(t0);       // CSFroxelLight output / the
 Texture3D<float4> gFroxelHistory : register(t1);   // the previous frame's temporally blended grid
 Texture2DArray<float> gShadowMap : register(t2);   // raster: sun cascades
 Texture2DArray<float> gSpotShadowMap : register(t3);   // raster: spot shadow slices
+Texture2D<float4> gSunTintMap : register(t4);   // raster: sunlight through glass (sun_tint.hlsli)
 RWTexture3D<float4> gFroxelOut : register(u0);
 
 // ---- visibility terms of volumetric_common.hlsli ---------------------------------------------
@@ -44,6 +45,7 @@ float CompareGather(Texture2DArray<float> map, float2 uv, float slice, float z) 
 #endif
 
 #include "volumetric_common.hlsli"
+#include "sun_tint.hlsli"
 
 float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
@@ -56,7 +58,9 @@ float3 VolSunVisibility(float3 wp) {
     float3 q = sp.xyz / sp.w;
     float2 suv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
     if (any(suv < 0.0) || any(suv > 1.0) || q.z > 1.0) return 1.0;
-    return CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    const float lit = CompareGather(gShadowMap, suv, c, q.z - 0.0015);
+    if (lit <= 0.0 || gSunShadowParams.w < 0.5) return lit;
+    return lit * SunGlassTintAir(gSunTintMap, gLinearClamp, suv, c, q.z);
 #endif
 }
 

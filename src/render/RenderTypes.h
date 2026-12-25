@@ -328,6 +328,9 @@ struct LightParams {
     // enabled Sky light: SkyColor then renders the model instead of skyZenith / skyHorizon / groundColor, which the
     // model also writes (the hemisphere fill, the floor and the haze stay coherent with it).
     bool physicalSky = false;
+    // A stage's environment.shade "physical": without traced GI its surfaces take the sun and the ambient light alone,
+    // not the MMD shade colour. (The ray-traced GI, the path tracer and the offline renderer always do.)
+    bool physicalStageShade = false;
     PhysicalSkyState sky;
     // S9b-3: the Sky light's image (render/SkyMap.h): `skyMap` is the file (absolute: the stage runtime / the studio
     // resolve a relative one before the renderer sees it), empty = no image and the procedural sky above draws.
