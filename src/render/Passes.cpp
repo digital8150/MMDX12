@@ -414,6 +414,7 @@ bool ScenePass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& s
         psFloor = vsFloorLit ? CompileShaderDxc(file, "PSFloor", "ps_6_0") : nullptr;
         if (!psFloor) LOG_WARN("ScenePass: DXC lit shaders unavailable, compiling with FXC");
     }
+    litDxc_ = psFloor != nullptr;
     if (!psFloor) {
         vsLit = vs;
         ps = CompileShader(file, "PSMain", "ps_5_1");
@@ -473,6 +474,11 @@ bool ScenePass::CreatePipelines(Dx12Context& ctx, const std::filesystem::path& s
     vsDxc_.Reset();
     ReleasePackPsos(ctx);
     // S5: the feed PSOs are derived from litDesc_: rebuild them with the lit PSOs.
+    psGlassTint_.Reset();
+    for (int i = 0; i < 3; ++i) {
+        glassTintTried_[i] = false;
+        for (ComPtr<ID3D12PipelineState>& p : psoGlassTint_[i]) p.Reset();
+    }
     feedTried_ = false;
     psoFeedBack_.Reset();
     psoFeedNoCull_.Reset();
@@ -2145,6 +2151,63 @@ bool ScenePass::EnsureFeedPipelines(Dx12Context& ctx) {
     return true;
 }
 
+ID3D12PipelineState* ScenePass::GlassTintPso(Dx12Context& ctx, GlassTarget target, bool doubleSided) {
+    const int slot = (int)target;
+    if (!glassTintTried_[slot]) {
+        glassTintTried_[slot] = true;
+        if (!psGlassTint_ && vs_) {
+            const std::filesystem::path file = shaderDir_ / L"mmd.hlsl";
+            psGlassTint_ = litDxc_ ? CompileShaderDxc(file, "PSGlassTint", "ps_6_0")
+                                   : CompileShader(file, "PSGlassTint", "ps_5_1");
+        }
+        if (psGlassTint_) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = target == GlassTarget::Id ? litDescId_ : litDesc_;
+            d.VS = {vs_->GetBufferPointer(), vs_->GetBufferSize()};
+            d.PS = {psGlassTint_->GetBufferPointer(), psGlassTint_->GetBufferSize()};
+            if (target == GlassTarget::Feed) {
+                d.SampleDesc.Count = 1;
+                d.SampleDesc.Quality = 0;
+                d.RasterizerState.MultisampleEnable = FALSE;
+            }
+            // colour = colour x tint; the alpha channel and every other target keep what is behind the glass
+            d.BlendState.IndependentBlendEnable = TRUE;
+            auto& rt0 = d.BlendState.RenderTarget[0];
+            rt0.BlendEnable = TRUE;
+            rt0.SrcBlend = D3D12_BLEND_ZERO;
+            rt0.DestBlend = D3D12_BLEND_SRC_COLOR;
+            rt0.BlendOp = D3D12_BLEND_OP_ADD;
+            rt0.RenderTargetWriteMask =
+                D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+            for (UINT i = 1; i < d.NumRenderTargets; ++i) {
+                d.BlendState.RenderTarget[i] = CD3DX12_BLEND_DESC(D3D12_DEFAULT).RenderTarget[0];
+                d.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
+            }
+            d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            for (int ds = 0; ds < 2; ++ds) {
+                d.RasterizerState.CullMode = ds ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
+                if (!CheckHr(ctx.Device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&psoGlassTint_[slot][ds])),
+                             "ScenePass: PSO glass tint"))
+                    psoGlassTint_[slot][ds].Reset();
+            }
+        }
+        if (!psoGlassTint_[slot][0] || !psoGlassTint_[slot][1])
+            LOG_WARN("ScenePass: glass tint unavailable, glass does not colour the view behind it");
+    }
+    return psoGlassTint_[slot][doubleSided ? 1 : 0].Get();
+}
+
+void ScenePass::DrawGlassTint(PassContext& pc, const GpuModel& model, size_t material, GlassTarget target,
+                              const void* frustum, ID3D12PipelineState* current) {
+    const GpuModel::Material& m = model.Materials()[material];
+    if (m.additive || pc.settings.pbrDebug != PbrDebug::None) return;
+    if (model.PbrTransmission(material) <= 0.0f) return;
+    ID3D12PipelineState* pso = GlassTintPso(pc.ctx, target, m.doubleSided);
+    if (!pso) return;
+    pc.cmd->SetPipelineState(pso);
+    pc.stats.drawCalls += model.DrawMaterial(pc.cmd, m, (const GpuModel::CullFrustum*)frustum);
+    pc.cmd->SetPipelineState(current);
+}
+
 bool ScenePass::DrawFeed(PassContext& pc, Texture& color, Texture& normal, Texture& velocity, Texture& depth) {
     if (!psoCullBack_ || !psoNoCull_ || pc.view.models.empty()) return false;
     if (!EnsureFeedPipelines(pc.ctx)) return false;
@@ -2217,6 +2280,7 @@ bool ScenePass::DrawFeed(PassContext& pc, Texture& color, Texture& normal, Textu
                                    pbrRecord ? model->PbrIndex(matIndex) : 0xFFFFFFFFu, pbrDebugChannel,
                                    pbrRecord ? 1u : 0u, modelIdInfo};
             cmd->SetGraphicsRoot32BitConstants(14, 5, c, 0);
+            if (pbrRecord) DrawGlassTint(pc, *model, matIndex, GlassTarget::Feed, cull ? &frustum : nullptr, curPso);
             pc.stats.drawCalls += model->DrawMaterial(cmd, m, cull ? &frustum : nullptr);
             pc.stats.triangles += m.indexCount / 3;
         }
@@ -2448,6 +2512,8 @@ void ScenePass::Execute(PassContext& pc) {
                     const uint32_t c[5] = {0xFFFFFFFFu, 0xFFFFFFFFu, pbrDebugChannel, 0u, modelIdInfo};
                     cmd->SetGraphicsRoot32BitConstants(14, 5, c, 0);
                 }
+                if (pbrRecord && !wire && pc.settings.shading == ViewShading::Lit)
+                    DrawGlassTint(pc, *model, matIndex, hasId ? GlassTarget::Id : GlassTarget::Main, cull ? &frustum : nullptr, curPso);
                 pc.stats.drawCalls += model->DrawMaterial(cmd, m, cull ? &frustum : nullptr);
                 pc.stats.triangles += m.indexCount / 3;
             }

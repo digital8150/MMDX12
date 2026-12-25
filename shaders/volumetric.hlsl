@@ -28,7 +28,7 @@ float CompareGather(Texture2DArray<float> map, float2 uv, float slice, float z) 
     return dot(lit, float4(0.25, 0.25, 0.25, 0.25));
 }
 
-float VolSunVisibility(float3 wp) {
+float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
     float viewZ = mul(float4(wp, 1.0), gView).z;
     int c = viewZ < gCascadeSplits.x ? 0 : (viewZ < gCascadeSplits.y ? 1 : 2);

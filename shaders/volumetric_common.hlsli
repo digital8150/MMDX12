@@ -1,7 +1,7 @@
 // Single-scattering integrator shared by the real-time (volumetric.hlsl) and offline
 // (offline_volumetric.hlsl) volumetric passes. Include common.hlsli (or rt_common.hlsli) first
 // and define, before including this file:
-//   float VolSunVisibility(float3 wp)                  0..1 sun visibility at wp
+//   float3 VolSunVisibility(float3 wp)                 0..1 sun visibility at wp, tinted by glass (rays)
 //   float VolSpotVisibility(VolLight l, float3 wp)     0..1 visibility of spot / point light l at wp
 //
 // Medium: exponential height fog sigma(y) = sigma0 * exp(-falloff * max(y, 0)) (scattering =
@@ -41,7 +41,7 @@ static const uint kVolMaxLights = 64u;
 // ellipsoid with sphere != 0) and color tints the medium there. edge is the soft border band.
 StructuredBuffer<VolFog> gVolFog : register(t4, space1);
 
-float VolSunVisibility(float3 wp);
+float3 VolSunVisibility(float3 wp);
 float VolSpotVisibility(VolLight l, float3 wp);
 
 struct VolParams {
@@ -232,11 +232,11 @@ float4 IntegrateVolume(float3 eye, float3 dir, float dist, uint numLights, float
         uint n = clamp((uint)ceil(tS / p.sunStepLen), 4u, p.sunSteps);
         float stepLen = tS / (float)n;
         float Tprev = 1.0;
-        float sum = 0.0;
+        float3 sum = 0.0;
         for (uint i = 0; i < n; ++i) {
             float tb = (float)(i + 1) * stepLen;
             float Tb = exp(-VolOpticalDepth(eye, dir, tb, p));
-            float vis = VolSunVisibility(eye + dir * ((float)i + p.jitter) * stepLen);
+            float3 vis = VolSunVisibility(eye + dir * ((float)i + p.jitter) * stepLen);
             sum += vis * (Tprev - Tb);
             Tprev = Tb;
         }

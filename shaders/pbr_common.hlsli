@@ -469,7 +469,7 @@ float3 TransmissiveShadowTint(RtGeometry g, uint prim, float2 bary, float3 dir, 
     const float eta = frontFace ? max(m.transmission.y, 1.0) : 1.0 / max(m.transmission.y, 1.0);
     const float fres = FresnelDielectric(saturate(dot(-dir, n)), eta);
     if (!frontFace) return float3(1.0 - fres, 1.0 - fres, 1.0 - fres);   // exit: only the interface loss
-    const float3 baseColor = SrgbToLinear(saturate(PbrAlbedo(m, uv, g.diffuse.rgb)));   // tint, once (glTF)
+    const float3 baseColor = saturate(PbrAlbedo(m, uv, g.diffuse.rgb));   // linear already; tint, once (glTF)
     float3 absorb = 1;
     if (m.transmission.z > 0.0)   // KHR_materials_volume over the material's thickness factor (order-independent)
         absorb = DielectricAbsorb(saturate(m.attenuation.xyz), max(m.transmission.w, 0.0), max(m.transmission.z, 0.0));

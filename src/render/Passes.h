@@ -113,6 +113,19 @@ private:
     bool feedTried_ = false;
     ComPtr<ID3D12PipelineState> psoFeedBack_, psoFeedNoCull_, psoFeedAddBack_, psoFeedAddNoCull_,
         psoFeedNdBack_, psoFeedNdNoCull_;
+    // Coloured glass (raster / RT camera view, feeds and planar reflections): multiplies what is behind a transmissive
+    // material by its colour, right before the material's own alpha-blended draw. Built on the first glass drawn into a
+    // target layout; a null PSO keeps the old look (the glass does not colour the view).
+    enum class GlassTarget { Main, Feed, Id };
+    ID3D12PipelineState* GlassTintPso(Dx12Context& ctx, GlassTarget target, bool doubleSided);
+    // The caller has bound the material (constants, textures, PBR record); restores `current` as the PSO.
+    // `frustum` is a GpuModel::CullFrustum (null = no culling); GpuModel is only declared here.
+    void DrawGlassTint(PassContext& pc, const GpuModel& model, size_t material, GlassTarget target,
+                       const void* frustum, ID3D12PipelineState* current);
+    ComPtr<ID3D12PipelineState> psoGlassTint_[3][2];   // [GlassTarget][double sided]
+    ComPtr<ID3DBlob> psGlassTint_;
+    bool glassTintTried_[3] = {};
+    bool litDxc_ = false;   // the lit VS / PS are DXIL (a PSO cannot mix DXBC and DXIL)
     ComPtr<ID3D12PipelineState> psoGuideBack_, psoGuideNoCull_;
     Texture guideDiffuse_, guideSpecular_, guideNormal_;
     ComPtr<ID3D12PipelineState> psoCullBack_, psoNoCull_, psoEdge_, psoSky_, psoFloor_;

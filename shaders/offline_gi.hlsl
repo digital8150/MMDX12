@@ -405,10 +405,8 @@ float3 MediumNee(float3 p, float3 d, inout uint rng) {
         const float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
         float3 visSun = 1.0;
         if (gSunShadowParams.x >= 0.5) {
-            float3 mesh = TraceShadowRayTinted(p, sd, 1e5, 0xFFu);
-            float v = Luminance(mesh);
-            visSun = (v > 0.0 ? ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb) * mesh
-                              : ShadowTransmission(0.0, gSunShadowParams.z, gSunShadowColor.rgb));
+            visSun = ShadowTransmissionRgb(TraceShadowRayTinted(p, sd, 1e5, 0xFFu), gSunShadowParams.z,
+                                           gSunShadowColor.rgb);
         }
         visSun *= MediumShadowT(p, sd, 1e5, rng);   // the medium between the event and the sun
         const float3 sunCol = SrgbToLinear(gLightColor) / SrgbToLinear(float3(0.6, 0.6, 0.6)) * gSunIntensity;
@@ -471,10 +469,8 @@ float3 MediumNee(float3 p, float3 d, inout uint rng) {
             const float boost = spot ? kMediumSpotBoost : kMediumPointBoost;
             float3 vis = 1.0;
             if (l.shadowType != 0.0) {
-                float3 mesh = TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER);
-                float v = Luminance(mesh);
-                vis = (v > 0.0 ? ShadowTransmission(v, l.shadowDensity, l.shadowColor) * mesh
-                               : ShadowTransmission(0.0, l.shadowDensity, l.shadowColor));
+                vis = ShadowTransmissionRgb(TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER),
+                                            l.shadowDensity, l.shadowColor);
             }
             vis *= MediumShadowT(p, ld, max(dL - 0.05, 0.0), rng);
             // S7b: a spot's gobo dims / tints its in-scattering at the sample point (+1 mip: the volume is noisy)
@@ -562,10 +558,8 @@ float3 MediumPunctualLight(PtLight l, uint lightIndex, float3 o, float3 d, float
     // the tinted mesh shadow ray and the medium between the sample and the light (as MediumNee's punctual part)
     float3 vis = 1.0;
     if (l.shadowType != 0.0) {
-        float3 mesh = TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER);
-        float v = Luminance(mesh);
-        vis = (v > 0.0 ? ShadowTransmission(v, l.shadowDensity, l.shadowColor) * mesh
-                       : ShadowTransmission(0.0, l.shadowDensity, l.shadowColor));
+        vis = ShadowTransmissionRgb(TraceShadowRayTinted(p, ld, max(dL - 0.05, 0.0), RT_MASK_CHARACTER),
+                                    l.shadowDensity, l.shadowColor);
     }
     vis *= MediumShadowT(p, ld, max(dL - 0.05, 0.0), rng);
     const float3 sigmaS = MediumAlbedo(p) * MediumSigma(p);
@@ -759,8 +753,8 @@ void PunctualOne(Surf s, PtLight l, uint lightIndex, float3 V, bool toon, float 
         }
         float3 meshTrans = TraceShadowRayTinted(po, dir, max(dist - 0.05, 0.0), RT_MASK_CHARACTER);
         float hitVis = Luminance(meshTrans);
-        float3 shadowTrans = ShadowTransmission(hitVis, l.shadowDensity, l.shadowColor);
-        vis = shadowTrans * (hitVis > 0.0 ? meshTrans * GlassShadow(po, dir, max(dist - 0.05, 0.0)) : float3(1, 1, 1));
+        float3 shadowTrans = ShadowTransmissionRgb(meshTrans, l.shadowDensity, l.shadowColor);
+        vis = shadowTrans * (hitVis > 0.0 ? GlassShadow(po, dir, max(dist - 0.05, 0.0)) : float3(1, 1, 1));
     }
     // S9c: the medium between the surface and the light dims / tints it as well (mode 0: 1, no random numbers)
     vis *= MediumShadowT(OffsetRayOrigin(s.pos, s.faceN), ld, max(dist - 0.05, 0.0), rng);
@@ -967,9 +961,9 @@ float3 SunVisibility(Surf s, inout uint rng) {
     float3 po = OffsetRayOrigin(s.pos, s.faceN);
     float3 meshTrans = TraceShadowRayTinted(po, sd, 1e5, 0xFFu);
     float v = Luminance(meshTrans);
-    float3 trans = ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb);
+    float3 trans = ShadowTransmissionRgb(meshTrans, gSunShadowParams.z, gSunShadowColor.rgb);
     // S9c: the medium between the surface and the sun dims / tints the light reaching it
-    return trans * (v > 0.0 ? meshTrans * GlassShadow(po, sd, 1e5) : float3(1, 1, 1)) *
+    return trans * (v > 0.0 ? GlassShadow(po, sd, 1e5) : float3(1, 1, 1)) *
            MediumShadowT(po, sd, 1e5, rng);
 }
 
@@ -1019,8 +1013,8 @@ float3 SkinSunVisibility(Surf s, float skin, inout uint rng) {
         float3 po = OffsetRayOrigin(p, s.faceN);
         float3 meshTrans = TraceShadowRayTinted(po, sd, 1e5, 0xFFu);
         float v = Luminance(meshTrans);
-        float3 trans = ShadowTransmission(v, gSunShadowParams.z, gSunShadowColor.rgb);
-        vis[c] = (v > 0.0 ? trans * meshTrans * GlassShadow(po, sd, 1e5) : trans)[c] *
+        float3 trans = ShadowTransmissionRgb(meshTrans, gSunShadowParams.z, gSunShadowColor.rgb);
+        vis[c] = (v > 0.0 ? trans * GlassShadow(po, sd, 1e5) : trans)[c] *
                  MediumShadowT(po, sd, 1e5, rng);
     }
     return vis;

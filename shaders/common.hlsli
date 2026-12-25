@@ -268,6 +268,13 @@ float3 ShadowTransmission(float vis, float density, float3 shadowColor) {
     return (1.0 - occ) + shadowColor * occ;
 }
 
+// The same per channel, for a visibility tinted by glass (TraceShadowRayTinted): every channel is occluded by what the
+// glass takes out of it. A grey visibility gives exactly the scalar result, so opaque shadows do not change.
+float3 ShadowTransmissionRgb(float3 vis, float density, float3 shadowColor) {
+    float3 occ = (1.0 - vis) * density;
+    return (1.0 - occ) + shadowColor * occ;
+}
+
 // そぼろ AutoLuminous convention (MME's most used glow effect): a PMX material the model author marked with a black
 // specular colour (reflection colour 0,0,0) and a specular power (反射強度) of 100 or more emits. The strength scales
 // with specularPower - 100 (110 = the documented standard, "1.0"); the emission colour is the material colour times

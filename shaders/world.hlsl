@@ -7,6 +7,7 @@
 // register set avoids the particle buffers in space2 (rt_common.hlsli RT_COMMON_ALT_SPACES).
 #define RT_COMMON_ALT_SPACES 1
 #include "rt_common.hlsli"
+#include "pbr_common.hlsli"   // TraceShadowRayTinted
 #endif
 #include "world_api.hlsli"
 
@@ -107,11 +108,18 @@ float3 WorldPunctualDiffuse(float3 wp, float3 n) {
 
 // Sun visibility: the scene's cascaded shadow map in raster camera views; a ray query against the scene TLAS in
 // RT / PT / offline GI (where the cascade map is not rendered). 1 where no cascade covers the point.
-float PackSunShadow(float3 worldPos) {
 #ifdef RT_SHADOWS
+// Glass colours the light a world pack receives, like the scene's surfaces; the public PackSunShadow is one number.
+float3 WorldSunShadowRgb(float3 worldPos) {
     if (gSunDir.w <= 0.5) return 1.0;
     float3 L = gSunDir.xyz;
-    return TraceShadowRay(worldPos + L * 0.02, L, 2000.0);   // the scene's sun ray length (mmd.hlsl)
+    return TraceShadowRayTinted(worldPos + L * 0.02, L, 2000.0, 0xFFu);   // the scene's sun ray length (mmd.hlsl)
+}
+#endif
+
+float PackSunShadow(float3 worldPos) {
+#ifdef RT_SHADOWS
+    return Luminance(WorldSunShadowRgb(worldPos));
 #else
     if (gSunDir.w <= 0.5 || gCascadeSplits.w < 0.5) return 1.0;
     float viewZ = mul(float4(worldPos, 1.0), gView).z;
@@ -137,7 +145,11 @@ PackLightSample PackSunLight(float3 posWorld) {
     s.L = gSunDir.xyz;
     s.radiance = 0.0;
     if (gSunDir.w <= 0.5) return s;
+#ifdef RT_SHADOWS
+    s.radiance = PackSunColor() * WorldSunShadowRgb(posWorld);
+#else
     s.radiance = PackSunColor() * PackSunShadow(posWorld);
+#endif
     return s;
 }
 #endif

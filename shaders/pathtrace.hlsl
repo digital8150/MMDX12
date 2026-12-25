@@ -104,7 +104,7 @@ float3 SunIrradiance() { return SrgbToLinear(gLightColor) * (PI * 3.0) * gSunInt
 // Character materials keep the raster toon model (mmd.hlsl PSMain) for the sun: a physical
 // Lambert term models faces into 3D shading, which MMD rigs are not authored for. The sun
 // visibility `sh` comes from a traced shadow ray instead of the shadow map. Linear output.
-float3 ToonSun(RtGeometry g, float4 tex, float2 uv, float3 n, float3 V, float rawSh) {
+float3 ToonSun(RtGeometry g, float4 tex, float2 uv, float3 n, float3 V, float3 rawSh) {
     float3 L = -gLightDir;
     float3 lit = saturate(g.ambient + g.diffuse.rgb * gLightColor) * tex.rgb;
     if (g.flags & (MAT_SPHERE_MUL | MAT_SPHERE_ADD)) {
@@ -113,24 +113,24 @@ float3 ToonSun(RtGeometry g, float4 tex, float2 uv, float3 n, float3 V, float ra
         float3 sp = ApplyTexFactor3(gBindlessTex[NonUniformResourceIndex(SafeSrvU(g.sphereSrv))].SampleLevel(gLinear, suv, 0).rgb, g.sphereMul, g.sphereAdd, (g.flags & MAT_SPHERE_MUL) ? 1.0 : 0.0);
         if (g.flags & MAT_SPHERE_MUL) lit *= sp; else lit += sp;
     }
-    float occ = (1.0 - rawSh) * gSunShadowParams.z;
-    float sh = 1.0 - occ;
+    float3 occ = (1.0 - rawSh) * gSunShadowParams.z;
+    float3 sh = 1.0 - occ;
     float ndl = dot(n, L);
     float flat = (g.flags & MAT_FLAT) ? 1.0 : 0.0;
     float3 c;
     if (g.flags & MAT_TOON_MAP) {
         // Project Sekai layout: the "toon" is the painted shadow colour at the same UV.
         float3 shadowTex = ApplyTexFactor3(gBindlessTex[NonUniformResourceIndex(SafeSrvU(g.toonSrv))].SampleLevel(gRtWrap, uv, 0).rgb, g.toonMul, g.toonAdd, 1.0);
-        float term = sh * lerp(smoothstep(-0.03, 0.06, ndl), 1.0, flat);
+        float3 term = sh * lerp(smoothstep(-0.03, 0.06, ndl), 1.0, flat);
         c = lerp(saturate(g.ambient + g.diffuse.rgb * gLightColor) * shadowTex, lit, term);
     } else if (g.flags & MAT_HAS_TOON) {
-        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), sh);
+        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), Luminance(sh));
         c = lit * ApplyTexFactor3(gBindlessTex[NonUniformResourceIndex(SafeSrvU(g.toonSrv))].SampleLevel(gLinear, float2(0.5, v), 0).rgb, g.toonMul, g.toonAdd, 1.0);
     } else {
         c = lit;
     }
     if (!(g.flags & MAT_TOON_MAP)) {
-        float term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp(1.0, sh, 0.8), flat);
+        float3 term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp((float3)1.0, sh, 0.8), flat);
         float3 shade = c * lerp(1.0, saturate(c), 0.55) * float3(0.90, 0.90, 0.96);
         c = lerp(shade, c, term);
     }
@@ -147,18 +147,18 @@ float3 ToonSun(RtGeometry g, float4 tex, float2 uv, float3 n, float3 V, float ra
 // PBR direct at a hit (mirrors mmd.hlsl MmdShadePbr's sun structure; linear, traced visibility `sh`).
 // CEL/TONEBASED keep the MMD shading with the PBR mapped normal; the MMD Blinn specular is replaced by GGX.
 // Emissive is added by the caller (once per hit).
-float3 PbrSunDirect(PtPbrSurface p, RtGeometry g, float4 tex, float2 uv, float3 V, float sh, float flat) {
+float3 PbrSunDirect(PtPbrSurface p, RtGeometry g, float4 tex, float2 uv, float3 V, float3 sh, float flat) {
     float3 L = -gLightDir;
     float3 n = p.N;
     float ndl = dot(n, L);
-    float occ = (1.0 - sh) * gSunShadowParams.z;
+    float3 occ = (1.0 - sh) * gSunShadowParams.z;
     float3 mddLight = saturate(g.ambient + g.diffuse.rgb * gLightColor);
     float3 sunLin = SrgbToLinear(saturate(gLightColor)) * gSunIntensity;
 
     // TONEBASED (9): MMD shading replaced by a hardness toon toward the customB shadow colour.
     if (p.model == 9u) {
         float hard = saturate(p.customA);
-        float litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
+        float3 litAmt = saturate(ndl * hard + 1.0 - hard) * sh;
         float3 c9 = SrgbToLinear(saturate(mddLight * tex.rgb)) * lerp(p.customB, 1.0, litAmt) * gSunIntensity;
         float3 rim9 = pow(1.0 - saturate(dot(n, V)), 4.0) * smoothstep(-0.2, 0.5, dot(n, L) + 0.25);
         c9 += gRimColor * rim9 * sh * gRimStrength * gSunIntensity * (1.0 - 0.6 * flat);
@@ -168,10 +168,10 @@ float3 PbrSunDirect(PtPbrSurface p, RtGeometry g, float4 tex, float2 uv, float3 
     float3 cAlbedo = LinearToSrgb(saturate(p.diffuse));   // gamma, for the MMD diffuse term (metal removed)
     float3 c = mddLight * cAlbedo;
     if (p.model == 8u) {   // CEL: the toon ramp replaces the PBR diffuse colour
-        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), sh);
+        float v = lerp(1.0, saturate(0.5 - 0.5 * ndl), Luminance(sh));
         c = mddLight * tex.rgb * ApplyTexFactor3(gBindlessTex[NonUniformResourceIndex(SafeSrvU(g.toonSrv))].SampleLevel(gLinear, float2(0.5, v), 0).rgb, g.toonMul, g.toonAdd, 1.0);
     } else {
-        float term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp(1.0, sh, 0.8), flat);
+        float3 term = lerp(sh * smoothstep(-0.12, 0.22, ndl), lerp((float3)1.0, sh, 0.8), flat);
         float3 shade = c * lerp(1.0, saturate(c), 0.55) * float3(0.90, 0.90, 0.96);
         c = lerp(shade, c, term);
     }
@@ -386,6 +386,8 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                     packIn.headValid = (rec.headValid != 0);
 
                     PtPackOut ptPackOut = PackEvaluate(packIn);
+                    // a mirror takes no direct light: the pack's colour tints the reflected ray (the mirror branch below)
+                    const bool packMirror = (g.flags & MAT_MIRROR) != 0;
                     albedo = ptPackOut.albedo;
 #if defined(PACK_CAP_SURFACE_OUTPUT) && PACK_CAP_SURFACE_OUTPUT
                     tag = ptPackOut.tag & 0xFu;
@@ -400,9 +402,9 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 
                     if (!diffuseChain) {
                         toon = true;
-                        if (!LightOff(kLightOffSun))
+                        if (!LightOff(kLightOffSun) && !packMirror)
                             radiance += throughput * PtPackComposeSunDirect(ptPackOut, ptLgt, n, sh, flat);
-                        if (ptLgt.flatIndirect > 0.5) {
+                        if (ptLgt.flatIndirect > 0.5 && !packMirror) {
                             // raster flat fill: no sky/ground gradient and no occlusion modelling the face
                             float3 fill = lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity * gHemiStrength;
                             radiance += throughput * albedo * fill;
@@ -413,9 +415,9 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
 #else
                     if (!diffuseChain) {
                         toon = true;
-                        if (!LightOff(kLightOffSun))
+                        if (!LightOff(kLightOffSun) && !packMirror)
                             radiance += throughput * PtPackComposeSunDirect(ptPackOut, n, sh, flat > 0.5);
-                        if (flat > 0.5) {
+                        if (flat > 0.5 && !packMirror) {
                             // raster flat fill: no sky/ground gradient and no occlusion modelling the face
                             float3 fill = lerp(gGroundColor, gSkyZenith, 0.65) * gSunIntensity * gHemiStrength;
                             radiance += throughput * albedo * fill;
@@ -436,11 +438,10 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                         flatIndirect = flat;
 #endif
                         if (!LightOff(kLightOffSun)) {   // debug: sun class off
-                            float sh = 1.0;
+                            float3 sh = 1.0;
                             if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
                                 float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, SunShadowConeCos(kSunCosMax));
-                                sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
-                                                                              0xFFu)));
+                                sh = saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5, 0xFFu));
                             }
                             radiance += throughput * PbrSunDirect(pbr, g, tex, sf.uv, -dir, sh, flat);
                         }
@@ -457,12 +458,11 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                         flatIndirect = flat;
 #endif
                         if (!LightOff(kLightOffSun)) {   // debug: sun class off
-                            float sh = 1.0;
+                            float3 sh = 1.0;
                             if (receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5) {
                                 float cosMax = SunShadowConeCos(kSunCosMax);
                                 float3 sd = SampleCone(float2(Rand(rng), Rand(rng)), -gLightDir, cosMax);
-                                sh = Luminance(saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5,
-                                                                              0xFFu)));
+                                sh = saturate(TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5, 0xFFu));
                             }
                             radiance += throughput * ToonSun(g, tex, sf.uv, n, -dir, sh);
                         }
@@ -603,8 +603,7 @@ void CSPathTrace(uint3 id : SV_DispatchThreadID) {
                 float3 rawVis = receive && gShadowParams.w < 0.5 && gSunShadowParams.x > 0.5
                                     ? TraceShadowRayTinted(OffsetRayOrigin(pos, faceN), sd, 1e5, 0xFFu)
                                     : float3(1, 1, 1);
-                float occ = (1.0 - Luminance(saturate(rawVis))) * gSunShadowParams.z;
-                float3 visFactor = (1.0 - occ) + gSunShadowColor.rgb * occ;
+                float3 visFactor = ShadowTransmissionRgb(saturate(rawVis), gSunShadowParams.z, gSunShadowColor.rgb);
                 radiance += throughput * (1.0 - pSpec) * (isPbrHit ? pbr.diffuse : albedo) / PI * SunIrradiance() * ndl * visFactor;
             }
 

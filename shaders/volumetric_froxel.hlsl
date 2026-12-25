@@ -15,8 +15,8 @@
 // Temporal: gP0 = (history valid, current weight, previous nearZ, previous maxDistance), gP1 = (this frame's
 // maxDistance, numFog, sunVolumetric, radius), same gP2 / gP3. Integrate: gP0 = (maxDistance, 0, 0, 0), same gP3.
 #include "rt_common.hlsli"
+#include "pbr_common.hlsli"   // TraceShadowRayTinted: glass colours the shafts
 // light_cluster.hlsli reaches the cluster block through the bindless buffer table (rt_common.hlsli's gBindlessBuf).
-#define gPbrBuf gBindlessBuf
 #include "light_cluster.hlsli"
 #include "gobo.hlsli"   // S7b: spot gobos in the froxel injector
 #define VOL_GOBO 1      // volumetric_common.hlsli applies the spot gobos (the froxel pass has the bindless tables)
@@ -45,10 +45,10 @@ float CompareGather(Texture2DArray<float> map, float2 uv, float slice, float z) 
 
 #include "volumetric_common.hlsli"
 
-float VolSunVisibility(float3 wp) {
+float3 VolSunVisibility(float3 wp) {
     if (gSunShadowParams.x < 0.5) return 1.0;
 #ifdef VOL_RT_SHADOWS
-    return TraceShadowRay(wp, -gLightDir, 4000.0);
+    return TraceShadowRayTinted(wp, -gLightDir, 4000.0, 0xFFu);
 #else
     float viewZ = mul(float4(wp, 1.0), gView).z;
     int c = viewZ < gCascadeSplits.x ? 0 : (viewZ < gCascadeSplits.y ? 1 : 2);
