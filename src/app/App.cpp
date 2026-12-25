@@ -903,6 +903,7 @@ int App::Run(HINSTANCE instance, const AppOptions& options) {
     if (options_.screenLights >= 0) settings_.screenLights = persisted.screenLights;
     if (options_.motionLighting >= 0) settings_.motionLighting = persisted.motionLighting;
     if (!options_.lut.empty()) settings_.colorLut = persisted.colorLut;
+    if (lobbyVideoRenderer_ >= 0) settings_.video.renderer = lobbyVideoRenderer_;   // quit inside the studio
     if (options_.effectSet) settings_.effectStack = persisted.effectStack;   // --effect, that run only
     if (options_.worldSet) settings_.worldStack = persisted.worldStack;      // --world, that run only
     if (cliLookActive_) {   // --look, that run only
