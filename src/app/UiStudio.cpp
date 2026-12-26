@@ -962,6 +962,7 @@ void App::StudioApplyStageTargets() {
                 if (driven.count("gobo.scale")) l.goboScale = src->goboScale;
                 if (driven.count("gobo.spin")) l.goboSpin = src->goboSpin;
                 if (driven.count("gobo.focus")) l.goboFocus = src->goboFocus;
+                if (driven.count("sky.map")) l.skyMap = src->skyMap;
             }
             for (const StageAssignment& a : eval.targets) {
                 const StageTargetSpec spec = ResolveStageTarget(*stage.manifest, a.target);
@@ -1110,6 +1111,10 @@ void App::StudioConsolidateStages(StudioDoc& d, const std::map<uint32_t, std::st
         d.stages.push_back(std::move(stage));
         byManifest[m.stageManifest.get()] = d.stages.back().uid;
         m.stageUid = d.stages.back().uid;
+    }
+    for (const StudioStage& s : d.stages) {
+        if (!s.manifest) continue;
+        for (const StageSkyImage& img : StageSkyImages(*s.manifest, s.variant)) renderer_.PrepareSkyMap(img.path, img.encoding);
     }
     // A stage entity is only created here for parts that are in the document, so a created one never dangles. A project's
     // entity is kept even when all its parts failed to load: its overrides survive a round trip.
@@ -1442,9 +1447,13 @@ void App::DrawStudioStageParams(float w, uint32_t stageUid) {
             const std::string tn = StageParamName(sp, -1);
             const int cur = (int)std::lround(currentOf(tn));
             const int idx = sp.options.empty() ? -1 : std::clamp(cur, 0, (int)sp.options.size() - 1);
+            // an option without a label shows its value; "" is a sky light without an image
+            const auto optionName = [](const StageParamOption& o) {
+                return o.value.empty() ? std::string(Tr("(없음)")) : o.value;
+            };
             const std::string item = idx >= 0 && !sp.options[(size_t)idx].label.Empty()
                                          ? sp.options[(size_t)idx].label.Get(StageLanguage())
-                                         : (idx >= 0 ? sp.options[(size_t)idx].value : label);
+                                         : (idx >= 0 ? optionName(sp.options[(size_t)idx]) : label);
             const ImVec2 cpos = ImGui::GetCursorScreenPos();
             const float rowW = ImGui::GetContentRegionAvail().x;
             TextEllipsis(cdl, Font::Regular, size::Small, ImVec2(cpos.x, cpos.y + Dp(4.0f)), cpos.x + rowW * 0.4f,
@@ -1455,7 +1464,7 @@ void App::DrawStudioStageParams(float w, uint32_t stageUid) {
             if (ImGui::BeginCombo(sid.c_str(), item.c_str())) {
                 for (size_t i = 0; i < sp.options.size(); ++i) {
                     const StageParamOption& o = sp.options[i];
-                    const std::string ol = o.label.Empty() ? o.value : o.label.Get(StageLanguage());
+                    const std::string ol = o.label.Empty() ? optionName(o) : o.label.Get(StageLanguage());
                     if (ImGui::Selectable(ol.c_str(), (int)i == idx)) {
                         StudioStageParamEdit(stageUid, sp, -1, (float)i, false);
                         StudioEndStageEdit(Tr("스테이지 파라미터"));
@@ -1694,11 +1703,23 @@ void App::BuildStudioFrameView(FrameView& view) {
     // Unresolved, the renderer could not load it and the studio showed the procedural sky instead of the stage's image.
     if (!view.light.skyMap.empty() && !Utf8ToPath(view.light.skyMap).is_absolute()) {
         const std::filesystem::path path = Utf8ToPath(view.light.skyMap);
-        for (const StudioStage& s : d.stages) {
-            if (!s.manifest) continue;
+        // the light's own stage first (two stages may use the same file name), then any stage that has the file
+        const auto sky = std::find_if(d.lights.begin(), d.lights.end(), [](const SceneLight& l) {
+            return l.enabled && l.kind == studio::LightKind::Sky;
+        });
+        const uint32_t own = sky != d.lights.end() ? sky->stageUid : 0;
+        const auto resolve = [&](const StudioStage& s) {
+            if (!s.manifest) return false;
             std::error_code ec;
             const std::filesystem::path candidate = s.manifest->dir / path;
-            if (std::filesystem::is_regular_file(candidate, ec)) { view.light.skyMap = PathToUtf8(candidate); break; }
+            if (!std::filesystem::is_regular_file(candidate, ec)) return false;
+            view.light.skyMap = PathToUtf8(candidate);
+            return true;
+        };
+        const StudioStage* ownStage = own ? d.FindStage(own) : nullptr;
+        if (!ownStage || !resolve(*ownStage)) {
+            for (const StudioStage& s : d.stages)
+                if (resolve(s)) break;
         }
     }
     // S9: a stage's environment.fog is the project's medium while that stage is in the scene (the stage panel shows the

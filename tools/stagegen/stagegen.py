@@ -1378,19 +1378,22 @@ def build_sky_cloud_test(out_dir):
     return stage_dir
 
 
-def write_sky_map_hdr(path, width=1024, height=512):
+def write_sky_map_hdr(path, width=1024, height=512, evening=False):
     """S9b-3: a Radiance RGBE .hdr equirect test panorama (flat scanlines, 4 bytes per texel).
 
     The content matches the shader's mapping (shaders/sky_map.hlsli): u = atan2(x, z) / 2PI + 0.5 (u = 0.5 faces +Z),
     v = acos(y) / PI (v = 0 is the zenith). Above the horizon the sky lerps from a hazy horizon to a deep zenith blue;
     below it is a dull ground. Three 10 deg tall / 20 deg wide colour markers just above the horizon (red at +Z, green
     at +X, blue at -X) make the panorama's orientation readable, and a small bright sun sits at u = 0.625, 35 deg up.
+    `evening` = a dark orange-to-purple sky with the same markers and no sun (the second image of the stage's param).
     """
     import math
 
     horizon = (0.70, 0.75, 0.80)
     zenith = (0.15, 0.30, 0.70)
     ground = (0.20, 0.18, 0.15)
+    if evening:
+        horizon, zenith, ground = (0.55, 0.20, 0.06), (0.05, 0.02, 0.12), (0.05, 0.03, 0.03)
     markers = [(0.50, (4.0, 0.2, 0.2)), (0.75, (0.2, 4.0, 0.2)), (0.25, (0.2, 0.2, 4.0))]
     sun_u, sun_elev = 0.625, 35.0
     rows = []
@@ -1412,7 +1415,7 @@ def write_sky_map_hdr(path, width=1024, height=512):
                     if du <= (20.0 / 360.0) * 0.5 and 0.0 <= elev <= 10.0:
                         r, g, b = colour
                 du = abs((u - sun_u + 0.5) % 1.0 - 0.5)
-                if math.hypot(du * 360.0 * math.cos(math.radians(elev)), elev - sun_elev) <= 2.0:
+                if not evening and math.hypot(du * 360.0 * math.cos(math.radians(elev)), elev - sun_elev) <= 2.0:
                     r, g, b = (300.0, 280.0, 250.0)
             else:
                 r, g, b = ground
@@ -1457,6 +1460,7 @@ def build_sky_map_test(out_dir):
     with open(os.path.join(stage_dir, stage_id + ".glb"), "wb") as f:
         f.write(gltf.build())
     write_sky_map_hdr(os.path.join(stage_dir, "sky", "test_sky.hdr"))
+    write_sky_map_hdr(os.path.join(stage_dir, "sky", "test_evening.hdr"), evening=True)
 
     manifest = {
         "format": "mmdx-stage",
@@ -1500,10 +1504,19 @@ def build_sky_map_test(out_dir):
         "params": [
             {"key": "rotation", "type": "float", "label": {"ko": "회전", "en": "Rotation"},
              "group": "sky", "default": 0.0, "min": -180.0, "max": 180.0},
+            # the image itself: a path in the stage folder per option, "" = no image (the procedural sky)
+            {"key": "image", "type": "enum", "label": {"ko": "하늘 이미지", "en": "Sky image"}, "group": "sky",
+             "default": "sky/test_sky.hdr",
+             "options": [{"value": "sky/test_sky.hdr", "label": {"ko": "낮", "en": "Day"}},
+                         {"value": "sky/test_evening.hdr", "label": {"ko": "저녁", "en": "Evening"}},
+                         {"value": "", "label": {"ko": "이미지 없음", "en": "No image"}}]},
         ],
-        "variants": [{"id": "default", "label": {"ko": "기본", "en": "Default"}, "values": {"rotation": 0.0}}],
+        "variants": [{"id": "default", "label": {"ko": "낮", "en": "Day"}, "values": {"image": "sky/test_sky.hdr"}},
+                     {"id": "evening", "label": {"ko": "저녁", "en": "Evening"},
+                      "values": {"image": "sky/test_evening.hdr"}}],
         "defaultVariant": "default",
-        "bindings": [{"param": "rotation", "target": "lights.sky.sky.mapRotation"}],
+        "bindings": [{"param": "rotation", "target": "lights.sky.sky.mapRotation"},
+                     {"param": "image", "target": "lights.sky.sky.map"}],
         # a slow turn of the panorama over the first 30 s: the QA capture at 5 s reads it turned by a third
         "cues": [
             {"param": "rotation", "keys": [{"frame": 0, "value": 0.0}, {"frame": 900, "value": 120.0}]},

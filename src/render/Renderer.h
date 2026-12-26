@@ -56,6 +56,10 @@ public:
     ~Renderer();
 
     bool Initialize(Dx12Context& ctx, const std::filesystem::path& shaderDir, RenderInitProgress* progress = nullptr);
+    // Decodes and uploads a sky light's image in the background (`encoding` = LightParams::skyMapEncoding), so a stage
+    // that switches images while it plays does not stop for the decode. The path must be spelled as LightParams::skyMap
+    // will be. Main thread; does nothing for an image that is loaded or on its way.
+    void PrepareSkyMap(const std::string& path, int encoding);
     void Shutdown();  // waits for GPU
 
     std::unique_ptr<GpuModel> CreateModel(UploadBatch& batch, const PmxModel& pmx,
@@ -407,6 +411,8 @@ private:
         bool failed = false;
     };
     std::unordered_map<std::string, SkyMapGpu> skyMaps_;
+    std::unordered_map<std::string, std::future<SkyMapGpu>> skyMapJobs_;   // PrepareSkyMap, moved to skyMaps_ on first use
+    SkyMapGpu LoadSkyMapGpu(const std::string& path, int encoding) const;  // decode + upload; any thread
     // The frame's sky map (decode + upload on first use; null when the light has no image or it failed).
     const SkyMapGpu* EnsureSkyMap(const LightParams& light);
     // S8b: the frame's screen-light table (kMaxScreenLights GpuScreenLight entries, a raw SRV per constant-buffer slot

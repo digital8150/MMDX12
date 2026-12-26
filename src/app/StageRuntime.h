@@ -166,6 +166,14 @@ StageSurfacePack ResolveStageSurfacePack(const StageManifest& manifest, const Gp
 // packs / no pack for the part = nothing to do.
 void ApplyStageSurfacePack(const std::vector<StagePackState>& packs, const StageRuntimePart& part);
 
+// The images a stage's "sky.map" bindings can switch to (absolute paths as the runtime resolves them, the starting one
+// first): the app hands them to Renderer::PrepareSkyMaps when the stage is loaded. Empty without such a binding.
+struct StageSkyImage {
+    std::string path;
+    int encoding = 0;   // LightParams::skyMapEncoding
+};
+std::vector<StageSkyImage> StageSkyImages(const StageManifest& manifest, const std::string& variant);
+
 // Whether the stage bundles a world pack (the collider track is built only for scenes that have a world).
 bool StageHasWorldPacks(const StageManifest& manifest);
 // S6 world packs: one WorldInstance per `packs[]` entry of role "world", placed at its socket (the socket's node bone's

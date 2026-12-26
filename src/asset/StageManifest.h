@@ -348,5 +348,7 @@ struct StageTargetSpec {
 };
 // Resolves one target path against `manifest` (owner existence included).
 StageTargetSpec ResolveStageTarget(const StageManifest& manifest, const std::string& target);
+// The images the bindings of a sky light's "sky.map" can choose (stage-relative, no "" option, no repeats).
+std::vector<std::string> StageSkyMapOptions(const StageManifest& manifest, const std::string& light);
 
 } // namespace mmdx

@@ -180,19 +180,23 @@ void CheckFiles(const StageManifest& m) {
         if (ext != ".png" && ext != ".jpg" && ext != ".jpeg")
             Problem("lights: " + l.name + ": gobo file must be a .png / .jpg image (" + l.gobo + ")");
     }
-    // S9b-3: a sky light's image must be a bundled panorama (an HDRI, an 8-bit image or a DDS cubemap). The encoding is
-    // validated by the manifest.
+    // S9b-3: a sky light's image must be a bundled panorama (an HDRI, an 8-bit image or a DDS cubemap), and so must every
+    // image a param can pick for it ("sky.map"). The encoding is validated by the manifest.
     for (const auto& l : m.lights) {
-        if (l.skyMap.empty()) continue;
-        const fs::path file = m.dir / mmdx::Utf8ToPath(l.skyMap);
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) {
-            Problem("lights: " + l.name + ": missing sky map file " + l.skyMap);
-            continue;
+        std::vector<std::string> images = mmdx::StageSkyMapOptions(m, l.name);
+        if (!l.skyMap.empty() && std::find(images.begin(), images.end(), l.skyMap) == images.end())
+            images.push_back(l.skyMap);
+        for (const std::string& image : images) {
+            const fs::path file = m.dir / mmdx::Utf8ToPath(image);
+            std::error_code ec;
+            if (!fs::is_regular_file(file, ec)) {
+                Problem("lights: " + l.name + ": missing sky map file " + image);
+                continue;
+            }
+            const std::string ext = mmdx::ToLowerAscii(mmdx::PathToUtf8(file.extension()));
+            if (ext != ".hdr" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".dds")
+                Problem("lights: " + l.name + ": sky map file must be a .hdr / .png / .jpg / .dds image (" + image + ")");
         }
-        const std::string ext = mmdx::ToLowerAscii(mmdx::PathToUtf8(file.extension()));
-        if (ext != ".hdr" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".dds")
-            Problem("lights: " + l.name + ": sky map file must be a .hdr / .png / .jpg / .dds image (" + l.skyMap + ")");
     }
     // budget: every file under the folder, grouped by extension
     std::map<std::string, std::pair<uint64_t, uint32_t>> byExt;   // ext -> (bytes, count)
@@ -441,6 +445,53 @@ int SelfTest() {
         mmdx::StageManifest badMapInt = mm;
         badMapInt.lights[0].v.skyMapIntensity = -1.0f;
         check(!mmdx::ValidateStageManifest(badMapInt).empty(), "a negative sky map intensity rejected");
+    }
+
+    // "sky.map": an enum param picks the sky light's image (its options are files of the stage, "" = no image)
+    {
+        const auto make = [](const std::string& target, const std::string& night, const std::string& last) {
+            return R"({
+              "format": "mmdx-stage", "formatVersion": 1, "id": "skyimages", "version": "1", "name": "Sky images",
+              "models": [{"file": "x.glb"}],
+              "lights": [{"kind": "sky", "name": "sky", "skyMap": "sky/day.hdr"}, {"kind": "point", "name": "lamp"}],
+              "params": [{"key": "room", "type": "enum", "default": "sky/day.hdr",
+                          "options": ["sky/day.hdr", {"value": ")" + night + R"(", "label": {"en": "Night"}}, )" + last + R"(]}],
+              "variants": [{"id": "day", "values": {}}, {"id": "night", "values": {"room": ")" + night + R"("}}],
+              "bindings": [{"param": "room", "target": ")" + target + R"("}],
+              "cues": [{"param": "room", "keys": [{"frame": 30, "value": "sky/day.hdr"}, {"frame": 60, "value": ""}],
+                        "variants": []}]
+            })";
+        };
+        const auto load = [&](const std::string& target, const std::string& night, const std::string& last,
+                              StageManifest& out) {
+            return mmdx::ParseStageManifest(make(target, night, last), fs::path("skyimages"), out, error);
+        };
+        const std::string none = R"({"value": ""})";
+        StageManifest ok;
+        const bool parsed = load("lights.sky.sky.map", "sky/night.hdr", none, ok);
+        const auto errors = mmdx::ValidateStageManifest(ok);
+        check(parsed && errors.empty(), "sky.map binding validates", errors.empty() ? error : errors.front());
+        check(mmdx::StageSkyMapOptions(ok, "sky") == std::vector<std::string>{"sky/day.hdr", "sky/night.hdr"},
+              "sky.map lists the images of its options");
+        const auto at = [&](const StageManifest& s, const std::string& variant, double seconds) {
+            const auto res = mmdx::EvaluateStage(s, variant, {}, seconds);
+            const auto* a = findTarget(res, "lights.sky.sky.map");
+            return a && a->value.type == mmdx::StageValue::Type::Text ? a->value.text : std::string("(no text)");
+        };
+        StageManifest still = ok;
+        still.cues.clear();
+        check(at(still, "", 0.0) == "sky/day.hdr" && at(still, "night", 0.0) == "sky/night.hdr",
+              "sky.map follows the variant", at(still, "night", 0.0));
+        check(at(ok, "", 1.5) == "sky/day.hdr" && at(ok, "", 2.0).empty(), "sky.map steps on a cue, down to no image",
+              at(ok, "", 2.0));
+        StageManifest bad;
+        check(load("lights.lamp.sky.map", "sky/night.hdr", none, bad) && !mmdx::ValidateStageManifest(bad).empty(),
+              "sky.map on a point light rejected");
+        check(load("lights.sky.sky.map", "../night.hdr", none, bad) && !mmdx::ValidateStageManifest(bad).empty(),
+              "a sky.map option outside the stage rejected");
+        const bool novalue = load("lights.sky.sky.map", "sky/night.hdr", R"({"label": {"en": "?"}})", bad);
+        check(!novalue,
+              "an option without a value rejected");
     }
 
     // S9b-4: the cloud layer on the physical sky (its seven values in "values") and its nested targets

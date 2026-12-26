@@ -989,6 +989,8 @@ void App::DrawStudioLightInspector(float w) {
         ImGui::Dummy(ImVec2(w, Dp(6.0f)));
         SectionLabel(Tr("하늘 이미지"));
         {
+            const bool locked = stageOwns("sky.map");   // the stage's param picks the file
+            if (locked) ImGui::BeginDisabled(true);
             const std::string shown = light->skyMap.empty()
                                           ? std::string(Tr("(없음)"))
                                           : PathToUtf8(std::filesystem::path(light->skyMap).filename());
@@ -1018,6 +1020,7 @@ void App::DrawStudioLightInspector(float w) {
                     ++d.projectVersion;
                 }
             }
+            if (locked) ImGui::EndDisabled();
         }
         if (!light->skyMap.empty()) {
             float rot = cur.skyMapRotationDeg;

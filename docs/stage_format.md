@@ -274,12 +274,35 @@ values that are at their defaults, so a file without a sky light keeps its bytes
 **Image skies (S9b-3).** A sky light may show an image instead of the model:
 `"skyMap": "sky/helipad.hdr"` (relative to the stage folder), `"skyMapEncoding": "auto"` (`linear` | `srgb` | `rgbt`),
 `"skyMapMirror": false`, and the keyable values `skyMapRotationDeg` (0) / `skyMapIntensity` (1) (targets
-`lights.<name>.sky.mapRotation` / `.mapIntensity`). Supported: Radiance `.hdr`, `.png` / `.jpg` (sRGB), and uncompressed
+`lights.<name>.sky.mapRotation` / `.mapIntensity`). The image itself is the target `lights.<name>.sky.map` (3.6.0), see
+below. Supported: Radiance `.hdr`, `.png` / `.jpg` (sRGB), and uncompressed
 RGBA8 `.dds` (an equirect panorama, or a cube map, which is converted); a Ray-MMD sky dome texture (RGBT-encoded, alpha
 not all 255) decodes automatically. EXR and BC6H / BC7 `.dds` are not supported (a warning, the model sky stays). The
 image is equirectangular: its centre column looks along +Z, u grows to the right. The image becomes the background and,
 through the sky lighting, the ambient light everywhere and a real light in the path tracers. The light's own sun still
 shines (set `skySunIntensity` to 0 when the image has its own sun; raster / RT then have no sharp sun shadow).
+
+**Switching the image (`sky.map`, 3.6.0).** An `enum` param picks the image: each option's `value` is a path in the stage
+folder (the rules of `skyMap`), and `""` means no image (the model sky). Variants, cues (stepped) and the studio's param
+edits and keys all work on it, and the image is the background and the light in every renderer:
+
+```json
+"lights": [{"kind": "sky", "name": "sky", "skyMap": "sky/morning.hdr"}],
+"params": [{"key": "room", "type": "enum", "default": "sky/morning.hdr",
+            "options": [{"value": "sky/morning.hdr", "label": {"ko": "아침", "en": "Morning"}},
+                        {"value": "sky/night.hdr", "label": {"ko": "밤", "en": "Night"}}]}],
+"variants": [{"id": "morning", "values": {"room": "sky/morning.hdr"}}, {"id": "night", "values": {"room": "sky/night.hdr"}}],
+"bindings": [{"param": "room", "target": "lights.sky.sky.map"}]
+```
+
+* The target needs a `sky` light. Set the light's own `skyMap` to the default option too: an app older than 3.6.0 ignores
+  the binding and shows that one. Set `"minAppVersion": "3.6.0"` if the stage needs the switch.
+* `skyMapEncoding`, `skyMapMirror`, the rotation and the intensity belong to the light, so all options share them
+  (`auto` picks the encoding per file; bind `sky.mapRotation` / `sky.mapIntensity` to other params to change them along).
+* The switch is a cut, there is no cross-fade (the path tracer's temporal accumulation takes about 0.3 s to settle, as
+  after any change of light). Every option is decoded and kept on the GPU when the stage is loaded:
+  about 16 MB per 2048 x 1024 image, 64 MB per 4096 x 2048.
+* `stage_check` checks that every option's file exists and has an image extension.
 
 **Clouds (S9b-4).** The procedural sky (not an image sky) may carry a cloud layer, keyable like the sky values:
 `cloudCoverage` (0, 0..1: 0 = a clear sky, exactly as before), `cloudOpacity` (1), `cloudSoftness` (0.25, 0.02..1: the
@@ -534,7 +557,7 @@ the matching `pt_surface.hlsl` for PT / offline GI), and the built-in `snow` pac
 * `param.key` — required, unique; `type` — `float` (default), `int`, `bool`, `color`, `enum`.
 * `float` / `int` use `min` / `max` (default 0..1 / 0..100) and `default` (clamped); `bool`: `default` true / false;
   `color`: `default` = `[r,g,b]` or `[r,g,b,a]` (linear); `enum`: `options` (required, each `value` unique, optional
-  `label`), `default` = an option's `value` or its index (default: the first option).
+  `label`; an empty `value` only for `sky.map`), `default` = an option's `value` or its index (default: the first option).
 * `group` — a `groups` id (unknown = a `stage_check` error); the UI nests params under it.
 * `label` — localized; an empty label falls back to the key.
 
@@ -561,7 +584,7 @@ order and applied in that order. Target paths:
 
 | path | value type |
 |---|---|
-| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
+| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool), `sky.map` (string: an image in the stage folder, `sky` lights only, 3.6.0) |
 | `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` (bool), `screen` (string) |
 | `screens.<id>.<field>` | `brightness` (float), `width` / `height` (int), `emitLight` / `enabled` (bool), `source` / `file` / `camera` (string) |
 | `packs.<index>.params.<key>` | float |

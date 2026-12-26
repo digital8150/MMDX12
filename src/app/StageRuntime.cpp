@@ -85,7 +85,8 @@ bool ApplyStageLightField(studio::SceneLight& l, const std::string& field, const
     if (field == "sky.horizon") { l.skyHorizon = vec; return true; }
     if (field == "sky.intensity") { l.v.skyIntensity = std::max(0.0f, v.AsNumber()); return true; }
     if (field == "sky.sunIntensity") { l.v.skySunIntensity = std::max(0.0f, v.AsNumber()); return true; }
-    // S9b-3: the sky image's values (the file / encoding / mirror are not bound, as the gobo's)
+    // S9b-3: the sky image (the encoding / mirror are not bound). The file stays stage-relative here, as in a manifest.
+    if (field == "sky.map") { l.skyMap = v.text; return true; }
     if (field == "sky.mapRotation") { l.v.skyMapRotationDeg = v.AsNumber(); return true; }
     if (field == "sky.mapIntensity") { l.v.skyMapIntensity = std::max(0.0f, v.AsNumber()); return true; }
     // S9b-4: the cloud layer on the physical sky
@@ -440,6 +441,26 @@ DirectX::XMFLOAT4X4 StageSocketMatrix(const StageSocket& socket, const DirectX::
 }
 
 } // namespace
+
+std::vector<StageSkyImage> StageSkyImages(const StageManifest& manifest, const std::string& variant) {
+    std::vector<StageSkyImage> out;
+    for (const studio::SceneLight& l : manifest.lights) {
+        if (l.kind != studio::LightKind::Sky) continue;
+        std::vector<std::string> files = StageSkyMapOptions(manifest, l.name);
+        if (files.empty()) continue;
+        // the image the scene starts with is decoded first
+        for (const StageAssignment& a : EvaluateStage(manifest, variant, StageParamValues{}, 0.0).targets) {
+            const StageTargetSpec spec = ResolveStageTarget(manifest, a.target);
+            if (!spec.ok || spec.field != "sky.map" || spec.owner != l.name) continue;
+            const auto it = std::find(files.begin(), files.end(), a.value.text);
+            if (it != files.end()) std::rotate(files.begin(), it, it + 1);
+        }
+        studio::SkyMapEncoding enc = studio::SkyMapEncoding::Auto;
+        studio::ParseSkyMapEncoding(l.skyMapEncoding, enc);
+        for (const std::string& f : files) out.push_back({PathToUtf8(manifest.dir / Utf8ToPath(f)), (int)enc});
+    }
+    return out;
+}
 
 bool StageHasWorldPacks(const StageManifest& manifest) {
     return std::any_of(manifest.packs.begin(), manifest.packs.end(),

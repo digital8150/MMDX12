@@ -2408,6 +2408,8 @@ bool App::BuildSceneRuntime(ScenePackage& pkg) {
         }
         s->stage = std::make_shared<StageRuntime>();
         s->stage->Init(pkg.stageManifest, pkg.stageVariant, std::move(parts));
+        for (const StageSkyImage& img : StageSkyImages(*pkg.stageManifest, pkg.stageVariant))
+            renderer_.PrepareSkyMap(img.path, img.encoding);
         // S2a: the parts' glTF punctual lights ("gltfLights": true) join the rig, named after their glTF nodes.
         std::vector<studio::SceneLight> gltfLights;
         if (pkg.stageManifest->gltfLights) {
