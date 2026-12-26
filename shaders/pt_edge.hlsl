@@ -48,7 +48,7 @@ void CSPtEdgeComposite(uint3 id : SV_DispatchThreadID) {
         e = (gP0.y >= 1.0) ? e : lerp(gEdgeAcc[p], e, gP0.y);
         gEdgeAcc[p] = e;
     }
-    if (e.a <= 0.0) return;
+    if (e.a <= 0.0 && max(e.r, max(e.g, e.b)) <= 0.0) return;   // additive light has no coverage
 
     float4 c = gColor[p];
     gColor[p] = float4(c.rgb * (1.0 - e.a) + e.rgb, c.a * (1.0 - e.a) + e.a);
