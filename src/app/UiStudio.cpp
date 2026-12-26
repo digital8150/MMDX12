@@ -630,14 +630,16 @@ bool App::StudioHasWorlds() const {
 void App::StudioPumpColliders() {
     if (!studio_) return;
     studio::StudioDoc& d = *studio_;
-    const bool wait = offline_.mode != OfflineMode::None;   // a render does not start without the footprints
-    if (studioColliderFuture_.valid() &&
-        (wait || studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+    const auto take = [&] {
         studioColliders_ = studioColliderFuture_.get();
         if (studioColliders_)
             LOG_INFO("WORLD colliders ready: %u per sample, %u samples at %.0f Hz", studioColliders_->perSample,
                      studioColliders_->sampleCount, studioColliders_->rate);
-    }
+    };
+    const bool wait = offline_.mode != OfflineMode::None;   // a render does not start without the footprints
+    if (studioColliderFuture_.valid() &&
+        (wait || studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+        take();
     if (!StudioHasWorlds()) {
         studioColliders_.reset();
         studioColliderEditAt_ = -1.0;
@@ -675,7 +677,7 @@ void App::StudioPumpColliders() {
     studioColliderFuture_ = std::async(std::launch::async, [cast, end] {
         return BuildColliderTrack(cast, 0.0, end, 30.0f);
     });
-    if (wait) StudioPumpColliders();   // takes it
+    if (wait) take();
 }
 
 void App::UpdateStudioScene() {

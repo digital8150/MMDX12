@@ -296,7 +296,8 @@ edits and keys all work on it, and the image is the background and the light in 
 ```
 
 * The target needs a `sky` light. Set the light's own `skyMap` to the default option too: an app older than 3.6.0 ignores
-  the binding and shows that one. Set `"minAppVersion": "3.6.0"` if the stage needs the switch.
+  the binding and shows that one. A stage with a `""` option does not load there at all (an empty option was an error).
+  Set `"minAppVersion": "3.6.0"` if the stage needs the switch.
 * `skyMapEncoding`, `skyMapMirror`, the rotation and the intensity belong to the light, so all options share them
   (`auto` picks the encoding per file; bind `sky.mapRotation` / `sky.mapIntensity` to other params to change them along).
 * The switch is a cut, there is no cross-fade (the path tracer's temporal accumulation takes about 0.3 s to settle, as
