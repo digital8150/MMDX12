@@ -1283,6 +1283,7 @@ private:
     std::vector<CharacterSource> PlayColliderCast() const;
     std::vector<CharacterSource> StudioColliderCast() const;
     void PumpColliderTrack();
+    bool StudioHasWorlds() const;   // project worlds, or world packs of a stage in the project
     void StudioPumpColliders();   // debounced rebuild of the studio track while the project has worlds
     // M6b: applies a studio MME stack change (add / remove / toggle) to the project and the renderer.
     void StudioMmeChanged();

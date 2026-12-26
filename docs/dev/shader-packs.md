@@ -102,7 +102,8 @@ The MMDX effect ecosystem. Index: [CLAUDE.md](../../CLAUDE.md).
   after the composite into `lit` (`WorldParticlesPass`, soft depth fade; never in SSR / SSAO), PT / offline GI through the
   outline layer. Characters interact through a collider track (feet / toes / wrists, plus head / upper body / shoulders /
   lower body for packs that require `world.body`, 30 Hz, no physics; play mode builds
-  it once per scene: `WORLD colliders ready` log line). Play mode: `AppSettings::worldStack` (`--world id|none`, the 화면 효과
+  it once per scene: `WORLD colliders ready` log line; built for the user's worlds and for a stage's bundled world
+  packs, `StageHasWorldPacks`; an offline render waits for it). Play mode: `AppSettings::worldStack` (`--world id|none`, the 화면 효과
   panel's 월드 이펙트 section, manager "월드에 추가"); studio: outliner 월드 entities with placement + keyable params
   (`RowKind::WorldParam`, saved in .mmdxproj). Surfaces also get the scene's spots / points + their soft / hard shadow
   maps (shared `shaders/shadow_common.hlsli`). Capabilities in `"requires"` (apiVersion stays 6): `world.camera`

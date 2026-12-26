@@ -2862,14 +2862,20 @@ std::vector<CharacterSource> App::PlayColliderCast() const {
 void App::PumpColliderTrack() {
     if (studio_) return;   // the studio's track is rebuilt by StudioPollJob path (StudioColliderCast)
     if (!scene_) return;
-    if (scene_->colliderFuture.valid() &&
-        scene_->colliderFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    const auto take = [&] {
         scene_->colliders = scene_->colliderFuture.get();
         if (scene_->colliders)
             LOG_INFO("WORLD colliders ready: %u per sample, %u samples at %.0f Hz", scene_->colliders->perSample,
                      scene_->colliders->sampleCount, scene_->colliders->rate);
-    }
-    if (settings_.worldStack.empty()) {
+    };
+    // An offline render waits for the track: a still, or a video's first frames, would otherwise miss the footprints.
+    const bool wait = offline_.mode != OfflineMode::None;
+    if (scene_->colliderFuture.valid() &&
+        (wait || scene_->colliderFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+        take();
+    // The stage's bundled world packs read the colliders as the user's own stack does.
+    const bool stageWorlds = scene_->stage && scene_->stage->Valid() && StageHasWorldPacks(*scene_->stage->Manifest());
+    if (settings_.worldStack.empty() && !stageWorlds) {
         scene_->colliders.reset();
         return;
     }
@@ -2879,6 +2885,7 @@ void App::PumpColliderTrack() {
     scene_->colliderFuture = std::async(std::launch::async, [cast, end] {
         return BuildColliderTrack(cast, 0.0, end, 30.0f);
     });
+    if (wait) take();
 }
 
 void App::BuildFrameView(float frame, FrameView& view) {

@@ -166,6 +166,8 @@ StageSurfacePack ResolveStageSurfacePack(const StageManifest& manifest, const Gp
 // packs / no pack for the part = nothing to do.
 void ApplyStageSurfacePack(const std::vector<StagePackState>& packs, const StageRuntimePart& part);
 
+// Whether the stage bundles a world pack (the collider track is built only for scenes that have a world).
+bool StageHasWorldPacks(const StageManifest& manifest);
 // S6 world packs: one WorldInstance per `packs[]` entry of role "world", placed at its socket (the socket's node bone's
 // world matrix, times the socket's explicit offset; resolved after the parts are posed) and evaluated at `time`.
 // `resolveNode` answers a node / bone world matrix (empty name = not resolvable, the socket's explicit transform is used

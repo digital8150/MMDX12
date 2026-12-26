@@ -441,6 +441,11 @@ DirectX::XMFLOAT4X4 StageSocketMatrix(const StageSocket& socket, const DirectX::
 
 } // namespace
 
+bool StageHasWorldPacks(const StageManifest& manifest) {
+    return std::any_of(manifest.packs.begin(), manifest.packs.end(),
+                       [](const StagePackRef& p) { return p.role == StagePackRole::World; });
+}
+
 void AppendStageWorldPacks(const StageManifest& manifest, const std::vector<StagePackState>& packs, double time,
                            bool exact, const std::shared_ptr<const WorldColliderTrack>& colliders, uint32_t uidBase,
                            const std::function<bool(const std::string& node, DirectX::XMFLOAT4X4& out)>& resolveNode,

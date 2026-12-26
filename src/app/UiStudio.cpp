@@ -617,15 +617,28 @@ std::vector<CharacterSource> App::StudioColliderCast() const {
     return cast;
 }
 
-// Debounced background rebuild of the studio collider track (only while the project has world entities).
+// World entities of the project or world packs bundled with one of its stages: both read the collider track.
+bool App::StudioHasWorlds() const {
+    if (!studio_) return false;
+    if (!studio_->worlds.empty()) return true;
+    return std::any_of(studio_->stages.begin(), studio_->stages.end(), [](const studio::StudioStage& s) {
+        return s.manifest && StageHasWorldPacks(*s.manifest);
+    });
+}
+
+// Debounced background rebuild of the studio collider track (only while the project has worlds).
 void App::StudioPumpColliders() {
     if (!studio_) return;
     studio::StudioDoc& d = *studio_;
+    const bool wait = offline_.mode != OfflineMode::None;   // a render does not start without the footprints
     if (studioColliderFuture_.valid() &&
-        studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        (wait || studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
         studioColliders_ = studioColliderFuture_.get();
+        if (studioColliders_)
+            LOG_INFO("WORLD colliders ready: %u per sample, %u samples at %.0f Hz", studioColliders_->perSample,
+                     studioColliders_->sampleCount, studioColliders_->rate);
     }
-    if (d.worlds.empty()) {
+    if (!StudioHasWorlds()) {
         studioColliders_.reset();
         studioColliderEditAt_ = -1.0;
         studioColliderPendingVersion_ = 0;
@@ -656,12 +669,13 @@ void App::StudioPumpColliders() {
     }
     if (studioColliderFuture_.valid()) return;
     if (version == studioColliderVersion_) return;
-    if (studioColliderEditAt_ >= 0.0 && timeSeconds_ - studioColliderEditAt_ < 0.5) return;
+    if (!wait && studioColliderEditAt_ >= 0.0 && timeSeconds_ - studioColliderEditAt_ < 0.5) return;
     studioColliderVersion_ = version;
     const double end = (double)d.EndFrame() / kMmdFps;
     studioColliderFuture_ = std::async(std::launch::async, [cast, end] {
         return BuildColliderTrack(cast, 0.0, end, 30.0f);
     });
+    if (wait) StudioPumpColliders();   // takes it
 }
 
 void App::UpdateStudioScene() {
@@ -1605,6 +1619,7 @@ void App::DrawStudioStagePanel(float w) {
 
 void App::BuildStudioFrameView(FrameView& view) {
     StudioDoc& d = *studio_;
+    if (offline_.mode != OfflineMode::None) StudioPumpColliders();   // a render can start before the first update did it
     StudioCamera(view.camera);
 
     // stage parts first (the renderer's draw order), then characters and props
