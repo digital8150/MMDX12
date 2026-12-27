@@ -251,6 +251,65 @@ void CSWorldFieldUpdate(uint3 id : SV_DispatchThreadID) {
 #endif
 
 #if defined(WORLD_SURFACE)
+#ifdef RT_SHADOWS
+#include "sky_env.hlsli"
+#endif
+// Offline GI: the traced ambient of an overlay surface, from what the renderer knows about the surface below it.
+//   - the irradiance cache (offline_gi.hlsl CSPrepassSmooth: a screen grid of bounced light), read where the overlay's
+//     point lies on the surface the cache sampled (the IcLookup rule);
+//   - with a sky environment the cache leaves the directly seen sky out (the camera hits sample it), so the sky's SH
+//     irradiance is added, times the share of the sky the point sees (rays).
+// False = no cache here, or no rays to measure the sky with: the caller keeps the two sky colours.
+bool OverlayTracedAmbient(float3 wp, float3 meshN, float3 n, float2 pixel, out float3 ambient) {
+    ambient = 0.0;
+    if (gOfflineParams.y < 0.5) return false;
+#ifndef RT_SHADOWS
+    if (gSkyEnvParams.x >= 0.0) return false;
+#endif
+    const float4 c = mul(float4(wp, 1.0), gViewProjNoJitter);
+    if (c.w <= 0.0) return false;
+    const float2 uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+    if (any(uv < 0.0) || any(uv > 1.0)) return false;
+    uint lw, lh;
+    GOBO_TEX(gOfflineParams.z - 1.0).GetDimensions(lw, lh);
+    const float3 vn = normalize(mul(meshN, (float3x3)gView));
+    const float z = mul(float4(wp, 1.0), gView).z;
+    const float2 pc = uv * gViewportSize / gOfflineParams.w - 0.5;
+    const int2 p0 = (int2)floor(pc);
+    const float2 f = pc - (float2)p0;
+    float3 e = 0.0;
+    float cover = 0.0;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const int2 off = int2(k & 1, k >> 1);
+        const int3 pp = int3(clamp(p0 + off, int2(0, 0), int2(lw - 1, lh - 1)), 0);
+        const float4 g = GOBO_TEX(gOfflineParams.z - 1.0).Load(pp);
+        if (g.w < 0.5 || dot(OctDecode(g.xy), vn) < 0.85 || abs(g.z - z) > 0.03 * z) continue;
+        const float w = (off.x ? f.x : 1.0 - f.x) * (off.y ? f.y : 1.0 - f.y) + 1e-4;
+        e += GOBO_TEX(gOfflineParams.y - 1.0).Load(pp).rgb * w;
+        cover += w;
+    }
+    if (cover < 1e-3) return false;
+    ambient = e / cover / PI;
+#ifdef RT_SHADOWS
+    if (SkyEnvOn()) {
+        // cosine-distributed directions on a spiral, turned per pixel
+        static const uint kSkyRays = 32u;
+        float3 t, b;
+        BuildBasis(meshN, t, b);
+        const float turn = Ign(pixel) * 2.0 * PI;
+        float3 vis = 0.0;
+        [loop] for (uint i = 0u; i < kSkyRays; ++i) {
+            const float r2 = (float(i) + 0.5) / float(kSkyRays);
+            const float a = float(i) * 2.39996323 + turn;
+            const float3 d = (t * cos(a) + b * sin(a)) * sqrt(r2) + meshN * sqrt(1.0 - r2);
+            vis += TraceShadowRayTinted(wp + meshN * 0.05, d, 1e5, 0xFFu);
+        }
+        ambient += SkyShIrradiance(n) / PI * (vis / float(kSkyRays));
+    }
+#endif
+    return true;
+}
+
 struct SurfaceVsOut {
     float4 posH : SV_Position;
     float3 posWorld : TEXCOORD0;
@@ -458,6 +517,11 @@ SurfacePsOut PSWorldSurface(SurfaceVsOut i) {
     // matches the stage in every render path; the composite adds nothing on top (nt.z = -1 below).
     float3 hemi = PackHemiAmbient(sout.normal);
     float3 ambient = max(PackAmbient(), hemi);
+#if defined(WORLD_SURFACE_OVERLAY) && WORLD_SURFACE_OVERLAY
+    // Offline GI: the light of the surface it lies on, so the overlay matches its surroundings.
+    float3 traced;
+    if (OverlayTracedAmbient(i.posWorld, normalize(i.normal), sout.normal, i.posH.xy, traced)) ambient = traced;
+#endif
     // The scene's punctual lights (spots / points) with their shadow maps, the same terms the stage floor gets.
     float3 litBase = sout.albedo * (sunColor * (NdotL * shadow) + ambient + WorldPunctualDiffuse(i.posWorld, sout.normal));
     float3 lit = litBase + sout.emission;

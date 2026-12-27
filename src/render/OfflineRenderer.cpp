@@ -594,7 +594,9 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
         IterationCamera(shutter, lensX, lensY, iv, ip);
         DirectX::XMFLOAT4X4 ivp;
         DirectX::XMStoreFloat4x4(&ivp, DirectX::XMMatrixMultiply(iv, ip));
-        worldPass.DrawOffline(spc, edgeColorMsaa, edgeDepthMsaa, &ivp);
+        WorldPass::OfflineCache cache;
+        if (icValid) cache = {&icFinal, &preG[kOfflinePrepassLevels - 1], (float)prepassFine};
+        worldPass.DrawOffline(spc, edgeColorMsaa, edgeDepthMsaa, &ivp, cache);
     }
     edgeColorMsaa.Transition(cmd, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
     edgeLayer.Transition(cmd, D3D12_RESOURCE_STATE_RESOLVE_DEST);

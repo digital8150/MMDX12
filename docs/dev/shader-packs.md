@@ -114,7 +114,9 @@ The MMDX effect ecosystem. Index: [CLAUDE.md](../../CLAUDE.md).
   `"extent": "camera"` surfaces = 3 nested LOD grids around the camera, `"ground": true` = height above the ground,
   clipped where there is none), `world.overlay` (premultiplied over the lit scene, negative slope bias, normal / velocity
   untouched; keep it ~2 cm above the ground; PT / offline GI draw it into the outline layer, which is composited by its
-  alpha, so those PSOs accumulate coverage and the PT one writes velocity: `psoDrawLayerOverlay`), `world.body` (body colliders: head r 0.9, upper body 2 / upper body r 1.2,
+  alpha, so those PSOs accumulate coverage and the PT one writes velocity: `psoDrawLayerOverlay`; in
+  offline GI its ambient is `world.hlsl` `OverlayTracedAmbient`: `icFinal` + sky SH x 32 rays, since the cache leaves
+  first-hit sky and emitters out; `WorldPass::OfflineCache` passes the SRVs through `offlineParams.yzw`), `world.body` (body colliders: head r 0.9, upper body 2 / upper body r 1.2,
   left / right shoulder / arm r 0.7, lower body r 1.3, flag `kColliderBody = 8`; packs without it see only the old
   feet / hands colliders in the old order), `inputs.audio` (the `pack_inputs.hlsli` audio helpers incl.
   `PackAudioBeatCount`, from the scene constants; screen packs get the same through the pass constants gP1 / gP2;

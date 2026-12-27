@@ -94,7 +94,8 @@ cbuffer WorldCB : register(b1) {
     // The surface being drawn: x: 0 = the field's extent, 1 = camera-centred, y: the camera radius (world units),
     // z: 1 = the pack's height is above the ground, w: unused
     float4 gSurfaceParams;
-    // Offline GI: the iteration's lens / shutter view-projection (gOfflineParams.x = 1 when set)
+    // Offline GI: the iteration's lens / shutter view-projection (gOfflineParams.x = 1 when set); y / z = 1 + the SRV
+    // indices of the irradiance cache and its geometry (0 = none), w = its grid stride in pixels
     float4x4 gOfflineViewProj;
     float4 gOfflineParams;
     // The drawn particles: x: the interpolation factor a = 1 - (simTime - time) / stepDt, y: the frame delta

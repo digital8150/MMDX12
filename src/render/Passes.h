@@ -769,8 +769,14 @@ public:
 
     // Offline GI renderer draws world surfaces and particles into edgeColorMsaa / edgeDepthMsaa
     // iterationViewProj: the offline iteration's lens / shutter camera (nullptr = the scene camera)
+    // cache: the image's irradiance cache, the ambient of overlay surfaces (nulls = none: they keep the sky colours)
+    struct OfflineCache {
+        Texture* irradiance = nullptr;
+        Texture* geometry = nullptr;
+        float stride = 1.0f;   // pixels per grid cell
+    };
     void DrawOffline(PassContext& pc, const Texture& edgeColorMsaa, const Texture& edgeDepthMsaa,
-                     const DirectX::XMFLOAT4X4* iterationViewProj = nullptr);
+                     const DirectX::XMFLOAT4X4* iterationViewProj, const OfflineCache& cache);
 
     // Post-composite particle draw (raster / RT): alpha / additive blended into targets.lit, depth-tested against
     // targets.depth (R32_FLOAT raw device depth). Uses the same per-instance state as Execute.

@@ -437,6 +437,15 @@ depth write off, a slope-scaled depth bias towards the camera (standard Z: negat
 untouched (independent blend). The host lights the overlay like an opaque surface (sun + shadow, hemisphere, the
 scene's spots / points): output = `lit * alpha + emission`.
 
+In **offline GI** the hemisphere is replaced by the traced ambient light of the surface below: its bounced light, plus
+the sky it can see. A white overlay then matches a white floor next to it, so do not add emission to make up for a dark
+ambient there. Limits:
+- A stage with a sky (Physical Sky or a sky image) needs `world.lights` in the pack: the visible sky is measured with
+  rays. Without it the overlay keeps the hemisphere.
+- Light that comes straight from screens and glowing materials is not included.
+- The hemisphere also stays where the surface below is not covered (glass, a layer far above the floor, or a render
+  without the GI prepass). Other world surfaces, particles and `PackHemiAmbient` itself do not change.
+
 Keep an overlay a couple of centimetres above the ground (e.g. `0.02`): `PackGroundHeight` is conservative (the
 top-most surface of the 3 x 3 ground texels around the point, ~0.85 world units each on a large stage), but a layer of
 a few millimetres still sinks under a sloped floor at grazing angles.

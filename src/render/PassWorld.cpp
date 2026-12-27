@@ -98,7 +98,8 @@ struct WorldCbData {
     // x: 0 = the field's extent, 1 = camera-centred, y: the camera radius (world units), z: 1 = above the ground
     XMFLOAT4 surfaceParams;
     // Offline GI: this iteration's view-projection (shutter-time camera + thin-lens shear, as the outline layer), so
-    // world surfaces / particles take the renderer's DoF and motion blur; offlineParams.x = 1 when set.
+    // world surfaces / particles take the renderer's DoF and motion blur; offlineParams.x = 1 when set, yzw = the irradiance cache
+    // (OfflineCache: 1 + the SRV index of the irradiance / the geometry, 0 = none; the grid stride).
     XMFLOAT4X4 offlineViewProj;
     XMFLOAT4 offlineParams;
     // Drawn particles (the fixed-step simulation is interpolated): x: the interpolation factor a = 1 - (simTime -
@@ -315,6 +316,7 @@ struct WorldPass::Impl {
     uint32_t groundSrv = DescriptorHeap::kInvalid;
     // DrawOffline's iteration camera (see WorldCbData::offlineViewProj)
     XMFLOAT4X4 offlineVp{};
+    XMFLOAT3 offlineCache{};          // offlineParams.yzw of this DrawOffline
     bool offlineVpSet = false;        // the depth map's SRV (t19 space0)
     Texture groundFallback;                                // 1x1 R32_FLOAT, bound without a map
     uint32_t groundFallbackSrv = DescriptorHeap::kInvalid;
@@ -1875,7 +1877,7 @@ void WorldPass::Impl::DrawInstance(PassContext& pc, const WorldInstance& inst, c
         cb.particleParams = XMFLOAT4(interpA, frameDelta, stepDt, wrapSize > 0.0f ? 0.5f * wrapSize : 0.0f);
         if (offline && offlineVpSet) {
             cb.offlineViewProj = offlineVp;
-            cb.offlineParams = XMFLOAT4(1.0f, 0.0f, 0.0f, 0.0f);
+            cb.offlineParams = XMFLOAT4(1.0f, offlineCache.x, offlineCache.y, offlineCache.z);
         }
 
         const LightParams& lp = pc.view.light;
@@ -2328,10 +2330,20 @@ void WorldPass::Execute(PassContext& pc) {
 void WorldPass::DrawParticlesPost(PassContext& pc) { impl_->DrawParticlesPost(pc); }
 
 void WorldPass::DrawOffline(PassContext& pc, const Texture& edgeColorMsaa, const Texture& edgeDepthMsaa,
-                            const DirectX::XMFLOAT4X4* iterationViewProj) {
+                            const DirectX::XMFLOAT4X4* iterationViewProj, const OfflineCache& cache) {
     if (pc.view.worlds.empty()) return;
     impl_->offlineVpSet = iterationViewProj != nullptr;
     if (iterationViewProj) impl_->offlineVp = *iterationViewProj;
+    impl_->offlineCache = XMFLOAT3(0.0f, 0.0f, 0.0f);
+    if (cache.irradiance && cache.geometry) {
+        // read through the bindless table (world.hlsl OverlayTracedAmbient): 1 + the index in the shared heap
+        const D3D12_GPU_DESCRIPTOR_HANDLE table = pc.transient.SrvTable(pc.ctx, {cache.irradiance, cache.geometry});
+        const UINT inc = pc.ctx.Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (table.ptr) {
+            const float first = (float)((table.ptr - pc.ctx.SrvHeap().Gpu(0).ptr) / inc);
+            impl_->offlineCache = XMFLOAT3(first + 1.0f, first + 2.0f, cache.stride);
+        }
+    }
     ID3D12GraphicsCommandList* cmd = pc.cmd;
     Dx12Context& ctx = pc.ctx;
 
