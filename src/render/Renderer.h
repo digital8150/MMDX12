@@ -475,6 +475,10 @@ private:
     uint32_t loggedMirrors_ = UINT32_MAX;
     FullscreenPipeline feedResolve_;
     bool feedResolveTried_ = false;
+    // The frame's shadow maps are already drawn: a camera feed runs before the passes and needs them (the maps of the
+    // frame before would be wrong on the first frame and in a still). The frame's own ShadowPass is skipped then.
+    bool feedShadows_ = false;
+    uint32_t feedShadowDraws_ = 0;
     ScenePass* scenePass_ = nullptr;   // the scene pass (owned by passes_): the S5 camera feeds draw with it
     // temporal state
     DirectX::XMFLOAT4X4 prevViewProj_{};

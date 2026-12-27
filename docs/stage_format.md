@@ -415,13 +415,13 @@ last picture; the first picture is always drawn.
 |---|---|
 | in the main camera's view | every frame, or `fps` times per second of the song |
 | outside the view, in RT / PT, or in raster while the stage has a mirror or a flat transmissive material | the same: a reflection or traced light can show it |
-| outside the view, otherwise, while screens light the scene (the default) | at most 10 times per second, so its light follows the picture |
+| outside the view, otherwise, while screens light the scene (the default) | at most 10 times per second: its light and its reflection on glossy surfaces follow the picture at that rate |
 | outside the view, otherwise, with screen lights off | not at all |
 
 While playback is paused, and on a cut or seek, a feed that is not skipped by the last row is drawn at once. Two screens
 on the same camera are one feed: the faster one sets the rate. **Offline renders ignore all of this**: every frame of a
-still, a video or a team segment draws the feed at its own time, so `fps` does not make a feed stutter in a video. The
-view test uses the material's bounding box; a stage part with several bones or vertex morphs counts as always in view.
+still, a video or a team segment draws the feed at its own time, so `fps` does not make a feed stutter in a video (the
+limit of two different feed cameras per frame stays: with more, a still misses the others). The view test uses the material's bounding box; a stage part with several bones or vertex morphs counts as always in view.
 
 `camera` names a `cameras` entry in play mode and in the studio; in the studio `uid:<n>` also names an S4 studio camera
 (its evaluated pose at the timeline time).

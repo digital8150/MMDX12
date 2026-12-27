@@ -184,7 +184,7 @@ bool Renderer::Initialize(Dx12Context& ctx, const std::filesystem::path& shaderD
     if (!mirrorTransient_.Create(ctx, kCbSlots * kMaxMirrorPlanes)) return false;
 
     passes_.clear();
-    passes_.push_back(std::make_unique<ShadowPass>());
+    passes_.push_back(std::make_unique<ShadowPass>());   // stays first: feedShadows_
     // M5a: the MMD-style self-shadow map (before ScenePass so object_ss draws see it) then the offscreen scene
     // renders. Both skip entirely when no effect needs them (byte-identical frame).
     passes_.push_back(std::make_unique<MmeShadowPass>());
@@ -622,6 +622,16 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
     // S8b: the feed's own slot copies the frame's screen-light table (an LED wall inside a feed is a rare recursion the
     // screen itself does not render; the table is the frame's, the same as the gobos)
     sc.screenLightParams = {-1.0f, 0.0f, -1.0f, 0.0f};
+    // The feed's sun comes from the cascades on every path: sunlight goes through glass there too (the traced paths
+    // leave the tint off in their own constants, and a glass dome would be an opaque caster).
+    if (targets_.sunTint && sc.sunShadowParams.w < 0.5f &&
+        SunCascadesWanted(settings_, view, RenderPath::Raster, false)) {
+        for (const GpuModel* m : view.models)
+            if (m && CastsSunTint(*m)) {
+                sc.sunShadowParams.w = 1.0f + (float)targets_.sunTintSrv;
+                break;
+            }
+    }
     memcpy(sceneCbMapped_ + (size_t)cbSlot * kSceneCbSize, &sc, sizeof(sc));
 
     // The feed reads the frame's lights + shadow maps: its own slot in the light buffer is a copy of the frame's.
@@ -644,6 +654,21 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
     feedSettings.mmeEffects.clear();
     // The feed's own draw calls must not distort the frame's stats.
     const RenderStats savedStats = stats_;
+    if (!feedShadows_) {
+        feedShadows_ = true;
+        stats_.drawCalls = 0;
+        // the frame's maps: the feed's constants carry the frame's shadow matrices and slice counts
+        PassContext spc{*ctx_, cmd, view, settings_, targets_, stats_, feedTransient_,
+                        sceneCb_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kSceneCbSize,
+                        lightBuf_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kLightBytes,
+                        ctx_->FrameNumber(), false, false, &builtin_, EffectivePath(), nullptr, nullptr,
+                        0.0f, 0.0f, frameTimeMs_};
+        spc.sceneConstantsCpu = &sc;
+        spc.spotSlices = &spotSlices_;
+        spc.sunCascades = true;
+        passes_[0]->Execute(spc);   // ShadowPass
+        feedShadowDraws_ = stats_.drawCalls;
+    }
     PassContext pc{*ctx_, cmd, view, feedSettings, targets_, stats_, feedTransient_,
                    sceneCb_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kSceneCbSize,
                    lightBuf_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kLightBytes,
@@ -670,6 +695,7 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
 }
 
 void Renderer::UpdateStageScreens(ID3D12GraphicsCommandList* cmd, const FrameView& view, const SceneConstants& baseSc) {
+    feedShadows_ = false;
     if (!stageScreens_) return;
     if (view.screens.empty()) {
         // no screens this frame: whatever was bound must go back to the models' own textures
@@ -2207,11 +2233,15 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
     }
 
     if (offscreen) {
-        for (auto& pass : passes_) pass->Execute(pc);
+        for (size_t i = feedShadows_ ? 1 : 0; i < passes_.size(); ++i) passes_[i]->Execute(pc);
     } else {
         passTimer_.Begin(*ctx_, ctx_->FrameSlot(), passes_.size());
         for (uint32_t i = 0; i < passes_.size(); ++i) {
             passTimer_.Mark(cmd, i);
+            if (i == 0 && feedShadows_) {   // ShadowPass ran before the camera feeds
+                stats_.drawCalls += feedShadowDraws_;
+                continue;
+            }
             passes_[i]->Execute(pc);
         }
         passTimer_.Mark(cmd, (uint32_t)passes_.size());

@@ -22,3 +22,5 @@ Build system, header dependencies, shader compilation, startup, SDKs, debugging.
   count (`Render`) stays serial: a pass may then release resources through the context (`WaitForGpu`, `DeferRelease`).
 - Upscaler runtime DLLs are git-ignored: run `tools/fetch_sdks.ps1` once (DLSS 310.9.16, XeSS 3.0.2, FidelityFX 2.3.0), then rebuild. Missing DLLs only disable that upscaler. The script checks their SHA-256 (a new SDK version updates its list).
 - No debugger is installed (no cdb). For crashes, use the dbghelp `CrashFilter` in `tools/render_smoke.cpp`.
+- `rpc.h` not found / `LNK1104 mfplat.lib` from bash: the shell exported a variable named `CD`. It overrides cmd's `%CD%`
+  and `VsDevCmd.bat` then finds no Windows SDK. Unset it; nothing is wrong with the SDK.

@@ -19,6 +19,15 @@ bool Renderer::BeginOffline(ID3D12GraphicsCommandList* cmd, const FrameView& vie
     ID3D12DescriptorHeap* heaps[] = {ctx_->SrvHeap().Heap()};
     cmd->SetDescriptorHeaps(1, heaps);
     transient_.Begin(ctx_->FrameSlot());
+    // A camera feed is a raster picture and needs the shadow maps, which only the real-time frames create (a still can
+    // start without one).
+    for (const ScreenView& s : view.screens) {
+        if (s.source != StageScreenSource::Camera) continue;
+        EnsureShadowMap(settings_.shadowMapSize);
+        EnsurePointShadowMap(view.light, true);
+        EnsureSunTint(view);
+        break;
+    }
     SceneConstants sc{};
     FillSceneConstants(view, job.width, job.height, /*offscreen*/ true, sc);  // no jitter
     sc.floorGloss = 0.35f;     // independent of the real-time settings
@@ -71,6 +80,15 @@ bool Renderer::BeginOffline(ID3D12GraphicsCommandList* cmd, const FrameView& vie
     if (goboAny)
         memcpy(goboBufMapped_ + (size_t)ctx_->FrameSlot() * kMaxPunctualLights * sizeof(GpuGobo), gobos.data(),
                kMaxPunctualLights * sizeof(GpuGobo));
+    // ... and the same lights, with the shadow slices the feed's shadow maps are drawn with
+    {
+        std::vector<GpuLight> feedLights(kMaxPunctualLights);
+        FillGpuLights(view.light, feedLights.data(), &spotSlices_,
+                      EffectivePath() == RenderPath::Raster && targets_.pointShadowMap
+                          ? targets_.pointShadowMap.arraySize / kPointShadowFaces : kMaxPunctualLights);
+        memcpy(lightBufMapped_ + (size_t)ctx_->FrameSlot() * feedLights.size() * sizeof(GpuLight),
+               feedLights.data(), feedLights.size() * sizeof(GpuLight));
+    }
     // S7c: the offline renderer's shaders are the path tracer / GI (light CDF sampling); no light clusters
     sc.lightClusterParams = {-1.0f, 0.0f, 0.0f, 0.0f};
     // S9: the frame's local fog volumes (GpuFogVolume, zeroed past the count)

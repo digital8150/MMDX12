@@ -88,8 +88,13 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   frame.
 - Live feed refresh (`StageScreens::FeedViewer`, filled in `Renderer::UpdateStageScreens`): a feed is due by its `fps`
   on `sceneTime`; out of view (`GpuModel::MaterialInView`) it drops to `kLightOnlyFeedFps` while the screen lights read
-  its texture, or stops. `FrameView::videoExact` draws every feed: a held picture would depend on the frames before it
-  and break stills and team segments.
+  its texture, or stops. `FrameView::videoExact` draws the feeds every frame (still at most `kMaxFeedsPerFrame`): a held
+  picture would depend on the frames before it and break stills and team segments.
+- Feed shadows: feeds run before the passes, so the frame's first feed draws `ShadowPass` itself (`feedShadows_`; the
+  frame's own run is skipped). Reading the maps of the frame before was wrong on the first frame of a still or segment.
+  The sun cascades and the glass tint are drawn for a feed on every path; `BeginOffline` creates the maps (a CLI still
+  has no real-time frame before it) and fills the frame slot's lights. Spot shadows are missing in a PT feed and point
+  shadows in RT / PT feeds: those paths draw no such maps.
 - Stage draw cost (neon_plaza 45 -> 21 ms, RTX 4070 Ti): screens with the same camera + size are one feed (`StageScreens`:
   it renders once, the others `CopyResource`; `kMaxFeedsPerFrame` counts distinct cameras). A static stage (one bone, no
   vertex morph, >= 50k triangles) sorts its opaque materials' triangles by xz cell at load (`BuildDrawCells`,

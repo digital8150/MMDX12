@@ -345,7 +345,8 @@ void ShadowPass::Execute(PassContext& pc) {
     Texture& point = pc.targets.pointShadowMap;
     if (!sm) return;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
-    const bool cascades = SunCascadesWanted(pc.settings, pc.view, pc.path, pc.offscreen);
+    const bool cascades = SunCascadesWanted(pc.settings, pc.view, pc.sunCascades ? RenderPath::Raster : pc.path,
+                                            pc.offscreen);
     // must match Renderer::FillSceneConstants (spotShadowParams.x / pointShadowParams.x)
     // S7a: the spots whose slice the renderer picked (PassContext::spotSlices), else the first casting spots.
     std::vector<int> spotPick;
