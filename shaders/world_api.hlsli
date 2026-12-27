@@ -226,7 +226,7 @@ float PackSunShadow(float3 worldPos);
 
 // ---- the scene's direct lighting (PACK_CAP_WORLD_LIGHTS) ----------------------------------
 // A general light sample: L = the unit vector toward the light, radiance = colour x intensity x the light's
-// distance falloff x the spot cone x the light's visibility at that point (0 when the light does not reach).
+// distance falloff x the spot cone x its gobo x the light's visibility at that point (0 when the light does not reach).
 // Shadows come from the cascaded / spot / point maps in raster frames and from a ray query against the scene TLAS
 // in RT / PT / offline GI frames.
 #if defined(PACK_CAP_WORLD_LIGHTS) && PACK_CAP_WORLD_LIGHTS

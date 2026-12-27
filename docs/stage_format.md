@@ -233,8 +233,8 @@ The four value fields are keyable through the usual binding / cue machinery: `li
 them read-only while a stage binding drives them, exactly like the shadow properties.
 
 Limits: a gobo is a **spot** feature (a point / area light has no cone); the legacy per-pixel march
-(`--volumetric-mode march`) keeps a plain beam (the default froxel grid and the offline march carry gobos), and the
-`world.lights` world-pack API does not read gobos.
+(`--volumetric-mode march`) keeps a plain beam (the default froxel grid and the offline march carry gobos). World
+packs' surfaces and the `world.lights` API read gobos from 3.6.0 on (before that a world pack got the plain cone).
 
 ### `sky` (S9b-1): a Physical Sky light
 

@@ -8,7 +8,16 @@
 #define RT_COMMON_ALT_SPACES 1
 #include "rt_common.hlsli"
 #include "pbr_common.hlsli"   // TraceShadowRayTinted
+#else
+// The bindless tables the spot gobos are read through, at rt_common.hlsli's alternate registers.
+Texture2D gWorldBindlessTex[] : register(t0, space7);
+ByteAddressBuffer gWorldBindlessBuf[] : register(t0, space8);
+SamplerState gWorldBindlessWrap : register(s4);
+#define GOBO_TEX(i) gWorldBindlessTex[NonUniformResourceIndex((uint)(i))]
+#define GOBO_BUF(i) gWorldBindlessBuf[NonUniformResourceIndex((uint)(i))]
+#define GOBO_SAMPLER gWorldBindlessWrap
 #endif
+#include "gobo.hlsli"
 #include "world_api.hlsli"
 
 // The host's own light sample: the public PackLightSample exists only for packs that require world.lights.
@@ -37,7 +46,7 @@ static uint WorldPunctualCount() {
 }
 
 // One scene punctual light at a world point (the general lighting API, docs/shader_world_api.md "world.lights"):
-// the light's direction, colour x intensity x falloff x cone x visibility. Visibility comes from the shared spot /
+// the light's direction, colour x intensity x falloff x cone x gobo x visibility. Visibility comes from the shared spot /
 // point shadow maps in raster frames, from a ray query against the scene TLAS in RT / PT / offline GI frames.
 // `biasNormal` is the receiver normal the shadow-map taps are offset along (the public sample has no normal and
 // uses up; the host surface lighting passes the shaded normal, so its frames stay exactly as before).
@@ -57,6 +66,9 @@ static WorldLightSample WorldPunctualLight(uint i, float3 wp, float3 biasNormal)
     if (l.cosOuter > -1.0) atten *= smoothstep(l.cosOuter, l.cosInner, dot(-ld, l.dir));
     else if (l.isArea > 0.5) atten *= max(0.0, dot(l.dir, -ld));
     if (atten <= 0.0) return s;
+    // The spot's gobo multiplies the light's colour, as on the scene's surfaces (mmd.hlsl PunctualDiffuse).
+    const float3 lc = (l.cosOuter > -1.0) ? l.color * GoboSample(GoboOf(i), wp, l.pos, l.dir, l.cosOuter, 0.0)
+                                          : l.color;
     float rawVis = 1.0;
 #ifdef RT_SHADOWS
     // A short ray toward the light, with the scene's rules (mmd.hlsl SpotShadowRt / PointShadowRt): only lights that
@@ -71,7 +83,7 @@ static WorldLightSample WorldPunctualLight(uint i, float3 wp, float3 biasNormal)
     }
 #endif
     s.L = ld;
-    s.radiance = l.color * ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor) * atten;
+    s.radiance = lc * ShadowTransmission(rawVis, l.shadowDensity, l.shadowColor) * atten;
     return s;
 }
 

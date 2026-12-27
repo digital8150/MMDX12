@@ -1069,6 +1069,39 @@ def build_gobo_test(out_dir):
     lights[3]["gobo"] = {"file": "gobos/stripes.png", "rotation": 20.0, "scale": 1.2, "spin": 45.0, "focus": 0.8}
     lights[4]["gobo"] = {"file": "gobos/stripes.png", "rotation": 90.0, "scale": 1.4, "spin": 0.0, "focus": 1.0}
 
+    # ---- world-pack patches over one half of each floor pool: the pattern must run on across the patch's edge ---------
+    # patch_host: an opaque surface the host lights (no capability). patch_api: an overlay lit by the pack itself through
+    # PackDirectDiffuse (`world.lights`).
+    def patch(name, requires, blend, shade):
+        folder = os.path.join(stage_dir, "packs", name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "pack.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "format": 1, "id": "gobo_test_" + name, "version": "1.0.0", "apiVersion": 6, "type": "world",
+                "name": {"ko": "고보 테스트 " + name, "en": "Gobo test " + name},
+                "authors": [{"name": "MMDX stagegen"}], "license": "CC0-1.0", "requires": requires,
+                "world": {
+                    "fields": [{"name": "unused", "size": 64, "extent": 36.0, "format": "r16f", "update": "UpdateNone"}],
+                    "surfaces": [{"field": "unused", "grid": 16, "height": "PatchHeight", "shade": "PatchShade",
+                                  "blend": blend}],
+                },
+            }, f, ensure_ascii=False, indent=2)
+        with open(os.path.join(folder, "world.hlsl"), "w", encoding="utf-8") as f:
+            f.write("""// gobo_test: a flat patch with the floor's colour, just above the floor.
+float4 UpdateNone(PackFieldInput f) { return 0; }
+float PatchHeight(PackSurfaceIn i) { return 0.05; }
+PackSurfaceOut PatchShade(PackSurfaceShadeIn i) {
+    PackSurfaceOut o;
+    o.normal = float3(0, 1, 0);
+    o.roughness = 1.0;
+    o.alpha = 1.0;
+""" + shade + """    return o;
+}
+""")
+    patch("patch_host", [], "opaque", "    o.albedo = 0.62;\n    o.emission = 0;\n")
+    patch("patch_api", ["world.overlay", "world.lights"], "overlay",
+          "    o.albedo = 0;\n    o.emission = 0.62 * (PackDirectDiffuse(i.posWorld, o.normal) + PackHemiAmbient(o.normal));\n")
+
     manifest = {
         "format": "mmdx-stage",
         "formatVersion": 1,
@@ -1090,6 +1123,12 @@ def build_gobo_test(out_dir):
         "sockets": [
             {"name": "world", "position": [0.0, 40.0, -160.0]},
             {"name": "stage_center", "position": [0.0, 25.0, 0.0]},
+            {"name": "patch_a", "position": [-20.0, 0.0, 30.0]},
+            {"name": "patch_b", "position": [56.0, 0.0, 30.0]},
+        ],
+        "packs": [
+            {"folder": "packs/patch_host", "role": "world", "socket": "patch_a"},
+            {"folder": "packs/patch_api", "role": "world", "socket": "patch_b"},
         ],
         "cameras": [
             {"name": "wide", "position": [0.0, 75.0, 210.0], "target": [0.0, 40.0, -30.0], "fov": 42.0},

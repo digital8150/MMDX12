@@ -105,5 +105,7 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   local.xy / local.z / tan(outer half angle) / scale, rotated, + 0.5; outside [0,1] = 0; the sample multiplies the
   light's rgb), used by the raster scene loops (`mmd.hlsl`), `pathtrace.hlsl`, `offline_gi.hlsl` (surfaces, skin, medium
   NEE) and the volumetric froxel injector / offline march (`volumetric_froxel.hlsl`, `offline_volumetric.hlsl`, the
-  `VOL_GOBO` branch of `volumetric_common.hlsli`, +1 mip to keep the haze quiet). Out of scope: the legacy per-pixel march
-  and the `world.lights` pack API.
+  `VOL_GOBO` branch of `volumetric_common.hlsli`, +1 mip to keep the haze quiet). World packs (`world.hlsl` `WorldPunctualLight`,
+  behind the surface lighting and the `world.lights` API) read it through the bindless tables both world graphics root
+  signatures carry (space7 / space8). Fixture: stagegen `gobo_test`, two world patches over the floor pools. Out of
+  scope: the legacy per-pixel march.

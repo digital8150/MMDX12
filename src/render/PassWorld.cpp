@@ -158,7 +158,7 @@ struct WorldPass::Impl {
     ComPtr<ID3D12RootSignature> particleComputeRootSig;
     ComPtr<ID3D12RootSignature> fieldComputeRootSig;
     ComPtr<ID3D12RootSignature> graphicsRootSig;
-    // world.lights packs: the same signature plus the ray-query bindings (TLAS, geometry table, bindless heap, s4).
+    // world.lights packs: the same signature plus the ray-query bindings (TLAS, geometry table).
     // Non-lights packs keep graphicsRootSig, so their PSOs are exactly as before.
     ComPtr<ID3D12RootSignature> graphicsRootSigLights;
 
@@ -463,8 +463,9 @@ bool WorldPass::Impl::Init(Dx12Context& ctx, const std::filesystem::path& dir, u
         CD3DX12_DESCRIPTOR_RANGE pointShadowRange;
         pointShadowRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 18, 0); // t18 space0 PointShadowMap
 
-        // world.lights ray-query path: the TLAS, its geometry table, the bindless heap segments (the world registers
-        // of rt_common.hlsli RT_COMMON_ALT_SPACES: t20 / t21 space0, t0 space7 / space8).
+        // The bindless heap segments (t0 space7 / space8): every world draw reads the spot gobos through them.
+        // world.lights ray-query path: also the TLAS and its geometry table (the world registers of rt_common.hlsli
+        // RT_COMMON_ALT_SPACES: t20 / t21 space0).
         CD3DX12_DESCRIPTOR_RANGE texAll, bufAll;
         texAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 7, 0);
         bufAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 8, 0);
@@ -486,25 +487,23 @@ bool WorldPass::Impl::Init(Dx12Context& ctx, const std::filesystem::path& dir, u
             p[12].InitAsDescriptorTable(1, &pointShadowRange, D3D12_SHADER_VISIBILITY_PIXEL); // t18 space0
             p[13].InitAsConstants(1, 5, 0, D3D12_SHADER_VISIBILITY_PIXEL); // b5 world light flags
             p[14].InitAsDescriptorTable(1, &groundRange);     // t19 space0 GroundMap
+            p[15].InitAsDescriptorTable(1, &texAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space7 (gobos, RT alpha test)
+            p[16].InitAsDescriptorTable(1, &bufAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space8
             if (lights) {
-                p[15].InitAsShaderResourceView(20, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t20 space0 TLAS
-                p[16].InitAsShaderResourceView(21, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t21 space0 RtGeometry[]
-                p[17].InitAsDescriptorTable(1, &texAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space7
-                p[18].InitAsDescriptorTable(1, &bufAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space8
+                p[17].InitAsShaderResourceView(20, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t20 space0 TLAS
+                p[18].InitAsShaderResourceView(21, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t21 space0 RtGeometry[]
             }
 
             CD3DX12_STATIC_SAMPLER_DESC rsSamplers[5];
             for (int i = 0; i < 4; ++i) rsSamplers[i] = samplers[i];
-            if (lights) {
-                // rt_common.hlsli's gRtWrap (bindless texture sampling in the shadow ray's alpha test).
-                rsSamplers[4].Init(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                   D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0, 16,
-                                   D3D12_COMPARISON_FUNC_NEVER, D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK, 0.0f,
-                                   D3D12_FLOAT32_MAX, D3D12_SHADER_VISIBILITY_PIXEL);
-            }
+            // The bindless textures' sampler: the spot gobos, and rt_common.hlsli's gRtWrap (the shadow ray's alpha test).
+            rsSamplers[4].Init(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                               D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0, 16,
+                               D3D12_COMPARISON_FUNC_NEVER, D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK, 0.0f,
+                               D3D12_FLOAT32_MAX, D3D12_SHADER_VISIBILITY_PIXEL);
 
             CD3DX12_ROOT_SIGNATURE_DESC rs;
-            rs.Init(lights ? 19 : 15, p, lights ? 5 : 4, rsSamplers, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+            rs.Init(lights ? 19 : 17, p, 5, rsSamplers, D3D12_ROOT_SIGNATURE_FLAG_NONE);
             ComPtr<ID3DBlob> blob, err;
             if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err))) {
                 LOG_ERROR("WorldPass: failed to serialize the graphics root signature: %s",
@@ -1917,13 +1916,14 @@ void WorldPass::Impl::DrawInstance(PassContext& pc, const WorldInstance& inst, c
     cmd->SetGraphicsRoot32BitConstant(13, lightFlags, 0);
     // The ground map (t19 space0): the depth map, or the 1x1 fallback when there is none.
     cmd->SetGraphicsRootDescriptorTable(14, GroundTable(ctx));
+    // The bindless heap: the spot gobos' table and textures.
+    const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
+    cmd->SetGraphicsRootDescriptorTable(15, heapBase);
+    cmd->SetGraphicsRootDescriptorTable(16, heapBase);
     if (useRt) {
-        // The ray-query bindings of graphicsRootSigLights (rt_common.hlsli): TLAS, geometry table, bindless heap.
-        cmd->SetGraphicsRootShaderResourceView(15, pc.rt->Tlas());
-        cmd->SetGraphicsRootShaderResourceView(16, pc.rt->Geometries());
-        const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
-        cmd->SetGraphicsRootDescriptorTable(17, heapBase);
-        cmd->SetGraphicsRootDescriptorTable(18, heapBase);
+        // The ray-query bindings of graphicsRootSigLights (rt_common.hlsli): TLAS, geometry table.
+        cmd->SetGraphicsRootShaderResourceView(17, pc.rt->Tlas());
+        cmd->SetGraphicsRootShaderResourceView(18, pc.rt->Geometries());
     }
 
     // 1. Draw Surfaces (opaque, depth write)
@@ -2144,12 +2144,12 @@ void WorldPass::Impl::DrawParticlesPost(PassContext& pc) {
         cmd->SetGraphicsRootDescriptorTable(12, pointShadowTable);
         cmd->SetGraphicsRoot32BitConstant(13, lightFlags, 0);
         cmd->SetGraphicsRootDescriptorTable(14, GroundTable(ctx));
+        const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
+        cmd->SetGraphicsRootDescriptorTable(15, heapBase);
+        cmd->SetGraphicsRootDescriptorTable(16, heapBase);
         if (useRt) {
-            cmd->SetGraphicsRootShaderResourceView(15, pc.rt->Tlas());
-            cmd->SetGraphicsRootShaderResourceView(16, pc.rt->Geometries());
-            const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
-            cmd->SetGraphicsRootDescriptorTable(17, heapBase);
-            cmd->SetGraphicsRootDescriptorTable(18, heapBase);
+            cmd->SetGraphicsRootShaderResourceView(17, pc.rt->Tlas());
+            cmd->SetGraphicsRootShaderResourceView(18, pc.rt->Geometries());
         }
 
         for (size_t pi = 0; pi < pack->world->particles.size(); ++pi) {
