@@ -95,6 +95,10 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   The sun cascades and the glass tint are drawn for a feed on every path; `BeginOffline` creates the maps (a CLI still
   has no real-time frame before it) and fills the frame slot's lights. Spot shadows are missing in a PT feed and point
   shadows in RT / PT feeds: those paths draw no such maps.
+- Offline GI denoiser and screens: the albedo guide of a screen is its picture, mixed with the haze by a fixed
+  transmittance quadrature (`offline_gi.hlsl` `ScreenGuide`). With guide 0 the denoiser wiped fine detail out of the
+  picture, and samples scattered in the haze (`volumetricFull`) left bright single pixels. `--offline-debug raw|albedo`
+  shows which side a grain comes from. Other very dark materials in haze still mix the random guide.
 - Stage draw cost (neon_plaza 45 -> 21 ms, RTX 4070 Ti): screens with the same camera + size are one feed (`StageScreens`:
   it renders once, the others `CopyResource`; `kMaxFeedsPerFrame` counts distinct cameras). A static stage (one bone, no
   vertex morph, >= 50k triangles) sorts its opaque materials' triangles by xz cell at load (`BuildDrawCells`,
