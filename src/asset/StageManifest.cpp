@@ -945,6 +945,11 @@ void ParseScreens(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
         screen.height = (uint32_t)std::max(1, ReadInt(s, "height", (int)screen.height));
         screen.brightness = (float)ReadDouble(s, "brightness", screen.brightness);
         screen.emitLight = ReadBool(s, "emitLight", screen.emitLight);
+        if (const auto it = s.find("fps"); it != s.end()) {
+            const float fps = it->is_number() ? it->get<float>() : 0.0f;
+            if (std::isfinite(fps) && fps > 0.0f) screen.fps = fps;
+            else ctx.Add("screens: " + screen.id + ": \"fps\" must be a number above 0 (leave it out for every frame)");
+        }
         out.screens.push_back(std::move(screen));
     }
 }

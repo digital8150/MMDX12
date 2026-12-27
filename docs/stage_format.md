@@ -385,6 +385,8 @@ twice gets a numbered copy ("wide", "wide 2"). S5 shows them on LED screens (the
   (`file` = a bundled pack folder that draws the content).
 * `width` / `height` — the LED pixel grid (default 1920x1080), `brightness`, `emitLight` (S8: the screen lights the
   scene).
+* `fps` — optional, a number above 0: how often a `camera` feed is drawn again in the live view, per second of the song
+  (3.6.0; older versions ignore it). Without it the feed is drawn every frame. Other sources ignore it.
 
 Only parsed and validated in S1a; S5 / S8 render them. A `program` pack is validated structurally (the folder exists
 and holds `pack.json`).
@@ -405,6 +407,22 @@ A **camera feed** is the scene rendered from that camera into the screen texture
 lit, with the user's shading and shadow maps but without TAA, upscaler, DoF, volumetrics, effects or MME post, and at
 most 960x540 (min(screen size, 960x540)). Screens shown *inside* a feed keep their previous frame's texture (no
 recursion), and at most two feeds re-render per frame (round robin beyond that). Every render path shows the feeds.
+
+A feed costs one more scene render, so the live view skips the ones it does not need (3.6.0). A skipped feed keeps its
+last picture; the first picture is always drawn.
+
+| the screen | the feed is drawn |
+|---|---|
+| in the main camera's view | every frame, or `fps` times per second of the song |
+| outside the view, in RT / PT, or in raster while the stage has a mirror or a flat transmissive material | the same: a reflection or traced light can show it |
+| outside the view, otherwise, while screens light the scene (the default) | at most 10 times per second, so its light follows the picture |
+| outside the view, otherwise, with screen lights off | not at all |
+
+While playback is paused, and on a cut or seek, a feed that is not skipped by the last row is drawn at once. Two screens
+on the same camera are one feed: the faster one sets the rate. **Offline renders ignore all of this**: every frame of a
+still, a video or a team segment draws the feed at its own time, so `fps` does not make a feed stutter in a video. The
+view test uses the material's bounding box; a stage part with several bones or vertex morphs counts as always in view.
+
 `camera` names a `cameras` entry in play mode and in the studio; in the studio `uid:<n>` also names an S4 studio camera
 (its evaluated pose at the timeline time).
 

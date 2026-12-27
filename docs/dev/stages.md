@@ -86,6 +86,10 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   offline GI reflect a mirror hit as a delta event (tint weight, cone lobe when rough; `prevBsdfValid = false`); quad /
   ortho views, feeds and `RenderToImage` show the tint only. No mirror material = no textures, no extra render, identical
   frame.
+- Live feed refresh (`StageScreens::FeedViewer`, filled in `Renderer::UpdateStageScreens`): a feed is due by its `fps`
+  on `sceneTime`; out of view (`GpuModel::MaterialInView`) it drops to `kLightOnlyFeedFps` while the screen lights read
+  its texture, or stops. `FrameView::videoExact` draws every feed: a held picture would depend on the frames before it
+  and break stills and team segments.
 - Stage draw cost (neon_plaza 45 -> 21 ms, RTX 4070 Ti): screens with the same camera + size are one feed (`StageScreens`:
   it renders once, the others `CopyResource`; `kMaxFeedsPerFrame` counts distinct cameras). A static stage (one bone, no
   vertex morph, >= 50k triangles) sorts its opaque materials' triangles by xz cell at load (`BuildDrawCells`,

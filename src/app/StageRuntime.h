@@ -61,6 +61,7 @@ struct StageScreenState {
     std::map<std::string, float> params;
     uint32_t width = 1920, height = 1080;
     float brightness = 1.0f;
+    float fps = 0.0f;      // camera feed: live refreshes per song second (0 = every frame)
     bool enabled = true;
 };
 

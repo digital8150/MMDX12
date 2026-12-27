@@ -38,6 +38,14 @@ public:
     // it drew something; false keeps the screen's previous content. The renderer owns the scene passes and the
     // constant-buffer / light-buffer slots of the feed (never RenderToImage's kOffscreenSlot).
     using FeedRender = std::function<bool(uint32_t feedIndex, const ScreenView& screen, Texture& target)>;
+    // What this frame can show of a screen outside the main camera's view. A live feed nobody can see is not
+    // re-rendered (docs/stage_format.md "screens"); an offline frame (FrameView::videoExact) renders every feed.
+    struct FeedViewer {
+        DirectX::XMFLOAT4X4 viewProj{};   // the main camera's clip matrix
+        bool offscreenSeen = true;        // reflections, traced rays or extra views can show it: as if in view
+        bool offscreenLit = true;         // the screens light the scene (screen lights): refresh at a low rate
+    };
+    static constexpr float kLightOnlyFeedFps = 10.0f;
 
     StageScreens();
     ~StageScreens();
@@ -50,7 +58,7 @@ public:
     // One frame, before the scene passes: reconciles the textures with `view.screens` (create / free / decode /
     // upload), renders the camera feeds through `renderFeed`, then binds every screen's texture to its materials.
     void Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, const FrameView& view, const FeedRender& renderFeed,
-                uint64_t frameIndex = UINT64_MAX);
+                const FeedViewer& viewer, uint64_t frameIndex = UINT64_MAX);
     // Scene end / shutdown: frees every texture and video decoder.
     void Clear(Dx12Context& ctx);
     // The model left the drawn set: drop its bind state so a recreated model rebinds cleanly.

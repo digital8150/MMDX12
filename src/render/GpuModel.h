@@ -318,6 +318,9 @@ public:
     // The planes of a row-vector clip matrix in this model's space (through its one root bone). `depthPlanes` false = x
     // and y only (a shadow map keeps casters in front of its near plane). False when the model has no cells.
     bool BuildCullFrustum(const DirectX::XMFLOAT4X4& viewProj, bool depthPlanes, CullFrustum& out) const;
+    // False when nothing of the material can be inside the view: its rest-pose box is outside one plane of the clip
+    // matrix. Always true for a model whose surfaces can leave the box (several bones, vertex morphs).
+    bool MaterialInView(uint32_t material, const DirectX::XMFLOAT4X4& viewProj) const;
     // Draws a material: through its cells inside `frustum` (null = all of it), contiguous cells as one draw call.
     // Returns the number of draw calls.
     uint32_t DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& m, const CullFrustum* frustum) const;
@@ -461,6 +464,7 @@ private:
     DirectX::XMFLOAT3 liveCenter_{};
     float liveRadius_ = 0.0f;
     std::vector<DrawCell> drawCells_;
+    std::vector<DrawCell> materialBoxes_;   // one per material (bounds only); empty = MaterialInView is always true
     DirectX::XMFLOAT4X4 rootSkin_{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // UpdateSkinning: the cells' bone
     float opacity_ = 1.0f;   // UpdateMaterials: the studio's accessory opacity
     ComPtr<ID3D12Resource> boneBuf_[kRing];

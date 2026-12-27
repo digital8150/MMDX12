@@ -673,13 +673,22 @@ void Renderer::UpdateStageScreens(ID3D12GraphicsCommandList* cmd, const FrameVie
     if (!stageScreens_) return;
     if (view.screens.empty()) {
         // no screens this frame: whatever was bound must go back to the models' own textures
-        stageScreens_->Render(*ctx_, cmd, view, {}, temporalIndex_);
+        stageScreens_->Render(*ctx_, cmd, view, {}, {}, temporalIndex_);
         return;
     }
     const auto renderFeed = [&](uint32_t feedIndex, const ScreenView& screen, Texture& target) {
         return RenderScreenFeed(cmd, view, screen, target, feedIndex, baseSc);
     };
-    stageScreens_->Render(*ctx_, cmd, view, renderFeed, temporalIndex_);
+    // Who can see a screen that is outside the camera's view: traced rays, planar mirrors and glass, the extra views.
+    StageScreens::FeedViewer viewer;
+    viewer.viewProj = baseSc.viewProjNoJitter;
+    viewer.offscreenSeen = EffectivePath() != RenderPath::Raster || !view.extraViews.empty() ||
+                           std::any_of(view.models.begin(), view.models.end(), [](const GpuModel* m) {
+                               return m && std::any_of(m->MirrorPlanes().begin(), m->MirrorPlanes().end(),
+                                                       [&](const MirrorPlane& p) { return m->MirrorPlaneActive(p); });
+                           });
+    viewer.offscreenLit = settings_.screenLights;
+    stageScreens_->Render(*ctx_, cmd, view, renderFeed, viewer, temporalIndex_);
 }
 
 // S8b: this frame's screen lights. A screen light is the rectangle a stage screen's material fits (GpuModel::ScreenRect,

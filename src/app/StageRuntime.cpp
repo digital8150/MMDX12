@@ -283,6 +283,7 @@ std::vector<StageScreenState> ResolveStageScreens(const StageManifest& manifest,
         st.width = s.width;
         st.height = s.height;
         st.brightness = s.brightness;
+        st.fps = s.fps;
         st.enabled = true;
         out.push_back(std::move(st));
     }
@@ -555,6 +556,7 @@ std::vector<ScreenView> BuildStageScreenViews(
             sv.width = st.width;
             sv.height = st.height;
             sv.brightness = st.brightness;
+            sv.fps = st.fps;
             sv.enabled = st.enabled;
             sv.camera = camera;
             sv.pack = st.pack;

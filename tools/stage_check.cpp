@@ -249,7 +249,7 @@ int SelfTest() {
         {"kind": "spot", "name": "up", "values": {"intensity": 1.0}}],
       "sockets": [{"name": "world", "position": [0, 0, 0]}, {"name": "node_socket", "node": "Box"}],
       "cameras": [{"name": "wide", "position": [0, 20, -60], "target": [0, 10, 0], "fov": 40}],
-      "screens": [{"id": "led", "materials": ["led*"], "source": "image", "file": "led.png", "width": 512, "height": 256}],
+      "screens": [{"id": "led", "materials": ["led*"], "source": "image", "file": "led.png", "width": 512, "height": 256, "fps": 12}],
       "environment": {"shade": "physical", "fog": {"density": 0.03, "color": [0.5, 0.6, 0.7], "anisotropy": 0.5},
                       "fogVolumes": [{"id": "beam", "shape": "box", "position": [0, 20, 0],
                                       "extent": [30, 20, 30], "density": 2.0, "color": [0.8, 0.9, 1.0], "edge": 0.4},
@@ -747,7 +747,15 @@ int SelfTest() {
 
     // clone independence: the parsed manifest holds what the JSON says
     check(m.lights.size() == 3 && m.lights[1].kind == mmdx::studio::LightKind::Spot, "lights parsed with kinds");
-    check(m.screens.size() == 1 && m.screens[0].width == 512, "screens parsed");
+    check(m.screens.size() == 1 && m.screens[0].width == 512 && m.screens[0].fps == 12.0f, "screens parsed");
+    for (const char* fps : {"0", "-5", "\"10\""}) {
+        StageManifest badFps;
+        std::string problems;
+        mmdx::ParseStageManifest(std::string(R"({"format": "mmdx-stage", "formatVersion": 1, "id": "t", "screens": [)") +
+                                     R"({"id": "led", "materials": ["led"], "source": "none", "fps": )" + fps + "}]}",
+                                 fs::path("fps"), badFps, problems);
+        check(problems.find("\"fps\"") != std::string::npos, "a bad screen fps reported");
+    }
     check(m.environment.fog.present && m.environment.fog.density == 0.03f, "fog parsed");
     check(m.environment.shade == mmdx::StageShade::Physical, "environment.shade parsed");
     check(m.environment.fogVolumes.size() == 2 && !m.environment.fogVolumes[0].sphere &&

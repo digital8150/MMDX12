@@ -84,6 +84,7 @@ struct StageScreen {
     std::string camera;                  // camera name ("camera")
     uint32_t width = 1920, height = 1080;  // the source resolution (LED pixel grid)
     float brightness = 1.0f;
+    float fps = 0.0f;                    // camera feed: live refreshes per song second; 0 = every frame ("fps" absent)
     bool emitLight = true;               // consumed by S5 / S8; parsed and validated only for now
 };
 
