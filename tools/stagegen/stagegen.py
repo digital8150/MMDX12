@@ -1069,6 +1069,39 @@ def build_gobo_test(out_dir):
     lights[3]["gobo"] = {"file": "gobos/stripes.png", "rotation": 20.0, "scale": 1.2, "spin": 45.0, "focus": 0.8}
     lights[4]["gobo"] = {"file": "gobos/stripes.png", "rotation": 90.0, "scale": 1.4, "spin": 0.0, "focus": 1.0}
 
+    # ---- world-pack patches over one half of each floor pool: the pattern must run on across the patch's edge ---------
+    # patch_host: an opaque surface the host lights (no capability). patch_api: an overlay lit by the pack itself through
+    # PackDirectDiffuse (`world.lights`).
+    def patch(name, requires, blend, shade):
+        folder = os.path.join(stage_dir, "packs", name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "pack.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "format": 1, "id": "gobo_test_" + name, "version": "1.0.0", "apiVersion": 6, "type": "world",
+                "name": {"ko": "고보 테스트 " + name, "en": "Gobo test " + name},
+                "authors": [{"name": "MMDX stagegen"}], "license": "CC0-1.0", "requires": requires,
+                "world": {
+                    "fields": [{"name": "unused", "size": 64, "extent": 36.0, "format": "r16f", "update": "UpdateNone"}],
+                    "surfaces": [{"field": "unused", "grid": 16, "height": "PatchHeight", "shade": "PatchShade",
+                                  "blend": blend}],
+                },
+            }, f, ensure_ascii=False, indent=2)
+        with open(os.path.join(folder, "world.hlsl"), "w", encoding="utf-8") as f:
+            f.write("""// gobo_test: a flat patch with the floor's colour, just above the floor.
+float4 UpdateNone(PackFieldInput f) { return 0; }
+float PatchHeight(PackSurfaceIn i) { return 0.05; }
+PackSurfaceOut PatchShade(PackSurfaceShadeIn i) {
+    PackSurfaceOut o;
+    o.normal = float3(0, 1, 0);
+    o.roughness = 1.0;
+    o.alpha = 1.0;
+""" + shade + """    return o;
+}
+""")
+    patch("patch_host", [], "opaque", "    o.albedo = 0.62;\n    o.emission = 0;\n")
+    patch("patch_api", ["world.overlay", "world.lights"], "overlay",
+          "    o.albedo = 0;\n    o.emission = 0.62 * (PackDirectDiffuse(i.posWorld, o.normal) + PackHemiAmbient(o.normal));\n")
+
     manifest = {
         "format": "mmdx-stage",
         "formatVersion": 1,
@@ -1090,6 +1123,12 @@ def build_gobo_test(out_dir):
         "sockets": [
             {"name": "world", "position": [0.0, 40.0, -160.0]},
             {"name": "stage_center", "position": [0.0, 25.0, 0.0]},
+            {"name": "patch_a", "position": [-20.0, 0.0, 30.0]},
+            {"name": "patch_b", "position": [56.0, 0.0, 30.0]},
+        ],
+        "packs": [
+            {"folder": "packs/patch_host", "role": "world", "socket": "patch_a"},
+            {"folder": "packs/patch_api", "role": "world", "socket": "patch_b"},
         ],
         "cameras": [
             {"name": "wide", "position": [0.0, 75.0, 210.0], "target": [0.0, 40.0, -30.0], "fov": 42.0},
@@ -1378,19 +1417,22 @@ def build_sky_cloud_test(out_dir):
     return stage_dir
 
 
-def write_sky_map_hdr(path, width=1024, height=512):
+def write_sky_map_hdr(path, width=1024, height=512, evening=False):
     """S9b-3: a Radiance RGBE .hdr equirect test panorama (flat scanlines, 4 bytes per texel).
 
     The content matches the shader's mapping (shaders/sky_map.hlsli): u = atan2(x, z) / 2PI + 0.5 (u = 0.5 faces +Z),
     v = acos(y) / PI (v = 0 is the zenith). Above the horizon the sky lerps from a hazy horizon to a deep zenith blue;
     below it is a dull ground. Three 10 deg tall / 20 deg wide colour markers just above the horizon (red at +Z, green
     at +X, blue at -X) make the panorama's orientation readable, and a small bright sun sits at u = 0.625, 35 deg up.
+    `evening` = a dark orange-to-purple sky with the same markers and no sun (the second image of the stage's param).
     """
     import math
 
     horizon = (0.70, 0.75, 0.80)
     zenith = (0.15, 0.30, 0.70)
     ground = (0.20, 0.18, 0.15)
+    if evening:
+        horizon, zenith, ground = (0.55, 0.20, 0.06), (0.05, 0.02, 0.12), (0.05, 0.03, 0.03)
     markers = [(0.50, (4.0, 0.2, 0.2)), (0.75, (0.2, 4.0, 0.2)), (0.25, (0.2, 0.2, 4.0))]
     sun_u, sun_elev = 0.625, 35.0
     rows = []
@@ -1412,7 +1454,7 @@ def write_sky_map_hdr(path, width=1024, height=512):
                     if du <= (20.0 / 360.0) * 0.5 and 0.0 <= elev <= 10.0:
                         r, g, b = colour
                 du = abs((u - sun_u + 0.5) % 1.0 - 0.5)
-                if math.hypot(du * 360.0 * math.cos(math.radians(elev)), elev - sun_elev) <= 2.0:
+                if not evening and math.hypot(du * 360.0 * math.cos(math.radians(elev)), elev - sun_elev) <= 2.0:
                     r, g, b = (300.0, 280.0, 250.0)
             else:
                 r, g, b = ground
@@ -1457,6 +1499,7 @@ def build_sky_map_test(out_dir):
     with open(os.path.join(stage_dir, stage_id + ".glb"), "wb") as f:
         f.write(gltf.build())
     write_sky_map_hdr(os.path.join(stage_dir, "sky", "test_sky.hdr"))
+    write_sky_map_hdr(os.path.join(stage_dir, "sky", "test_evening.hdr"), evening=True)
 
     manifest = {
         "format": "mmdx-stage",
@@ -1500,10 +1543,19 @@ def build_sky_map_test(out_dir):
         "params": [
             {"key": "rotation", "type": "float", "label": {"ko": "회전", "en": "Rotation"},
              "group": "sky", "default": 0.0, "min": -180.0, "max": 180.0},
+            # the image itself: a path in the stage folder per option, "" = no image (the procedural sky)
+            {"key": "image", "type": "enum", "label": {"ko": "하늘 이미지", "en": "Sky image"}, "group": "sky",
+             "default": "sky/test_sky.hdr",
+             "options": [{"value": "sky/test_sky.hdr", "label": {"ko": "낮", "en": "Day"}},
+                         {"value": "sky/test_evening.hdr", "label": {"ko": "저녁", "en": "Evening"}},
+                         {"value": "", "label": {"ko": "이미지 없음", "en": "No image"}}]},
         ],
-        "variants": [{"id": "default", "label": {"ko": "기본", "en": "Default"}, "values": {"rotation": 0.0}}],
+        "variants": [{"id": "default", "label": {"ko": "낮", "en": "Day"}, "values": {"image": "sky/test_sky.hdr"}},
+                     {"id": "evening", "label": {"ko": "저녁", "en": "Evening"},
+                      "values": {"image": "sky/test_evening.hdr"}}],
         "defaultVariant": "default",
-        "bindings": [{"param": "rotation", "target": "lights.sky.sky.mapRotation"}],
+        "bindings": [{"param": "rotation", "target": "lights.sky.sky.mapRotation"},
+                     {"param": "image", "target": "lights.sky.sky.map"}],
         # a slow turn of the panorama over the first 30 s: the QA capture at 5 s reads it turned by a third
         "cues": [
             {"param": "rotation", "keys": [{"frame": 0, "value": 0.0}, {"frame": 900, "value": 120.0}]},

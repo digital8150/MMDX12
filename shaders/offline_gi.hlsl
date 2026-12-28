@@ -680,6 +680,22 @@ float3 MediumPunctualSegment(float3 o, float3 d, float tEnd, inout uint rng) {
     return MediumPunctualLight(picked, pickedIndex, o, d, tEnd, total / w, rng);
 }
 
+// The denoiser's albedo guide of a stage screen seen along [0, t]. A screen has no albedo: with 0 the denoiser compared
+// radiance / 0.03 and wiped the picture out, and the few samples the haze scattered (guide ~1) left bright single pixels.
+// The guide is the picture itself, mixed with the haze's albedo by the transmittance: a fixed quadrature without random
+// numbers, the same for every sample of the pixel whether or not it scattered.
+float3 ScreenGuide(float3 texRgb, float3 o, float3 d, float t) {
+    const float3 picture = SrgbToLinear(saturate(texRgb));
+    if (!MediumOn()) return picture;
+    const float2 seg = MediumRange(o, d, t);
+    if (seg.x >= seg.y) return picture;
+    static const uint kSteps = 8u;
+    const float dt = (seg.y - seg.x) / float(kSteps);
+    float depth = 0.0;
+    [loop] for (uint i = 0u; i < kSteps; ++i) depth += MediumSigma(o + d * (seg.x + (float(i) + 0.5) * dt)) * dt;
+    return lerp(MediumAlbedo(o + d * (0.5 * (seg.x + seg.y))), picture, exp(-depth));
+}
+
 // One step through the medium along [0, tEnd] from o: a real collision consumes one event and reports the event point
 // (the returned distance) and the path's new direction (HG around the current one); the caller then traces the scene
 // again from there. When the event budget is spent the segment is handled by transmittance only.
@@ -1875,6 +1891,9 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         // through a glass block is filtered (pathtrace.hlsl samples mip 2 after bounce 0 the same way)
         const float lod = viaMesh ? 2.0 : (specChain ? 0.0 : 1.0);
         bool hit = TraceScene(o, d, depth == 0u ? gNearZ : tMinNext, rng, lod, s, t);
+        const bool screenPrim = hit && specChain && !primLocked && !s.glass && !s.emitter && (s.g.flags & MAT_SCREEN) != 0u;
+        float3 screenGuide = 0;
+        if (screenPrim) screenGuide = ScreenGuide(s.tex.rgb, o, d, t);
         // S9c: every path segment travels through the medium: delta tracking up to the hit (or to the haze sphere's exit
         // for a miss); a scattering event adds its NEE and bends the ray, so the scene is traced again from it.
         if (MediumOn()) {
@@ -1891,7 +1910,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
                 if (specChain && !primLocked) {   // the first interaction of a camera ray is in the medium: the guides
                     primHit = true;
                     primLocked = true;
-                    primAlbedo = MediumAlbedo(o);
+                    primAlbedo = screenPrim ? screenGuide : MediumAlbedo(o);
                     primN = normalize(-d0);       // the view direction as the normal guide
                     primZ = max(mul(float4(o, 1.0), gView).z, gNearZ);
                     primT = primZ / max(dot(d0, gInvView[2].xyz), 1e-3);   // (depth = distance x the view axis)
@@ -1999,7 +2018,7 @@ void CSRender(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid
         if (specChain) {
             if (!primLocked) {   // S9c: a medium event before the surface kept the guides (item 7)
                 primHit = true;
-                primAlbedo = s.albedo;
+                primAlbedo = screenPrim ? screenGuide : s.albedo;
                 primN = s.n;
                 // virtual depth along the glass chain (a reflection may hit something behind the camera)
                 primZ = max(chainT * dot(d0, gInvView[2].xyz), gNearZ);

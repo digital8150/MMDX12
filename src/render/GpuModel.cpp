@@ -256,6 +256,30 @@ bool GpuModel::Create(Dx12Context& ctx, UploadBatch& batch, const PmxModel& pmx,
             boundsMax_.z = std::max(boundsMax_.z, v.position.z);
         }
     }
+    // The stage materials' boxes (MaterialInView), only where one root transform moves every vertex.
+    materialBoxes_.clear();
+    if (role_ == ModelRole::Stage && pmx.bones.size() <= 1 &&
+        std::none_of(pmx.morphs.begin(), pmx.morphs.end(),
+                     [](const PmxMorph& m) { return m.type == PmxMorphType::Vertex; })) {
+        uint32_t first = 0;
+        for (const auto& mat : pmx.materials) {
+            DrawCell box;
+            box.boundsMin = {FLT_MAX, FLT_MAX, FLT_MAX};
+            box.boundsMax = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+            const size_t end = std::min(pmx.indices.size(), (size_t)first + (size_t)mat.indexCount);
+            for (size_t i = first; i < end; ++i) {
+                const uint32_t index = pmx.indices[i];
+                if (index >= vertexCount_) continue;
+                const DirectX::XMFLOAT3& p = pmx.vertices[index].position;
+                box.boundsMin = {std::min(box.boundsMin.x, p.x), std::min(box.boundsMin.y, p.y),
+                                 std::min(box.boundsMin.z, p.z)};
+                box.boundsMax = {std::max(box.boundsMax.x, p.x), std::max(box.boundsMax.y, p.y),
+                                 std::max(box.boundsMax.z, p.z)};
+            }
+            first += (uint32_t)mat.indexCount;
+            materialBoxes_.push_back(box);
+        }
+    }
     // The casters' live bounds. A skinned vertex is a weighted sum of (bone + rotated offset), so it stays within
     // sum(weight x |vertex - bone|) of the bones' hull, whatever the pose. SDEF rotates about C and moves C with the
     // blend of cr0 / cr1 (skinning.hlsli), and vertex morphs add their offsets before skinning (all at weight 1).
@@ -1172,10 +1196,10 @@ void GpuModel::SetMaterialBlendHints(const std::vector<uint8_t>& hints, uint8_t 
     for (size_t i = 0; i < materials_.size(); ++i) materials_[i].constants = materialCb_->GetGPUVirtualAddress() + i * sizeof(MaterialConstants);
 }
 
-bool GpuModel::BuildCullFrustum(const DirectX::XMFLOAT4X4& viewProj, bool depthPlanes, CullFrustum& out) const {
-    if (drawCells_.empty()) return false;
+static void FillCullFrustum(const DirectX::XMFLOAT4X4& root, const DirectX::XMFLOAT4X4& viewProj, bool depthPlanes,
+                            GpuModel::CullFrustum& out) {
     DirectX::XMFLOAT4X4 m;
-    DirectX::XMStoreFloat4x4(&m, DirectX::XMMatrixMultiply(DirectX::XMLoadFloat4x4(&rootSkin_),
+    DirectX::XMStoreFloat4x4(&m, DirectX::XMMatrixMultiply(DirectX::XMLoadFloat4x4(&root),
                                                            DirectX::XMLoadFloat4x4(&viewProj)));
     // clip = (p, 1) * m, so each clip coordinate is the dot product with a column of m
     const auto plane = [&](float sign, int column) {
@@ -1191,7 +1215,31 @@ bool GpuModel::BuildCullFrustum(const DirectX::XMFLOAT4X4& viewProj, bool depthP
         out.planes[out.count++] = {m.m[0][2], m.m[1][2], m.m[2][2], m.m[3][2]};   // z >= 0
         out.planes[out.count++] = plane(-1.0f, 2);                                // z <= w
     }
+}
+
+static bool CellOutside(const GpuModel::DrawCell& cell, const GpuModel::CullFrustum& frustum) {
+    for (uint32_t p = 0; p < frustum.count; ++p) {
+        const DirectX::XMFLOAT4& pl = frustum.planes[p];
+        // the box corner farthest along the plane's normal
+        const float d = pl.x * (pl.x > 0.0f ? cell.boundsMax.x : cell.boundsMin.x) +
+                        pl.y * (pl.y > 0.0f ? cell.boundsMax.y : cell.boundsMin.y) +
+                        pl.z * (pl.z > 0.0f ? cell.boundsMax.z : cell.boundsMin.z) + pl.w;
+        if (d < 0.0f) return true;
+    }
+    return false;
+}
+
+bool GpuModel::BuildCullFrustum(const DirectX::XMFLOAT4X4& viewProj, bool depthPlanes, CullFrustum& out) const {
+    if (drawCells_.empty()) return false;
+    FillCullFrustum(rootSkin_, viewProj, depthPlanes, out);
     return true;
+}
+
+bool GpuModel::MaterialInView(uint32_t material, const DirectX::XMFLOAT4X4& viewProj) const {
+    if (material >= materialBoxes_.size()) return true;
+    CullFrustum frustum;
+    FillCullFrustum(rootSkin_, viewProj, true, frustum);
+    return !CellOutside(materialBoxes_[material], frustum);
 }
 
 uint32_t GpuModel::DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& m, const CullFrustum* frustum) const {
@@ -1202,16 +1250,7 @@ uint32_t GpuModel::DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& 
     uint32_t draws = 0, start = 0, count = 0;
     for (uint32_t c = 0; c < m.cellCount; ++c) {
         const DrawCell& cell = drawCells_[m.cellFirst + c];
-        bool outside = false;
-        for (uint32_t p = 0; p < frustum->count && !outside; ++p) {
-            const DirectX::XMFLOAT4& pl = frustum->planes[p];
-            // the box corner farthest along the plane's normal
-            const float d = pl.x * (pl.x > 0.0f ? cell.boundsMax.x : cell.boundsMin.x) +
-                            pl.y * (pl.y > 0.0f ? cell.boundsMax.y : cell.boundsMin.y) +
-                            pl.z * (pl.z > 0.0f ? cell.boundsMax.z : cell.boundsMin.z) + pl.w;
-            outside = d < 0.0f;
-        }
-        if (outside) continue;
+        if (CellOutside(cell, *frustum)) continue;
         if (count && start + count == cell.indexStart) {
             count += cell.indexCount;
             continue;
@@ -1231,7 +1270,7 @@ uint32_t GpuModel::DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& 
 }
 
 bool GpuModel::DepthPrepassMaterial(const Material& m) const {
-    if (!m.opaqueAtLoad || !m.visible || m.indexCount == 0 || m.additive || m.noDepthWrite || m.textureBound ||
+    if (!m.opaqueAtLoad || !m.visible || m.indexCount == 0 || m.additive || m.noDepthWrite || m.stageNoDepth || m.textureBound ||
         opacity_ != 1.0f)
         return false;
     return PbrTransmission((size_t)(&m - materials_.data())) <= 0.0f;   // a stage rule may turn a material into glass
@@ -1364,8 +1403,10 @@ void GpuModel::SetPbrOverrides(uint64_t frame, const std::vector<PbrOverride>& l
     if (stageReceive_.size() < materials_.size()) stageReceive_.resize(materials_.size(), -1);
     if (stageMirror_.size() < materials_.size()) stageMirror_.resize(materials_.size(), -1);
     bool flagsChanged = false;
+    for (Material& m : materials_) m.stageNoDepth = false;
     for (const PbrOverride& o : list) {
         if (o.material >= materials_.size()) continue;
+        if (o.depthWrite) materials_[o.material].stageNoDepth = !*o.depthWrite;   // picks the PSO: no constants change
         if (o.castShadow && materialBase_[o.material].castFlag != *o.castShadow) {
             materialBase_[o.material].castFlag = *o.castShadow;   // UpdateMaterials re-derives Material::castShadow
             flagsChanged = true;
@@ -1809,6 +1850,7 @@ void GpuModel::Destroy() {
     stageMirror_.clear();
     mirrorPlanes_.clear();
     screenRects_.clear();
+    materialBoxes_.clear();
     if (materialCb_ && materialMapped_) materialCb_->Unmap(0, nullptr);
     materialMapped_ = nullptr;
     for (uint32_t a : srvAllocations_) ctx_->SrvHeap().Free(a, 3);

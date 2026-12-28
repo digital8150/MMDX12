@@ -33,7 +33,8 @@ enum class ModelRole : uint8_t { Character = 0, Stage = 1 };
 // roughness goes to the record's smoothness slot as linear roughness (TYPE 2, like imported glTF), metallic to metalness,
 // emissive is linear and already multiplied by its strength, alpha is the record's diffuseAlpha (coverage).
 // S2a: transmission / ior write the record's glTF extension block (raster / RT blend the surface see-through until S2b
-// refracts it). castShadow / receiveShadow are the material's shadow flags, not record fields.
+// refracts it). castShadow / receiveShadow are the material's shadow flags, not record fields; depthWrite is
+// Material::stageNoDepth.
 struct PbrOverride {
     size_t material = 0;
     std::optional<DirectX::XMFLOAT3> baseColor;
@@ -48,6 +49,7 @@ struct PbrOverride {
     std::optional<float> ior;
     std::optional<bool> castShadow;
     std::optional<bool> receiveShadow;
+    std::optional<bool> depthWrite;
     std::optional<bool> mirror;   // S10: MatFlag_Mirror (a planar mirror; see GpuModel::MirrorPlanes)
 };
 
@@ -100,6 +102,9 @@ public:
         bool morphable = false;      // a material morph targets it (constants change at run time)
         bool packOff = false;        // shader pack switched off for this material (ShaderChoice::materials): default shading
         bool additive = false;       // the model's own .emd effect is additive: ScenePass uses the additive PSO
+        // A stage rule's "depthWrite": false (SetPbrOverrides): drawn without depth write, so a character behind a glass
+        // shell is not hidden. Unlike noDepthWrite it stays in the BLAS and keeps its shadow.
+        bool stageNoDepth = false;
         bool noDepthWrite = false;   // the model's own .emd effect draws with ZWriteEnable = false (no depth write)
         uint8_t sphereMode = 0;      // PMX sphere mode (0 none, 1 multiply, 2 add, 3 subtexture): MME UseSphereMap
         bool textureBound = false;   // a screen's or a background video's texture replaced its own: the alpha is unknown
@@ -318,6 +323,9 @@ public:
     // The planes of a row-vector clip matrix in this model's space (through its one root bone). `depthPlanes` false = x
     // and y only (a shadow map keeps casters in front of its near plane). False when the model has no cells.
     bool BuildCullFrustum(const DirectX::XMFLOAT4X4& viewProj, bool depthPlanes, CullFrustum& out) const;
+    // False when nothing of the material can be inside the view: its rest-pose box is outside one plane of the clip
+    // matrix. Always true for a model whose surfaces can leave the box (several bones, vertex morphs).
+    bool MaterialInView(uint32_t material, const DirectX::XMFLOAT4X4& viewProj) const;
     // Draws a material: through its cells inside `frustum` (null = all of it), contiguous cells as one draw call.
     // Returns the number of draw calls.
     uint32_t DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& m, const CullFrustum* frustum) const;
@@ -461,6 +469,7 @@ private:
     DirectX::XMFLOAT3 liveCenter_{};
     float liveRadius_ = 0.0f;
     std::vector<DrawCell> drawCells_;
+    std::vector<DrawCell> materialBoxes_;   // one per material (bounds only); empty = MaterialInView is always true
     DirectX::XMFLOAT4X4 rootSkin_{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // UpdateSkinning: the cells' bone
     float opacity_ = 1.0f;   // UpdateMaterials: the studio's accessory opacity
     ComPtr<ID3D12Resource> boneBuf_[kRing];

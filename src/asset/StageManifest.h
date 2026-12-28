@@ -70,6 +70,7 @@ struct StageMaterialRule {
     std::optional<std::string> screen;    // a screen id from "screens"
     std::optional<bool> castShadow;
     std::optional<bool> receiveShadow;
+    std::optional<bool> depthWrite;       // false = what lies behind this (see-through) surface can still be drawn
 };
 
 enum class StageScreenSource : uint8_t { None = 0, Image, Video, Camera, Program };
@@ -84,6 +85,7 @@ struct StageScreen {
     std::string camera;                  // camera name ("camera")
     uint32_t width = 1920, height = 1080;  // the source resolution (LED pixel grid)
     float brightness = 1.0f;
+    float fps = 0.0f;                    // camera feed: live refreshes per song second; 0 = every frame ("fps" absent)
     bool emitLight = true;               // consumed by S5 / S8; parsed and validated only for now
 };
 
@@ -348,5 +350,7 @@ struct StageTargetSpec {
 };
 // Resolves one target path against `manifest` (owner existence included).
 StageTargetSpec ResolveStageTarget(const StageManifest& manifest, const std::string& target);
+// The images the bindings of a sky light's "sky.map" can choose (stage-relative, no "" option, no repeats).
+std::vector<std::string> StageSkyMapOptions(const StageManifest& manifest, const std::string& light);
 
 } // namespace mmdx

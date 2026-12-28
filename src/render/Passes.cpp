@@ -345,7 +345,8 @@ void ShadowPass::Execute(PassContext& pc) {
     Texture& point = pc.targets.pointShadowMap;
     if (!sm) return;
     ID3D12GraphicsCommandList* cmd = pc.cmd;
-    const bool cascades = SunCascadesWanted(pc.settings, pc.view, pc.path, pc.offscreen);
+    const bool cascades = SunCascadesWanted(pc.settings, pc.view, pc.sunCascades ? RenderPath::Raster : pc.path,
+                                            pc.offscreen);
     // must match Renderer::FillSceneConstants (spotShadowParams.x / pointShadowParams.x)
     // S7a: the spots whose slice the renderer picked (PassContext::spotSlices), else the first casting spots.
     std::vector<int> spotPick;
@@ -1071,6 +1072,7 @@ void ScenePass::DrawPtEdges(PassContext& pc) {
             if (m.indexCount == 0) continue;
             if (!m.visible) continue;
             if (m.additive || m.noDepthWrite) continue;   // .emd blend hints: no edge draw (See ScenePass::Execute)
+            if (m.stageNoDepth) continue;   // a stage's glass shell: the outlines and world overlays inside it show
             if (MmeMaterialOwned(pc.mme, *model, (size_t)(&m - model->Materials().data()))) continue;   // MME owns it
             ID3D12PipelineState* want = m.doubleSided ? psoDepthNoCull_.Get() : psoDepthBack_.Get();
             if (want != curPso) {
@@ -1125,7 +1127,7 @@ void ScenePass::DrawPtEdges(PassContext& pc) {
             }
             ID3D12PipelineState* curPso = nullptr;
             for (const GpuModel::Material& m : model->Materials()) {
-                if (!m.drawEdge || m.indexCount == 0) continue;
+                if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
                 ID3D12PipelineState* want = m.packOff ? defaultEdge : packEdge;
                 if (want != curPso) {
                     cmd->SetPipelineState(want);
@@ -2000,7 +2002,7 @@ bool ScenePass::DrawMmeEdges(PassContext& pc, GpuModel& model) {
         const std::filesystem::path& file = model.MmeEffectOf(mi);
         if (file.empty()) continue;
         const GpuModel::Material& m = model.Materials()[mi];
-        if (!m.drawEdge || m.indexCount == 0) continue;
+        if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
         MmeEffectInstance* inst = pc.mme->Instance(file, true);
         if (!inst || !inst->Ready() || inst->Failed()) continue;
         const MmeEffectDesc& fx = inst->Desc();
@@ -2214,7 +2216,7 @@ void ScenePass::DrawGuides(PassContext& pc) {
         cmd->SetGraphicsRootShaderResourceView(4, model->PrevBoneBuffer(pc.frame));
         ID3D12PipelineState* curPso = nullptr;
         for (const GpuModel::Material& m : model->Materials()) {
-            if (m.indexCount == 0 || !m.visible) continue;
+            if (m.indexCount == 0 || !m.visible || m.stageNoDepth) continue;   // like the scene depth: what is behind it
             ID3D12PipelineState* want = m.doubleSided ? psoGuideNoCull_.Get() : psoGuideBack_.Get();
             if (want != curPso) {
                 cmd->SetPipelineState(want);
@@ -2392,7 +2394,7 @@ bool ScenePass::DrawFeed(PassContext& pc, Texture& color, Texture& normal, Textu
             // The material's .emd blend hints keep their own PSOs (an additive surface must not become opaque).
             ID3D12PipelineState* want;
             if (m.additive) want = m.doubleSided ? psoFeedAddNoCull_.Get() : psoFeedAddBack_.Get();
-            else if (m.noDepthWrite) want = m.doubleSided ? psoFeedNdNoCull_.Get() : psoFeedNdBack_.Get();
+            else if (m.noDepthWrite || m.stageNoDepth) want = m.doubleSided ? psoFeedNdNoCull_.Get() : psoFeedNdBack_.Get();
             else want = m.doubleSided ? psoFeedNoCull_.Get() : psoFeedBack_.Get();
             if (!want) want = m.doubleSided ? psoFeedNoCull_.Get() : psoFeedBack_.Get();
             if (want != curPso) {
@@ -2605,14 +2607,14 @@ void ScenePass::Execute(PassContext& pc) {
                 ID3D12PipelineState* want;
                 // Model .emd blend hints: an additive / no-depth-write material uses the matching lit PSO and the
                 // default (no-pack) shading, so a shader pack does not own that draw.
-                const bool blendHint = m.additive || m.noDepthWrite;
+                const bool blendHint = m.additive || m.noDepthWrite || m.stageNoDepth;
                 const bool usePack = pack && !m.packOff && !blendHint;
                 if (wire)
                     want = m.doubleSided ? psoWireNoCull_.Get() : psoWireBack_.Get();
                 else if (m.additive)
                     want = m.doubleSided ? (hasId && psoAddNoCullId_ ? (rt && psoAddNoCullRtId_ ? psoAddNoCullRtId_.Get() : psoAddNoCullId_.Get()) : (rt && psoAddNoCullRt_ ? psoAddNoCullRt_.Get() : psoAddNoCull_.Get()))
                                          : (hasId && psoAddBackId_ ? (rt && psoAddBackRtId_ ? psoAddBackRtId_.Get() : psoAddBackId_.Get()) : (rt && psoAddBackRt_ ? psoAddBackRt_.Get() : psoAddBack_.Get()));
-                else if (m.noDepthWrite)
+                else if (m.noDepthWrite || m.stageNoDepth)
                     want = m.doubleSided ? (hasId && psoNdNoCullId_ ? (rt && psoNdNoCullRtId_ ? psoNdNoCullRtId_.Get() : psoNdNoCullId_.Get()) : (rt && psoNdNoCullRt_ ? psoNdNoCullRt_.Get() : psoNdNoCull_.Get()))
                                          : (hasId && psoNdBackId_ ? (rt && psoNdBackRtId_ ? psoNdBackRtId_.Get() : psoNdBackId_.Get()) : (rt && psoNdBackRt_ ? psoNdBackRt_.Get() : psoNdBack_.Get()));
                 else if (usePack)
@@ -2668,7 +2670,7 @@ void ScenePass::Execute(PassContext& pc) {
                 ID3D12PipelineState* defaultEdge = psoEdge_.Get();
                 ID3D12PipelineState* packEdge = (pack && pack->edge) ? pack->edge.Get() : defaultEdge;
                 for (const GpuModel::Material& m : model->Materials()) {
-                    if (!m.drawEdge || m.indexCount == 0) continue;
+                    if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
                     ID3D12PipelineState* want = m.packOff ? defaultEdge : packEdge;
                     if (want != curEdgePso) {
                         cmd->SetPipelineState(want);

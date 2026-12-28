@@ -131,7 +131,7 @@ distance are read from the record's factor (the maps are carried, not sampled: a
 |---|---|
 | raster / RT camera view | no screen-space refraction (S2b): the surface is blended with `alpha = 1 − transmission × (1 − Fresnel(N·V, ior))`, its blended colour is tinted by the base colour, and **what is seen through it is multiplied by the base colour** (and by the volume's absorption) first, so stained glass colours the view behind it in real time too. Materials draw in file order: a surface behind the glass must come before it, or the glass hides it. The blended normal target dilutes the Fresnel below the reflection passes' gate, so the scene shader adds the reflection itself, weighted by the Fresnel: on the RayTraced path a ray-traced reflection, on raster the planar reflection of **flat** glass (the material's triangles are fitted to a plane at load, like a mirror; see “Planar mirrors”). Curved raster glass shows the pre-blurred sky, and SSR reaches it only at grazing angles |
 | RT (ray-query shadows / reflections) and PT, offline GI shadows | a shadow ray is tinted by `transmission × baseColour × (1 − Fresnel)` per crossing (`TraceShadowRayTinted`) instead of being stopped (per colour channel, on surfaces and in the haze, so sunlight through stained glass lands and hangs in the air in colour; the raster path keeps the same picture in a tint map beside the sun's shadow map, `shaders/sun_tint.hlsli`), and by the volume's absorption over the chord travelled inside; no caustics. Glass therefore casts a coloured shadow that darkens toward its rim |
-| PT, offline GI (path continuation) | at a hit, the transmission event is chosen with probability = the transmission factor, else the ordinary BSDF. The event is Fresnel-weighted reflection vs refraction with the material's ior; thin-walled (`thickness` 0) transmits straight through without bending, a volume refracts and absorbs over the segment it travels inside (`sigma = -ln(attenuationColour) / attenuationDistance`). Smooth when roughness < 0.1; above that the interface normal is a GGX-sampled microfacet normal, so a frosted panel blurs what is seen through it. The base colour tints the light entering the material (glTF), and the offline GI irradiance cache is never read across the interface (that path is brute force) |
+| PT, offline GI (path continuation) | at a hit, the transmission event is chosen with probability = the transmission factor, else the ordinary BSDF. The event is Fresnel-weighted reflection vs refraction with the material's ior; thin-walled (`thickness` 0) transmits straight through without bending, a volume refracts and absorbs over the segment it travels inside (`sigma = -ln(attenuationColour) / attenuationDistance`). Smooth when roughness < 0.1; above that the interface normal is a GGX-sampled microfacet normal, so a frosted panel blurs what is seen through it. A smooth thin-walled pane reflects by the mesh normals (and the normal map), so give curved glass smooth normals; a volume uses the triangles' own normals, so cut glass keeps its facets. The base colour tints the light entering the material (glTF), and the offline GI irradiance cache is never read across the interface (that path is brute force) |
 | renders of the benchmark glass cube | unchanged: the analytic cube keeps its own dispersion path through the same shared dielectric step (`shaders/dielectric.hlsli`) |
 
 ## `materials`
@@ -160,6 +160,7 @@ one rule per material family). Every override is optional:
 | `mirror` | bool | planar mirror surface (S10, see below) |
 | `screen` | string | a screen id from `screens`: this material is that screen's surface |
 | `castShadow`, `receiveShadow` | bool | shadow participation |
+| `depthWrite` | bool | `false`: the surface no longer hides what is drawn after it (characters, world pack surfaces). For a glass shell around the scene, seen from outside; those are then drawn over the glass, without its tint. Reflections, shadows and refraction keep the material. It gets no outline, and a surface shader pack does not shade it (the standard shading does). Default `true` |
 
 A rule that matches no material of the parts (after they load) is a `stage_check` error: the override would do nothing.
 
@@ -233,8 +234,8 @@ The four value fields are keyable through the usual binding / cue machinery: `li
 them read-only while a stage binding drives them, exactly like the shadow properties.
 
 Limits: a gobo is a **spot** feature (a point / area light has no cone); the legacy per-pixel march
-(`--volumetric-mode march`) keeps a plain beam (the default froxel grid and the offline march carry gobos), and the
-`world.lights` world-pack API does not read gobos.
+(`--volumetric-mode march`) keeps a plain beam (the default froxel grid and the offline march carry gobos). World
+packs' surfaces and the `world.lights` API read gobos from 3.6.0 on (before that a world pack got the plain cone).
 
 ### `sky` (S9b-1): a Physical Sky light
 
@@ -274,12 +275,36 @@ values that are at their defaults, so a file without a sky light keeps its bytes
 **Image skies (S9b-3).** A sky light may show an image instead of the model:
 `"skyMap": "sky/helipad.hdr"` (relative to the stage folder), `"skyMapEncoding": "auto"` (`linear` | `srgb` | `rgbt`),
 `"skyMapMirror": false`, and the keyable values `skyMapRotationDeg` (0) / `skyMapIntensity` (1) (targets
-`lights.<name>.sky.mapRotation` / `.mapIntensity`). Supported: Radiance `.hdr`, `.png` / `.jpg` (sRGB), and uncompressed
+`lights.<name>.sky.mapRotation` / `.mapIntensity`). The image itself is the target `lights.<name>.sky.map` (3.6.0), see
+below. Supported: Radiance `.hdr`, `.png` / `.jpg` (sRGB), and uncompressed
 RGBA8 `.dds` (an equirect panorama, or a cube map, which is converted); a Ray-MMD sky dome texture (RGBT-encoded, alpha
 not all 255) decodes automatically. EXR and BC6H / BC7 `.dds` are not supported (a warning, the model sky stays). The
 image is equirectangular: its centre column looks along +Z, u grows to the right. The image becomes the background and,
 through the sky lighting, the ambient light everywhere and a real light in the path tracers. The light's own sun still
 shines (set `skySunIntensity` to 0 when the image has its own sun; raster / RT then have no sharp sun shadow).
+
+**Switching the image (`sky.map`, 3.6.0).** An `enum` param picks the image: each option's `value` is a path in the stage
+folder (the rules of `skyMap`), and `""` means no image (the model sky). Variants, cues (stepped) and the studio's param
+edits and keys all work on it, and the image is the background and the light in every renderer:
+
+```json
+"lights": [{"kind": "sky", "name": "sky", "skyMap": "sky/morning.hdr"}],
+"params": [{"key": "room", "type": "enum", "default": "sky/morning.hdr",
+            "options": [{"value": "sky/morning.hdr", "label": {"ko": "아침", "en": "Morning"}},
+                        {"value": "sky/night.hdr", "label": {"ko": "밤", "en": "Night"}}]}],
+"variants": [{"id": "morning", "values": {"room": "sky/morning.hdr"}}, {"id": "night", "values": {"room": "sky/night.hdr"}}],
+"bindings": [{"param": "room", "target": "lights.sky.sky.map"}]
+```
+
+* The target needs a `sky` light. Set the light's own `skyMap` to the default option too: an app older than 3.6.0 ignores
+  the binding and shows that one. A stage with a `""` option does not load there at all (an empty option was an error).
+  Set `"minAppVersion": "3.6.0"` if the stage needs the switch.
+* `skyMapEncoding`, `skyMapMirror`, the rotation and the intensity belong to the light, so all options share them
+  (`auto` picks the encoding per file; bind `sky.mapRotation` / `sky.mapIntensity` to other params to change them along).
+* The switch is a cut, there is no cross-fade (the path tracer's temporal accumulation takes about 0.3 s to settle, as
+  after any change of light). Every option is decoded and kept on the GPU when the stage is loaded:
+  about 16 MB per 2048 x 1024 image, 64 MB per 4096 x 2048.
+* `stage_check` checks that every option's file exists and has an image extension.
 
 **Clouds (S9b-4).** The procedural sky (not an image sky) may carry a cloud layer, keyable like the sky values:
 `cloudCoverage` (0, 0..1: 0 = a clear sky, exactly as before), `cloudOpacity` (1), `cloudSoftness` (0.25, 0.02..1: the
@@ -361,6 +386,8 @@ twice gets a numbered copy ("wide", "wide 2"). S5 shows them on LED screens (the
   (`file` = a bundled pack folder that draws the content).
 * `width` / `height` — the LED pixel grid (default 1920x1080), `brightness`, `emitLight` (S8: the screen lights the
   scene).
+* `fps` — optional, a number above 0: how often a `camera` feed is drawn again in the live view, per second of the song
+  (3.6.0; older versions ignore it). Without it the feed is drawn every frame. Other sources ignore it.
 
 Only parsed and validated in S1a; S5 / S8 render them. A `program` pack is validated structurally (the folder exists
 and holds `pack.json`).
@@ -381,6 +408,22 @@ A **camera feed** is the scene rendered from that camera into the screen texture
 lit, with the user's shading and shadow maps but without TAA, upscaler, DoF, volumetrics, effects or MME post, and at
 most 960x540 (min(screen size, 960x540)). Screens shown *inside* a feed keep their previous frame's texture (no
 recursion), and at most two feeds re-render per frame (round robin beyond that). Every render path shows the feeds.
+
+A feed costs one more scene render, so the live view skips the ones it does not need (3.6.0). A skipped feed keeps its
+last picture; the first picture is always drawn.
+
+| the screen | the feed is drawn |
+|---|---|
+| in the main camera's view | every frame, or `fps` times per second of the song |
+| outside the view, in RT / PT, or in raster while the stage has a mirror or a flat transmissive material | the same: a reflection or traced light can show it |
+| outside the view, otherwise, while screens light the scene (the default) | at most 10 times per second: its light and its reflection on glossy surfaces follow the picture at that rate |
+| outside the view, otherwise, with screen lights off | at most 10 times per second while another feed's screen is in view (that feed can show it), else not at all |
+
+While playback is paused, and on a cut or seek, a feed that is not skipped by the last row is drawn at once. Two screens
+on the same camera are one feed: the faster one sets the rate. **Offline renders ignore all of this**: every frame of a
+still, a video or a team segment draws the feed at its own time, so `fps` does not make a feed stutter in a video (the
+limit of two different feed cameras per frame stays: with more, a still misses the others). The view test uses the material's bounding box; a stage part with several bones or vertex morphs counts as always in view.
+
 `camera` names a `cameras` entry in play mode and in the studio; in the studio `uid:<n>` also names an S4 studio camera
 (its evaluated pose at the timeline time).
 
@@ -534,7 +577,7 @@ the matching `pt_surface.hlsl` for PT / offline GI), and the built-in `snow` pac
 * `param.key` — required, unique; `type` — `float` (default), `int`, `bool`, `color`, `enum`.
 * `float` / `int` use `min` / `max` (default 0..1 / 0..100) and `default` (clamped); `bool`: `default` true / false;
   `color`: `default` = `[r,g,b]` or `[r,g,b,a]` (linear); `enum`: `options` (required, each `value` unique, optional
-  `label`), `default` = an option's `value` or its index (default: the first option).
+  `label`; an empty `value` only for `sky.map`), `default` = an option's `value` or its index (default: the first option).
 * `group` — a `groups` id (unknown = a `stage_check` error); the UI nests params under it.
 * `label` — localized; an empty label falls back to the key.
 
@@ -561,8 +604,8 @@ order and applied in that order. Target paths:
 
 | path | value type |
 |---|---|
-| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool) |
-| `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` (bool), `screen` (string) |
+| `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool), `sky.map` (string: an image in the stage folder, `sky` lights only, 3.6.0) |
+| `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` / `depthWrite` (bool), `screen` (string) |
 | `screens.<id>.<field>` | `brightness` (float), `width` / `height` (int), `emitLight` / `enabled` (bool), `source` / `file` / `camera` (string) |
 | `packs.<index>.params.<key>` | float |
 | `environment.<field>` | `fog.density` / `fog.anisotropy` / `fog.heightFalloff` / `ambient.intensity` (float), `fog.color` / `ambient.skyZenith` / `ambient.skyHorizon` / `ambient.ground` (colour) |

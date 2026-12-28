@@ -68,6 +68,8 @@ void ApplyAssignment(StageMaterialRule& rule, const std::string& field, const St
         rule.castShadow = value.AsNumber() > 0.5f;
     } else if (field == "receiveShadow") {
         rule.receiveShadow = value.AsNumber() > 0.5f;
+    } else if (field == "depthWrite") {
+        rule.depthWrite = value.AsNumber() > 0.5f;
     } else if (field == "screen") {
         rule.screen = value.text;
     }
@@ -255,6 +257,7 @@ StageMaterialRule StageEffectiveMaterialValues(const std::vector<StageMaterialRu
         if (!out.screen && src.screen) out.screen = src.screen;
         if (!out.castShadow && src.castShadow) out.castShadow = src.castShadow;
         if (!out.receiveShadow && src.receiveShadow) out.receiveShadow = src.receiveShadow;
+        if (!out.depthWrite && src.depthWrite) out.depthWrite = src.depthWrite;
     }
     return out;
 }

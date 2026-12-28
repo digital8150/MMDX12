@@ -695,7 +695,7 @@ bool App::WarmTeamWorlds(ID3D12GraphicsCommandList* cmd) {
     bool pending = false;
     if (offline_.studio) {
         StudioPumpColliders();
-        pending = studio_ && !studio_->worlds.empty() &&
+        pending = StudioHasWorlds() &&
                   (studioColliderFuture_.valid() || studioColliderVersion_ != studioColliderPendingVersion_);
     } else {
         PumpColliderTrack();

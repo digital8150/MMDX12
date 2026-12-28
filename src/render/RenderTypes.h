@@ -472,6 +472,7 @@ struct ScreenView {
     std::map<std::string, float> params;
     uint32_t width = 1920, height = 1080;   // the LED pixel grid (the texture is capped at 2048)
     float brightness = 1.0f;
+    float fps = 0.0f;                   // camera feed: live refreshes per second of sceneTime (0 = every frame)
     bool enabled = true;                // off = black (the surface stays dark)
 };
 

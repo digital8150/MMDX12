@@ -553,6 +553,7 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
             for (const GpuModel::Material& mat : model->Materials()) {
                 if (p == 0) {
                     if (mat.indexCount == 0 || !mat.visible) continue;
+                    if (mat.stageNoDepth) continue;   // a stage's glass shell hides no outline or world overlay
                     // M5b fix 1: the MME layer draws its own materials through a different vertex path; skipping
                     // them here stops the depth pre-pass z-fighting the MME draw's surfaces.
                     if (MmeMaterialOwned(mme, *model, (size_t)(&mat - model->Materials().data()))) continue;
@@ -562,7 +563,7 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
                         curPso = want;
                     }
                 } else {
-                    if (!mat.drawEdge || mat.indexCount == 0) continue;
+                    if (!mat.drawEdge || mat.stageNoDepth || mat.indexCount == 0) continue;
                     ID3D12PipelineState* want = mat.packOff ? edgePso.Get() : edge;
                     if (want != curPso) {
                         cmd->SetPipelineState(want);
@@ -594,7 +595,9 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
         IterationCamera(shutter, lensX, lensY, iv, ip);
         DirectX::XMFLOAT4X4 ivp;
         DirectX::XMStoreFloat4x4(&ivp, DirectX::XMMatrixMultiply(iv, ip));
-        worldPass.DrawOffline(spc, edgeColorMsaa, edgeDepthMsaa, &ivp);
+        WorldPass::OfflineCache cache;
+        if (icValid) cache = {&icFinal, &preG[kOfflinePrepassLevels - 1], (float)prepassFine};
+        worldPass.DrawOffline(spc, edgeColorMsaa, edgeDepthMsaa, &ivp, cache);
     }
     edgeColorMsaa.Transition(cmd, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
     edgeLayer.Transition(cmd, D3D12_RESOURCE_STATE_RESOLVE_DEST);

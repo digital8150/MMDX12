@@ -70,6 +70,7 @@ std::shared_ptr<const WorldColliderTrack> BuildColliderTrack(const std::vector<C
         if (!src.pmx) continue;
         version = HashString(version, src.id.empty() ? src.pmx->sourcePath.string() : src.id);
         version = HashCombine(version, src.motionVersion);
+        version = HashCombine(version, (uint64_t)std::llround((double)src.scale * 10000.0));
 
         CharacterColliders cc;
         cc.source = src;

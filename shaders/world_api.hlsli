@@ -94,7 +94,8 @@ cbuffer WorldCB : register(b1) {
     // The surface being drawn: x: 0 = the field's extent, 1 = camera-centred, y: the camera radius (world units),
     // z: 1 = the pack's height is above the ground, w: unused
     float4 gSurfaceParams;
-    // Offline GI: the iteration's lens / shutter view-projection (gOfflineParams.x = 1 when set)
+    // Offline GI: the iteration's lens / shutter view-projection (gOfflineParams.x = 1 when set); y / z = 1 + the SRV
+    // indices of the irradiance cache and its geometry (0 = none), w = its grid stride in pixels
     float4x4 gOfflineViewProj;
     float4 gOfflineParams;
     // The drawn particles: x: the interpolation factor a = 1 - (simTime - time) / stepDt, y: the frame delta
@@ -226,7 +227,7 @@ float PackSunShadow(float3 worldPos);
 
 // ---- the scene's direct lighting (PACK_CAP_WORLD_LIGHTS) ----------------------------------
 // A general light sample: L = the unit vector toward the light, radiance = colour x intensity x the light's
-// distance falloff x the spot cone x the light's visibility at that point (0 when the light does not reach).
+// distance falloff x the spot cone x its gobo x the light's visibility at that point (0 when the light does not reach).
 // Shadows come from the cascaded / spot / point maps in raster frames and from a ray query against the scene TLAS
 // in RT / PT / offline GI frames.
 #if defined(PACK_CAP_WORLD_LIGHTS) && PACK_CAP_WORLD_LIGHTS

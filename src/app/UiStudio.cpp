@@ -617,15 +617,30 @@ std::vector<CharacterSource> App::StudioColliderCast() const {
     return cast;
 }
 
-// Debounced background rebuild of the studio collider track (only while the project has world entities).
+// World entities of the project or world packs bundled with one of its stages: both read the collider track.
+bool App::StudioHasWorlds() const {
+    if (!studio_) return false;
+    if (!studio_->worlds.empty()) return true;
+    return std::any_of(studio_->stages.begin(), studio_->stages.end(), [](const studio::StudioStage& s) {
+        return s.manifest && StageHasWorldPacks(*s.manifest);
+    });
+}
+
+// Debounced background rebuild of the studio collider track (only while the project has worlds).
 void App::StudioPumpColliders() {
     if (!studio_) return;
     studio::StudioDoc& d = *studio_;
-    if (studioColliderFuture_.valid() &&
-        studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    const auto take = [&] {
         studioColliders_ = studioColliderFuture_.get();
-    }
-    if (d.worlds.empty()) {
+        if (studioColliders_)
+            LOG_INFO("WORLD colliders ready: %u per sample, %u samples at %.0f Hz", studioColliders_->perSample,
+                     studioColliders_->sampleCount, studioColliders_->rate);
+    };
+    const bool wait = offline_.mode != OfflineMode::None;   // a render does not start without the footprints
+    if (studioColliderFuture_.valid() &&
+        (wait || studioColliderFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+        take();
+    if (!StudioHasWorlds()) {
         studioColliders_.reset();
         studioColliderEditAt_ = -1.0;
         studioColliderPendingVersion_ = 0;
@@ -656,12 +671,13 @@ void App::StudioPumpColliders() {
     }
     if (studioColliderFuture_.valid()) return;
     if (version == studioColliderVersion_) return;
-    if (studioColliderEditAt_ >= 0.0 && timeSeconds_ - studioColliderEditAt_ < 0.5) return;
+    if (!wait && studioColliderEditAt_ >= 0.0 && timeSeconds_ - studioColliderEditAt_ < 0.5) return;
     studioColliderVersion_ = version;
     const double end = (double)d.EndFrame() / kMmdFps;
     studioColliderFuture_ = std::async(std::launch::async, [cast, end] {
         return BuildColliderTrack(cast, 0.0, end, 30.0f);
     });
+    if (wait) take();
 }
 
 void App::UpdateStudioScene() {
@@ -948,6 +964,7 @@ void App::StudioApplyStageTargets() {
                 if (driven.count("gobo.scale")) l.goboScale = src->goboScale;
                 if (driven.count("gobo.spin")) l.goboSpin = src->goboSpin;
                 if (driven.count("gobo.focus")) l.goboFocus = src->goboFocus;
+                if (driven.count("sky.map")) l.skyMap = src->skyMap;
             }
             for (const StageAssignment& a : eval.targets) {
                 const StageTargetSpec spec = ResolveStageTarget(*stage.manifest, a.target);
@@ -1096,6 +1113,10 @@ void App::StudioConsolidateStages(StudioDoc& d, const std::map<uint32_t, std::st
         d.stages.push_back(std::move(stage));
         byManifest[m.stageManifest.get()] = d.stages.back().uid;
         m.stageUid = d.stages.back().uid;
+    }
+    for (const StudioStage& s : d.stages) {
+        if (!s.manifest) continue;
+        for (const StageSkyImage& img : StageSkyImages(*s.manifest, s.variant)) renderer_.PrepareSkyMap(img.path, img.encoding);
     }
     // A stage entity is only created here for parts that are in the document, so a created one never dangles. A project's
     // entity is kept even when all its parts failed to load: its overrides survive a round trip.
@@ -1428,9 +1449,13 @@ void App::DrawStudioStageParams(float w, uint32_t stageUid) {
             const std::string tn = StageParamName(sp, -1);
             const int cur = (int)std::lround(currentOf(tn));
             const int idx = sp.options.empty() ? -1 : std::clamp(cur, 0, (int)sp.options.size() - 1);
+            // an option without a label shows its value; "" is a sky light without an image
+            const auto optionName = [](const StageParamOption& o) {
+                return o.value.empty() ? std::string(Tr("(없음)")) : o.value;
+            };
             const std::string item = idx >= 0 && !sp.options[(size_t)idx].label.Empty()
                                          ? sp.options[(size_t)idx].label.Get(StageLanguage())
-                                         : (idx >= 0 ? sp.options[(size_t)idx].value : label);
+                                         : (idx >= 0 ? optionName(sp.options[(size_t)idx]) : label);
             const ImVec2 cpos = ImGui::GetCursorScreenPos();
             const float rowW = ImGui::GetContentRegionAvail().x;
             TextEllipsis(cdl, Font::Regular, size::Small, ImVec2(cpos.x, cpos.y + Dp(4.0f)), cpos.x + rowW * 0.4f,
@@ -1441,7 +1466,7 @@ void App::DrawStudioStageParams(float w, uint32_t stageUid) {
             if (ImGui::BeginCombo(sid.c_str(), item.c_str())) {
                 for (size_t i = 0; i < sp.options.size(); ++i) {
                     const StageParamOption& o = sp.options[i];
-                    const std::string ol = o.label.Empty() ? o.value : o.label.Get(StageLanguage());
+                    const std::string ol = o.label.Empty() ? optionName(o) : o.label.Get(StageLanguage());
                     if (ImGui::Selectable(ol.c_str(), (int)i == idx)) {
                         StudioStageParamEdit(stageUid, sp, -1, (float)i, false);
                         StudioEndStageEdit(Tr("스테이지 파라미터"));
@@ -1605,6 +1630,7 @@ void App::DrawStudioStagePanel(float w) {
 
 void App::BuildStudioFrameView(FrameView& view) {
     StudioDoc& d = *studio_;
+    if (offline_.mode != OfflineMode::None) StudioPumpColliders();   // a render can start before the first update did it
     StudioCamera(view.camera);
 
     // stage parts first (the renderer's draw order), then characters and props
@@ -1679,11 +1705,23 @@ void App::BuildStudioFrameView(FrameView& view) {
     // Unresolved, the renderer could not load it and the studio showed the procedural sky instead of the stage's image.
     if (!view.light.skyMap.empty() && !Utf8ToPath(view.light.skyMap).is_absolute()) {
         const std::filesystem::path path = Utf8ToPath(view.light.skyMap);
-        for (const StudioStage& s : d.stages) {
-            if (!s.manifest) continue;
+        // the light's own stage first (two stages may use the same file name), then any stage that has the file
+        const auto sky = std::find_if(d.lights.begin(), d.lights.end(), [](const SceneLight& l) {
+            return l.enabled && l.kind == studio::LightKind::Sky;
+        });
+        const uint32_t own = sky != d.lights.end() ? sky->stageUid : 0;
+        const auto resolve = [&](const StudioStage& s) {
+            if (!s.manifest) return false;
             std::error_code ec;
             const std::filesystem::path candidate = s.manifest->dir / path;
-            if (std::filesystem::is_regular_file(candidate, ec)) { view.light.skyMap = PathToUtf8(candidate); break; }
+            if (!std::filesystem::is_regular_file(candidate, ec)) return false;
+            view.light.skyMap = PathToUtf8(candidate);
+            return true;
+        };
+        const StudioStage* ownStage = own ? d.FindStage(own) : nullptr;
+        if (!ownStage || !resolve(*ownStage)) {
+            for (const StudioStage& s : d.stages)
+                if (resolve(s)) break;
         }
     }
     // S9: a stage's environment.fog is the project's medium while that stage is in the scene (the stage panel shows the

@@ -12,11 +12,15 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   (`asset/StageLights`, a stage's `"gltfLights": true`). S2b (`shaders/dielectric.hlsli`, `RtGeom_Transmissive`):
   transmission > 0 is a mesh dielectric — raster / RT blend with `alpha = 1 - transmission * (1 - Fresnel)` and report
   the Fresnel as reflectivity, RT / PT / GI refract (thin straight through, a volume with Snell + Beer-Lambert, rough
-  interfaces GGX-perturbed), and shadow rays through it return a tint (`TraceShadowRayTinted`) instead of stopping.
+  interfaces GGX-perturbed; `PtPbrTransmit` takes the shading normal for smooth thin glass and the face normal for a
+  volume), and shadow rays through it return a tint (`TraceShadowRayTinted`) instead of stopping.
   On the RayTraced path the scene PS traces the glass's reflection itself (`GlassReflection` in mmd.hlsl,
   `shaders/reflect_hit.hlsli` shared with rtreflect.hlsl, `SceneConstants::autoLumParams.y`); raster glass shows the S10
   planar reflection when it is flat (`MirrorPlane::glass`, Fresnel-weighted, ranks at 1/4 of a mirror; curved glass:
   sky only).
+  A rule's `"depthWrite": false` (`GpuModel::Material::stageNoDepth`, set by `SetPbrOverrides`) takes a glass shell out
+  of every depth (scene PSOs `psoNd*`, feeds, RR guides, the outline layers of PT and offline GI), so characters, world
+  overlays, fog and DoF see the scene inside it. Not the .emd `noDepthWrite`: that one also leaves the BLAS.
   Coloured glass: the tint is per channel everywhere a sun ray is traced (`ShadowTransmissionRgb` in common.hlsli:
   mmd.hlsl `ShadowVis` is float3 under RT_SHADOWS, PT, GI, the froxel / offline haze, world packs' `PackSunLight`); a
   surface pack still gets one number (`shadow` / `sunVis`). A fully clear or fully blocked ray gives the old result, so
@@ -86,6 +90,19 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   offline GI reflect a mirror hit as a delta event (tint weight, cone lobe when rough; `prevBsdfValid = false`); quad /
   ortho views, feeds and `RenderToImage` show the tint only. No mirror material = no textures, no extra render, identical
   frame.
+- Live feed refresh (`StageScreens::FeedViewer`, filled in `Renderer::UpdateStageScreens`): a feed is due by its `fps`
+  on `sceneTime`; out of view (`GpuModel::MaterialInView`) it drops to `kLightOnlyFeedFps` while the screen lights read
+  its texture or another feed's screen is in view (that feed's camera may show it; not tested exactly), or stops. `FrameView::videoExact` draws the feeds every frame (still at most `kMaxFeedsPerFrame`): a held
+  picture would depend on the frames before it and break stills and team segments.
+- Feed shadows: feeds run before the passes, so the frame's first feed draws `ShadowPass` itself (`feedShadows_`; the
+  frame's own run is skipped). Reading the maps of the frame before was wrong on the first frame of a still or segment.
+  The sun cascades and the glass tint are drawn for a feed on every path; `BeginOffline` creates the maps (a CLI still
+  has no real-time frame before it) and fills the frame slot's lights. Spot shadows are missing in a PT feed and point
+  shadows in RT / PT feeds: those paths draw no such maps.
+- Offline GI denoiser and screens: the albedo guide of a screen is its picture, mixed with the haze by a fixed
+  transmittance quadrature (`offline_gi.hlsl` `ScreenGuide`). With guide 0 the denoiser wiped fine detail out of the
+  picture, and samples scattered in the haze (`volumetricFull`) left bright single pixels. `--offline-debug raw|albedo`
+  shows which side a grain comes from. Other very dark materials in haze still mix the random guide.
 - Stage draw cost (neon_plaza 45 -> 21 ms, RTX 4070 Ti): screens with the same camera + size are one feed (`StageScreens`:
   it renders once, the others `CopyResource`; `kMaxFeedsPerFrame` counts distinct cameras). A static stage (one bone, no
   vertex morph, >= 50k triangles) sorts its opaque materials' triangles by xz cell at load (`BuildDrawCells`,
@@ -105,5 +122,7 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   local.xy / local.z / tan(outer half angle) / scale, rotated, + 0.5; outside [0,1] = 0; the sample multiplies the
   light's rgb), used by the raster scene loops (`mmd.hlsl`), `pathtrace.hlsl`, `offline_gi.hlsl` (surfaces, skin, medium
   NEE) and the volumetric froxel injector / offline march (`volumetric_froxel.hlsl`, `offline_volumetric.hlsl`, the
-  `VOL_GOBO` branch of `volumetric_common.hlsli`, +1 mip to keep the haze quiet). Out of scope: the legacy per-pixel march
-  and the `world.lights` pack API.
+  `VOL_GOBO` branch of `volumetric_common.hlsli`, +1 mip to keep the haze quiet). World packs (`world.hlsl` `WorldPunctualLight`,
+  behind the surface lighting and the `world.lights` API) read it through the bindless tables both world graphics root
+  signatures carry (space7 / space8). Fixture: stagegen `gobo_test`, two world patches over the floor pools. Out of
+  scope: the legacy per-pixel march.

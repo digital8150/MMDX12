@@ -10,6 +10,7 @@
 #include "core/Log.h"
 #include "core/TextUtil.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <unordered_map>
@@ -68,6 +69,8 @@ struct StageScreens::Impl {
         Texture tex;                      // image / camera feed / program texture (owned)
         ComPtr<ID3D12Resource> imageRes;  // UploadBatch image texture (no RTV; the SRV source)
         VideoTexture video;               // video source (one decoder per video screen)
+        double feedTime = 0.0;            // sceneTime of the feed's last picture
+        bool feedDrawn = false;           // the feed's texture holds a picture
         std::filesystem::path failedPath; // a file whose load failed: warn once, show black
 
         Slot() = default;
@@ -316,7 +319,7 @@ void StageScreens::Clear(Dx12Context& ctx) {
 }
 
 void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, const FrameView& view,
-                          const FeedRender& renderFeed, uint64_t frameIndex) {
+                          const FeedRender& renderFeed, const FeedViewer& viewer, uint64_t frameIndex) {
     Impl& impl = *impl_;
     if (!ctx.Device() || !cmd) return;
 
@@ -371,6 +374,7 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
             if (s.video.IsOpen()) s.video.Release(ctx);
             if (s.tex) s.tex.Release(ctx);
             s.imageRes.Reset();
+            s.feedDrawn = false;
             ++s.generation;
         };
         if (source != s.source) {
@@ -490,6 +494,8 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
     // 4. Camera feeds: render at most kMaxFeedsPerFrame per frame, round robin over the rest. Screens showing the same
     // camera at the same size are one feed: it renders once and the others copy its texture (a stage's two jumbotrons
     // on one camera cost one scene render), so the budget counts distinct cameras.
+    // A live feed is skipped while it is not due: its own "fps" on the song clock, a low rate while only its light
+    // or another feed's picture shows it, nothing at all while nobody can see it. A skipped feed keeps its last picture.
     {
         struct FeedGroup { std::vector<size_t> screens; };
         std::vector<FeedGroup> groups;
@@ -514,12 +520,46 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
             group->screens.push_back(i);
         }
         if (!groups.empty()) {
-            const uint32_t count = std::min<uint32_t>((uint32_t)groups.size(), kMaxFeedsPerFrame);
-            for (uint32_t f = 0; f < count; ++f) {
-                const FeedGroup& group = groups[(impl.feedCursor + f) % groups.size()];
+            const auto inView = [&](size_t i) {
+                if (viewer.offscreenSeen) return true;
+                const Impl::Slot& s = impl.slots[i];
+                for (const GpuModel* m : view.models)
+                    if (m && m->Uid() == s.modelUid)
+                        return std::any_of(s.materials.begin(), s.materials.end(),
+                                           [&](uint32_t mat) { return m->MaterialInView(mat, viewer.viewProj); });
+                return false;   // its part is not drawn
+            };
+            // A feed in view can show another feed's screen: the ones outside the view keep refreshing at the low rate.
+            bool feedShown = false;
+            for (const FeedGroup& g : groups)
+                feedShown = feedShown || std::any_of(g.screens.begin(), g.screens.end(), inView);
+            const auto due = [&](size_t i) {
+                const Impl::Slot& s = impl.slots[i];
+                if (view.videoExact || !s.feedDrawn) return true;
+                float fps = view.screens[i].fps;   // 0 = every frame
+                if (!inView(i)) {
+                    if (!viewer.offscreenLit && !feedShown) return false;
+                    fps = fps > 0.0f ? std::min(fps, kLightOnlyFeedFps) : kLightOnlyFeedFps;
+                }
+                // paused: every frame, so an edit shows at once
+                if (fps <= 0.0f || view.cameraCut || !view.timelinePlaying || view.sceneElapsed <= 0.0f) return true;
+                return std::floor((double)view.sceneTime * fps) != std::floor(s.feedTime * fps);
+            };
+            const size_t start = impl.feedCursor % groups.size();
+            uint32_t f = 0;   // feeds rendered this frame
+            for (size_t g = 0; g < groups.size() && f < kMaxFeedsPerFrame; ++g) {
+                const size_t at = (start + g) % groups.size();
+                const FeedGroup& group = groups[at];
+                if (std::none_of(group.screens.begin(), group.screens.end(), due)) continue;
+                const uint32_t feedIndex = f++;
+                impl.feedCursor = (uint32_t)((at + 1) % groups.size());
                 Impl::Slot& s = impl.slots[group.screens.front()];
-                if (!renderFeed(f, view.screens[group.screens.front()], s.tex)) continue;
+                if (!renderFeed(feedIndex, view.screens[group.screens.front()], s.tex)) continue;
                 s.tex.state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+                for (size_t i : group.screens) {
+                    impl.slots[i].feedDrawn = true;
+                    impl.slots[i].feedTime = view.sceneTime;
+                }
                 for (size_t c = 1; c < group.screens.size(); ++c) {
                     Impl::Slot& other = impl.slots[group.screens[c]];
                     s.tex.Transition(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -529,7 +569,6 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
                     s.tex.Transition(cmd, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
                 }
             }
-            impl.feedCursor = (impl.feedCursor + count) % (uint32_t)groups.size();
         }
     }
 

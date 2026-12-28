@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <semaphore>
 #include <thread>
 
 namespace mmdx {
@@ -183,7 +184,7 @@ bool Renderer::Initialize(Dx12Context& ctx, const std::filesystem::path& shaderD
     if (!mirrorTransient_.Create(ctx, kCbSlots * kMaxMirrorPlanes)) return false;
 
     passes_.clear();
-    passes_.push_back(std::make_unique<ShadowPass>());
+    passes_.push_back(std::make_unique<ShadowPass>());   // stays first: feedShadows_
     // M5a: the MMD-style self-shadow map (before ScenePass so object_ss draws see it) then the offscreen scene
     // renders. Both skip entirely when no effect needs them (byte-identical frame).
     passes_.push_back(std::make_unique<MmeShadowPass>());
@@ -621,6 +622,16 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
     // S8b: the feed's own slot copies the frame's screen-light table (an LED wall inside a feed is a rare recursion the
     // screen itself does not render; the table is the frame's, the same as the gobos)
     sc.screenLightParams = {-1.0f, 0.0f, -1.0f, 0.0f};
+    // The feed's sun comes from the cascades on every path: sunlight goes through glass there too (the traced paths
+    // leave the tint off in their own constants, and a glass dome would be an opaque caster).
+    if (targets_.sunTint && sc.sunShadowParams.w < 0.5f &&
+        SunCascadesWanted(settings_, view, RenderPath::Raster, false)) {
+        for (const GpuModel* m : view.models)
+            if (m && CastsSunTint(*m)) {
+                sc.sunShadowParams.w = 1.0f + (float)targets_.sunTintSrv;
+                break;
+            }
+    }
     memcpy(sceneCbMapped_ + (size_t)cbSlot * kSceneCbSize, &sc, sizeof(sc));
 
     // The feed reads the frame's lights + shadow maps: its own slot in the light buffer is a copy of the frame's.
@@ -643,6 +654,21 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
     feedSettings.mmeEffects.clear();
     // The feed's own draw calls must not distort the frame's stats.
     const RenderStats savedStats = stats_;
+    if (!feedShadows_) {
+        feedShadows_ = true;
+        stats_.drawCalls = 0;
+        // the frame's maps: the feed's constants carry the frame's shadow matrices and slice counts
+        PassContext spc{*ctx_, cmd, view, settings_, targets_, stats_, feedTransient_,
+                        sceneCb_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kSceneCbSize,
+                        lightBuf_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kLightBytes,
+                        ctx_->FrameNumber(), false, false, &builtin_, EffectivePath(), nullptr, nullptr,
+                        0.0f, 0.0f, frameTimeMs_};
+        spc.sceneConstantsCpu = &sc;
+        spc.spotSlices = &spotSlices_;
+        spc.sunCascades = true;
+        passes_[0]->Execute(spc);   // ShadowPass
+        feedShadowDraws_ = stats_.drawCalls;
+    }
     PassContext pc{*ctx_, cmd, view, feedSettings, targets_, stats_, feedTransient_,
                    sceneCb_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kSceneCbSize,
                    lightBuf_->GetGPUVirtualAddress() + (uint64_t)cbSlot * kLightBytes,
@@ -669,16 +695,26 @@ bool Renderer::RenderScreenFeed(ID3D12GraphicsCommandList* cmd, const FrameView&
 }
 
 void Renderer::UpdateStageScreens(ID3D12GraphicsCommandList* cmd, const FrameView& view, const SceneConstants& baseSc) {
+    feedShadows_ = false;
     if (!stageScreens_) return;
     if (view.screens.empty()) {
         // no screens this frame: whatever was bound must go back to the models' own textures
-        stageScreens_->Render(*ctx_, cmd, view, {}, temporalIndex_);
+        stageScreens_->Render(*ctx_, cmd, view, {}, {}, temporalIndex_);
         return;
     }
     const auto renderFeed = [&](uint32_t feedIndex, const ScreenView& screen, Texture& target) {
         return RenderScreenFeed(cmd, view, screen, target, feedIndex, baseSc);
     };
-    stageScreens_->Render(*ctx_, cmd, view, renderFeed, temporalIndex_);
+    // Who can see a screen that is outside the camera's view: traced rays, planar mirrors and glass, the extra views.
+    StageScreens::FeedViewer viewer;
+    viewer.viewProj = baseSc.viewProjNoJitter;
+    viewer.offscreenSeen = EffectivePath() != RenderPath::Raster || !view.extraViews.empty() ||
+                           std::any_of(view.models.begin(), view.models.end(), [](const GpuModel* m) {
+                               return m && std::any_of(m->MirrorPlanes().begin(), m->MirrorPlanes().end(),
+                                                       [&](const MirrorPlane& p) { return m->MirrorPlaneActive(p); });
+                           });
+    viewer.offscreenLit = settings_.screenLights;
+    stageScreens_->Render(*ctx_, cmd, view, renderFeed, viewer, temporalIndex_);
 }
 
 // S8b: this frame's screen lights. A screen light is the rectangle a stage screen's material fits (GpuModel::ScreenRect,
@@ -1651,50 +1687,78 @@ bool Renderer::FillGoboTable(Dx12Context& ctx, const LightParams& light, GpuGobo
 // S9b-3: the Sky light's image (render/SkyMap.h). One decode + upload per (path, encoding), kept for the renderer's
 // lifetime: a sky map is a single texture, so unlike the gobos there is no per-frame used list to free. A failed file is
 // remembered (failed = true): one [W] per broken file, then the procedural sky draws as if no image were set.
+Renderer::SkyMapGpu Renderer::LoadSkyMapGpu(const std::string& path, int encoding) const {
+    SkyMapGpu map;
+    map.failed = true;
+    std::vector<uint16_t> halves;
+    std::string error;
+    const auto start = std::chrono::steady_clock::now();
+    if (!LoadSkyMap(Utf8ToPath(path), encoding, halves, map.width, map.height, map.avg, &error)) {
+        LOG_WARN("sky map %s: %s (the sky draws procedurally)", path.c_str(),
+                 error.empty() ? "cannot decode the image" : error.c_str());
+        return map;
+    }
+    UploadBatch batch(*ctx_);
+    map.res = batch.CreateTextureRaw(halves.data(), map.width, map.height, 8, DXGI_FORMAT_R16G16B16A16_FLOAT, L"skyMap");
+    batch.Submit();
+    if (!map.res) {
+        LOG_WARN("sky map %s: texture upload failed (the sky draws procedurally)", path.c_str());
+        return map;
+    }
+    map.srv = ctx_->SrvHeap().Allocate(1);
+    if (map.srv == DescriptorHeap::kInvalid) {
+        LOG_WARN("sky map %s: no free descriptor (the sky draws procedurally)", path.c_str());
+        map.res.Reset();
+        return map;
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    ctx_->Device()->CreateShaderResourceView(map.res.Get(), &srv, ctx_->SrvHeap().Cpu(map.srv));
+    map.failed = false;
+    LOG_INFO("SKYMAP %s %ux%u enc=%d (%.0f ms)", path.c_str(), map.width, map.height, encoding,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    return map;
+}
+
+namespace {
+std::string SkyMapKey(const std::string& path, int encoding) { return path + "|" + std::to_string(encoding); }
+std::counting_semaphore<2> g_skyMapSlots(2);   // a 4096 px panorama needs about 200 MB while it is decoded
+} // namespace
+
+void Renderer::PrepareSkyMap(const std::string& path, int encoding) {
+    const std::string key = SkyMapKey(path, encoding);
+    if (!ctx_ || path.empty() || skyMaps_.count(key) || skyMapJobs_.count(key)) return;
+    skyMapJobs_.emplace(key, std::async(std::launch::async, [this, path, encoding] {
+        g_skyMapSlots.acquire();
+        SkyMapGpu map = LoadSkyMapGpu(path, encoding);
+        g_skyMapSlots.release();
+        return map;
+    }));
+}
+
 const Renderer::SkyMapGpu* Renderer::EnsureSkyMap(const LightParams& light) {
     if (light.skyMap.empty()) return nullptr;
-    const std::string key = light.skyMap + "|" + std::to_string(light.skyMapEncoding);
+    const std::string key = SkyMapKey(light.skyMap, light.skyMapEncoding);
     auto it = skyMaps_.find(key);
     if (it == skyMaps_.end()) {
+        // A prepared image that is not ready is waited for, never replaced by another sky: a video frame must not
+        // depend on how fast the decode was.
+        const auto job = skyMapJobs_.find(key);
         SkyMapGpu map;
-        std::vector<uint16_t> halves;
-        std::string error;
-        if (!LoadSkyMap(Utf8ToPath(light.skyMap), light.skyMapEncoding, halves, map.width, map.height, map.avg,
-                        &error)) {
-            LOG_WARN("sky map %s: %s (the sky draws procedurally)", light.skyMap.c_str(),
-                     error.empty() ? "cannot decode the image" : error.c_str());
-            map.failed = true;
+        if (job != skyMapJobs_.end()) {
+            map = job->second.get();
+            skyMapJobs_.erase(job);
         } else {
-            UploadBatch batch(*ctx_);
-            map.res = batch.CreateTextureRaw(halves.data(), map.width, map.height, 8, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                             L"skyMap");
-            batch.Submit();
-            if (!map.res) {
-                LOG_WARN("sky map %s: texture upload failed (the sky draws procedurally)", light.skyMap.c_str());
-                map.failed = true;
-            } else {
-                map.srv = ctx_->SrvHeap().Allocate(1);
-                if (map.srv == DescriptorHeap::kInvalid) {
-                    LOG_WARN("sky map %s: no free descriptor (the sky draws procedurally)", light.skyMap.c_str());
-                    map.res.Reset();
-                    map.failed = true;
-                } else {
-                    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-                    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-                    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                    srv.Texture2D.MipLevels = 1;
-                    ctx_->Device()->CreateShaderResourceView(map.res.Get(), &srv, ctx_->SrvHeap().Cpu(map.srv));
-                    LOG_INFO("SKYMAP %s %ux%u enc=%d", light.skyMap.c_str(), map.width, map.height,
-                             light.skyMapEncoding);
-                }
-            }
+            map = LoadSkyMapGpu(light.skyMap, light.skyMapEncoding);
         }
         it = skyMaps_.emplace(key, std::move(map)).first;
     }
     if (it->second.failed || it->second.srv == DescriptorHeap::kInvalid) return nullptr;
     return &it->second;
-} 
+}
 
 // S8a: the emissive-triangle pick table of the last RtScene build. Per geometry (index = geometry id) the material's
 // rest-pose triangles are appended with weight = rest-pose area x EmitEstimate, and the running sum is normalised into an
@@ -2169,11 +2233,15 @@ void Renderer::RecordScene(ID3D12GraphicsCommandList* cmd, const FrameView& view
     }
 
     if (offscreen) {
-        for (auto& pass : passes_) pass->Execute(pc);
+        for (size_t i = feedShadows_ ? 1 : 0; i < passes_.size(); ++i) passes_[i]->Execute(pc);
     } else {
         passTimer_.Begin(*ctx_, ctx_->FrameSlot(), passes_.size());
         for (uint32_t i = 0; i < passes_.size(); ++i) {
             passTimer_.Mark(cmd, i);
+            if (i == 0 && feedShadows_) {   // ShadowPass ran before the camera feeds
+                stats_.drawCalls += feedShadowDraws_;
+                continue;
+            }
             passes_[i]->Execute(pc);
         }
         passTimer_.Mark(cmd, (uint32_t)passes_.size());
@@ -2945,7 +3013,9 @@ void Renderer::Shutdown() {
     goboBuf_.Reset();
     gobos_.clear();
     goboTable_.clear();
-    // S9b-3: the sky map textures and their SRVs
+    // S9b-3: the sky map textures and their SRVs (the prepared ones finish first: they use the device)
+    for (auto& [key, job] : skyMapJobs_) skyMaps_.emplace(key, job.get());
+    skyMapJobs_.clear();
     if (ctx_) {
         for (auto& [key, m] : skyMaps_)
             if (m.srv != DescriptorHeap::kInvalid) ctx_->SrvHeap().Free(m.srv, 1);

@@ -392,8 +392,9 @@ StageTargetSpec::ValueType LightFieldType(const std::string& field) {
         {"sky.ground", StageTargetSpec::ValueType::Color},
         // the ambient light's gradient (sky.ground is its ground too)
         {"sky.zenith", StageTargetSpec::ValueType::Color}, {"sky.horizon", StageTargetSpec::ValueType::Color},
-        // S9b-3: the sky light's image: rotation degrees and radiance scale (the file / encoding / mirror are base
-        // values, like the gobo's file)
+        // S9b-3: the sky light's image: the file (an enum param's option = a path in the stage folder, "" = no image),
+        // rotation degrees and radiance scale (the encoding / mirror are base values)
+        {"sky.map", StageTargetSpec::ValueType::String},
         {"sky.mapRotation", StageTargetSpec::ValueType::Float}, {"sky.mapIntensity", StageTargetSpec::ValueType::Float},
         // S9b-4: the physical sky's cloud layer (coverage / opacity / softness 0..1, height and noise size in km, wind
         // direction in degrees and speed in m/s)
@@ -415,6 +416,7 @@ StageTargetSpec::ValueType MaterialFieldType(const std::string& field) {
         {"ior", StageTargetSpec::ValueType::Float},          {"alpha", StageTargetSpec::ValueType::Float},
         {"mirror", StageTargetSpec::ValueType::Bool},        {"screen", StageTargetSpec::ValueType::String},
         {"castShadow", StageTargetSpec::ValueType::Bool},    {"receiveShadow", StageTargetSpec::ValueType::Bool},
+        {"depthWrite", StageTargetSpec::ValueType::Bool},
     };
     for (const auto& f : kFields)
         if (field == f.name) return f.type;
@@ -450,6 +452,20 @@ StageTargetSpec::ValueType EnvironmentFieldType(const std::string& field) {
 }
 
 } // namespace
+
+std::vector<std::string> StageSkyMapOptions(const StageManifest& manifest, const std::string& light) {
+    std::vector<std::string> files;
+    for (const StageBinding& b : manifest.bindings) {
+        const StageTargetSpec spec = ResolveStageTarget(manifest, b.target);
+        if (!spec.ok || spec.field != "sky.map" || spec.owner != light) continue;
+        const StageParam* param = manifest.FindParam(b.param);
+        if (!param || param->type != StageParamType::Enum) continue;
+        for (const StageParamOption& o : param->options)
+            if (!o.value.empty() && std::find(files.begin(), files.end(), o.value) == files.end())
+                files.push_back(o.value);
+    }
+    return files;
+}
 
 StageTargetSpec ResolveStageTarget(const StageManifest& manifest, const std::string& target) {
     StageTargetSpec spec;
@@ -492,8 +508,13 @@ StageTargetSpec ResolveStageTarget(const StageManifest& manifest, const std::str
             spec.error = "unknown light field \"" + field + "\"";
             return spec;
         }
-        if (!manifest.FindLight(lightOwner)) {
+        const studio::SceneLight* light = manifest.FindLight(lightOwner);
+        if (!light) {
             spec.error = "no light named \"" + lightOwner + "\"";
+            return spec;
+        }
+        if (lightField == "sky.map" && light->kind != studio::LightKind::Sky) {
+            spec.error = "\"sky.map\" needs a sky light, \"" + lightOwner + "\" is not one";
             return spec;
         }
         spec.owner = lightOwner;
@@ -798,6 +819,7 @@ void ParseMaterials(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) 
         readB("mirror", rule.mirror);
         readB("castShadow", rule.castShadow);
         readB("receiveShadow", rule.receiveShadow);
+        readB("depthWrite", rule.depthWrite);
         if (const auto it = m.find("screen"); it != m.end()) {
             if (it->is_string()) rule.screen = it->get<std::string>();
             else ctx.Add("materials: " + rule.match + ": \"screen\" is not a string");
@@ -925,6 +947,11 @@ void ParseScreens(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
         screen.height = (uint32_t)std::max(1, ReadInt(s, "height", (int)screen.height));
         screen.brightness = (float)ReadDouble(s, "brightness", screen.brightness);
         screen.emitLight = ReadBool(s, "emitLight", screen.emitLight);
+        if (const auto it = s.find("fps"); it != s.end()) {
+            const float fps = it->is_number() ? it->get<float>() : 0.0f;
+            if (std::isfinite(fps) && fps > 0.0f) screen.fps = fps;
+            else ctx.Add("screens: " + screen.id + ": \"fps\" must be a number above 0 (leave it out for every frame)");
+        }
         out.screens.push_back(std::move(screen));
     }
 }
@@ -1087,13 +1114,16 @@ void ParseParams(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) {
         if (const nlohmann::json* opts = ArrayAt(p, "options")) {
             for (const auto& o : *opts) {
                 StageParamOption opt;
+                bool given = o.is_string();   // an explicit "" is a value (no sky image), a missing one is not
                 if (o.is_string()) {
                     opt.value = o.get<std::string>();
                 } else if (o.is_object()) {
+                    const auto v = o.find("value");
+                    given = v != o.end() && v->is_string();
                     opt.value = ReadString(o, "value");
                     opt.label = Text(o, "label");
                 }
-                if (opt.value.empty()) {
+                if (!given) {
                     ctx.Add("params: " + param.key + ": an option has no \"value\"");
                     continue;
                 }
@@ -1489,7 +1519,8 @@ std::vector<std::string> ValidateStageManifest(const StageManifest& manifest) {
         if (const auto& screen = r.screen; screen && !manifest.FindScreen(*screen))
             err("materials: " + r.match + ": unknown screen \"" + *screen + "\"");
         if (!r.baseColor && !r.roughness && !r.metallic && !r.emissive && !r.emissiveStrength && !r.transmission &&
-            !r.ior && !r.alpha && !r.mirror && !r.screen && !r.castShadow && !r.receiveShadow)
+            !r.ior && !r.alpha && !r.mirror && !r.screen && !r.castShadow && !r.receiveShadow &&
+            !r.depthWrite)
             err("materials: " + r.match + ": no override values");
     }
 
@@ -1628,6 +1659,12 @@ std::vector<std::string> ValidateStageManifest(const StageManifest& manifest) {
             std::set<std::string> values;
             for (const auto& o : p.options)
                 if (!values.insert(o.value).second) err("params: " + p.key + ": repeated option \"" + o.value + "\"");
+            if (values.count("")) {
+                const bool sky = std::any_of(manifest.bindings.begin(), manifest.bindings.end(), [&](const StageBinding& b) {
+                    return b.param == p.key && ResolveStageTarget(manifest, b.target).field == "sky.map";
+                });
+                if (!sky) err("params: " + p.key + ": an empty option needs a \"sky.map\" binding (it means no image)");
+            }
         }
         if (p.type == StageParamType::Color && !p.options.empty())
             err("params: " + p.key + ": a color param cannot have options");
@@ -1655,6 +1692,10 @@ std::vector<std::string> ValidateStageManifest(const StageManifest& manifest) {
         }
         std::string why;
         if (!BindingTypesFit(param->type, spec.type, why)) err(at + why);
+        else if (spec.field == "sky.map") {
+            for (const StageParamOption& o : param->options)
+                if (!o.value.empty() && !SafeRelativeFile(o.value, why)) err(at + "\"" + o.value + "\": " + why);
+        }
         if (!b.gain.empty()) {
             const StageParam* gain = manifest.FindParam(b.gain);
             if (!gain) err(at + "unknown gain param \"" + b.gain + "\"");

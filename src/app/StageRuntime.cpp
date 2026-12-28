@@ -45,6 +45,7 @@ uint64_t HashMaterialRules(const std::vector<StageMaterialRule>& rules) {
         if (r.mirror) h = HashMix(h, *r.mirror ? 13u : 17u);
         if (r.castShadow) h = HashMix(h, *r.castShadow ? 3u : 5u);
         if (r.receiveShadow) h = HashMix(h, *r.receiveShadow ? 7u : 11u);
+        if (r.depthWrite) h = HashMix(h, *r.depthWrite ? 19u : 23u);
     }
     return h ? h : 1u;
 }
@@ -85,7 +86,8 @@ bool ApplyStageLightField(studio::SceneLight& l, const std::string& field, const
     if (field == "sky.horizon") { l.skyHorizon = vec; return true; }
     if (field == "sky.intensity") { l.v.skyIntensity = std::max(0.0f, v.AsNumber()); return true; }
     if (field == "sky.sunIntensity") { l.v.skySunIntensity = std::max(0.0f, v.AsNumber()); return true; }
-    // S9b-3: the sky image's values (the file / encoding / mirror are not bound, as the gobo's)
+    // S9b-3: the sky image (the encoding / mirror are not bound). The file stays stage-relative here, as in a manifest.
+    if (field == "sky.map") { l.skyMap = v.text; return true; }
     if (field == "sky.mapRotation") { l.v.skyMapRotationDeg = v.AsNumber(); return true; }
     if (field == "sky.mapIntensity") { l.v.skyMapIntensity = std::max(0.0f, v.AsNumber()); return true; }
     // S9b-4: the cloud layer on the physical sky
@@ -117,7 +119,7 @@ void ApplyStageMaterialList(GpuModel& gpu, int part, const StageMaterialBinding&
     for (size_t m = 0; m < materialCount; ++m) {
         const StageMaterialRule v = StageEffectiveMaterialValues(rules, binding, m);
         if (!(v.baseColor || v.roughness || v.metallic || v.emissive || v.emissiveStrength || v.transmission || v.ior ||
-              v.alpha || v.mirror || v.castShadow || v.receiveShadow))
+              v.alpha || v.mirror || v.castShadow || v.receiveShadow || v.depthWrite))
             continue;
         PbrOverride o;
         o.material = m;
@@ -138,6 +140,7 @@ void ApplyStageMaterialList(GpuModel& gpu, int part, const StageMaterialBinding&
         if (v.mirror) o.mirror = *v.mirror;
         if (v.castShadow) o.castShadow = *v.castShadow;
         if (v.receiveShadow) o.receiveShadow = *v.receiveShadow;
+        if (v.depthWrite) o.depthWrite = *v.depthWrite;
         list.push_back(std::move(o));
     }
     // one version per part (the values differ per material): the rule hash mixed with the part index
@@ -282,6 +285,7 @@ std::vector<StageScreenState> ResolveStageScreens(const StageManifest& manifest,
         st.width = s.width;
         st.height = s.height;
         st.brightness = s.brightness;
+        st.fps = s.fps;
         st.enabled = true;
         out.push_back(std::move(st));
     }
@@ -441,6 +445,31 @@ DirectX::XMFLOAT4X4 StageSocketMatrix(const StageSocket& socket, const DirectX::
 
 } // namespace
 
+std::vector<StageSkyImage> StageSkyImages(const StageManifest& manifest, const std::string& variant) {
+    std::vector<StageSkyImage> out;
+    for (const studio::SceneLight& l : manifest.lights) {
+        if (l.kind != studio::LightKind::Sky) continue;
+        std::vector<std::string> files = StageSkyMapOptions(manifest, l.name);
+        if (files.empty()) continue;
+        // the image the scene starts with is decoded first
+        for (const StageAssignment& a : EvaluateStage(manifest, variant, StageParamValues{}, 0.0).targets) {
+            const StageTargetSpec spec = ResolveStageTarget(manifest, a.target);
+            if (!spec.ok || spec.field != "sky.map" || spec.owner != l.name) continue;
+            const auto it = std::find(files.begin(), files.end(), a.value.text);
+            if (it != files.end()) std::rotate(files.begin(), it, it + 1);
+        }
+        studio::SkyMapEncoding enc = studio::SkyMapEncoding::Auto;
+        studio::ParseSkyMapEncoding(l.skyMapEncoding, enc);
+        for (const std::string& f : files) out.push_back({PathToUtf8(manifest.dir / Utf8ToPath(f)), (int)enc});
+    }
+    return out;
+}
+
+bool StageHasWorldPacks(const StageManifest& manifest) {
+    return std::any_of(manifest.packs.begin(), manifest.packs.end(),
+                       [](const StagePackRef& p) { return p.role == StagePackRole::World; });
+}
+
 void AppendStageWorldPacks(const StageManifest& manifest, const std::vector<StagePackState>& packs, double time,
                            bool exact, const std::shared_ptr<const WorldColliderTrack>& colliders, uint32_t uidBase,
                            const std::function<bool(const std::string& node, DirectX::XMFLOAT4X4& out)>& resolveNode,
@@ -529,6 +558,7 @@ std::vector<ScreenView> BuildStageScreenViews(
             sv.width = st.width;
             sv.height = st.height;
             sv.brightness = st.brightness;
+            sv.fps = st.fps;
             sv.enabled = st.enabled;
             sv.camera = camera;
             sv.pack = st.pack;

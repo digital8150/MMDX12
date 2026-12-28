@@ -203,6 +203,9 @@ bool PtPbrIsTransmissive(PtPbrSurface p) { return p.transmission > 0.0; }
 
 // One crossing of a transmissive interface. `faceN` faces the incoming ray, `backFace` = the ray hit the mesh's back
 // face (it travels inside the body), `chord` = the distance travelled since the previous vertex (for absorption).
+// A smooth thin pane reflects by the shading normal (like GlassReflection in mmd.hlsl), so a curved one shows one
+// continuous image instead of a piece per triangle. A volume keeps the triangle's own normal at every crossing: cut
+// glass keeps its facets (GlassRefraction in mmd.hlsl does the same).
 PtPbrTransmission PtPbrTransmit(PtPbrSurface p, float3 dir, float3 faceN, bool backFace, float chord, float2 u) {
     PtPbrTransmission r;
     r.inside = backFace;
@@ -215,7 +218,15 @@ PtPbrTransmission PtPbrTransmit(PtPbrSurface p, float3 dir, float3 faceN, bool b
         float3 H = PtPbrSampleMicrofacetNormal(p, -dir, u);
         if (dot(H, N) > 0.0) N = H;
     }
+    const bool curved = thin && !rough;
+    if (curved) N = dot(p.N, faceN) < 0.0 ? -p.N : p.N;
     r.dir = DielectricScatter(dir, N, backFace && !thin, p.ior, thin, u.x, r.refracted);
+    if (curved && !r.refracted) {
+        // at a grazing angle the shading normal can send the reflection through the triangle: keep it just above. (A
+        // switch to the face normal here would bring the pieces back along the silhouette.)
+        const float up = dot(r.dir, faceN);
+        if (up < 1e-3) r.dir = normalize(r.dir + faceN * (1e-3 - up));
+    }
     if (rough && thin && r.refracted) {
         // A thin-walled rough pane has no exit crossing to bend back at: the entry refraction alone (a small angular
         // spread that grows with roughness, the standard thin-slab approximation) blurs what is seen through it.

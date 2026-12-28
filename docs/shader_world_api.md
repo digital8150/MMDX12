@@ -321,7 +321,7 @@ struct PackParticleShadeIn {
     the sun reaches a pack behind it at full strength and uncoloured.
   - `PackSunLight(posWorld)`, `PackPunctualCount()`, `PackPunctualLight(i, posWorld)` (`world.lights`): The scene's
     direct lights as `PackLightSample { L, radiance }`, where `radiance` already includes colour, intensity, distance
-    falloff, spot cone and visibility (see §6.5).
+    falloff, spot cone, gobo and visibility (see §6.5).
   - `PackDirectDiffuse(pos, n)`, `PackDirectThin(pos, n, viewDir, transmission)` (`world.lights`): Lambert and
     two-sided thin-sheet direct lighting from the sun and every punctual light (see §6.5).
 - **Audio** (`inputs.audio`, `shaders/pack_inputs.hlsli`; the same values surface / effect packs read, from the
@@ -437,6 +437,15 @@ depth write off, a slope-scaled depth bias towards the camera (standard Z: negat
 untouched (independent blend). The host lights the overlay like an opaque surface (sun + shadow, hemisphere, the
 scene's spots / points): output = `lit * alpha + emission`.
 
+In **offline GI** the hemisphere is replaced by the traced ambient light of the surface below: its bounced light, plus
+the sky it can see. A white overlay then matches a white floor next to it, so do not add emission to make up for a dark
+ambient there. Limits:
+- A stage with a sky (Physical Sky or a sky image) needs `world.lights` in the pack: the visible sky is measured with
+  rays. Without it the overlay keeps the hemisphere.
+- Light that comes straight from screens and glowing materials is not included.
+- The hemisphere also stays where the surface below is not covered (glass, a layer far above the floor, or a render
+  without the GI prepass). Other world surfaces, particles and `PackHemiAmbient` itself do not change.
+
 Keep an overlay a couple of centimetres above the ground (e.g. `0.02`): `PackGroundHeight` is conservative (the
 top-most surface of the 3 x 3 ground texels around the point, ~0.85 world units each on a large stage), but a layer of
 a few millimetres still sinks under a sloped floor at grazing angles.
@@ -445,19 +454,20 @@ a few millimetres still sinks under a sloped floor at grazing angles.
 
 A pack that requires `world.lights` can light its particles and surfaces with the same sun and punctual lights as the
 lit scene. The capability adds `PackLightSample` and the sampling / shading helpers listed in §4; a pack without it
-compiles and renders exactly as before (the sprite / surface lighting stays the old fixed sun + hemisphere, and the
-particle pipeline keeps its old root signature and bindings).
+compiles and renders exactly as before (the sprite / surface lighting stays the old fixed sun + hemisphere).
 
 ```hlsl
 struct PackLightSample {
     float3 L;         // unit vector toward the light
-    float3 radiance;  // colour x intensity x falloff x spot cone x visibility (0 when the light does not reach)
+    float3 radiance;  // colour x intensity x falloff x spot cone x gobo x visibility (0 when the light does not reach)
 };
 ```
 
 - `PackSunLight(posWorld)` returns the scene's sun, or radiance 0 when the scene has no sun. `L` is `PackSunDir()`.
 - `PackPunctualCount()` / `PackPunctualLight(i, posWorld)` return the scene's spots and points (the same lights, range
-  falloff and area / spot terms the stage floor uses). The index order is the scene's light order, up to 256 lights
+  falloff and area / spot terms the stage floor uses). A spot's gobo (docs/stage_format.md "`gobo`") is part of
+  `radiance`, with its colour, rotation and focus, so its pattern runs on from the stage floor over the pack's surface;
+  the host's own lighting of a world surface has it too, with or without this capability (3.6.0). The index order is the scene's light order, up to 256 lights
   (`Renderer::kMaxPunctualLights`; S7a).
 - `PackDirectDiffuse(pos, n)` sums `radiance * saturate(dot(n, L))` over the sun and every punctual light.
 - `PackDirectThin(pos, n, viewDir, transmission)` is for two-sided sheets (leaves, petals, paper, fabric). It flips

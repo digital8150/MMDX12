@@ -98,7 +98,8 @@ struct WorldCbData {
     // x: 0 = the field's extent, 1 = camera-centred, y: the camera radius (world units), z: 1 = above the ground
     XMFLOAT4 surfaceParams;
     // Offline GI: this iteration's view-projection (shutter-time camera + thin-lens shear, as the outline layer), so
-    // world surfaces / particles take the renderer's DoF and motion blur; offlineParams.x = 1 when set.
+    // world surfaces / particles take the renderer's DoF and motion blur; offlineParams.x = 1 when set, yzw = the irradiance cache
+    // (OfflineCache: 1 + the SRV index of the irradiance / the geometry, 0 = none; the grid stride).
     XMFLOAT4X4 offlineViewProj;
     XMFLOAT4 offlineParams;
     // Drawn particles (the fixed-step simulation is interpolated): x: the interpolation factor a = 1 - (simTime -
@@ -158,7 +159,7 @@ struct WorldPass::Impl {
     ComPtr<ID3D12RootSignature> particleComputeRootSig;
     ComPtr<ID3D12RootSignature> fieldComputeRootSig;
     ComPtr<ID3D12RootSignature> graphicsRootSig;
-    // world.lights packs: the same signature plus the ray-query bindings (TLAS, geometry table, bindless heap, s4).
+    // world.lights packs: the same signature plus the ray-query bindings (TLAS, geometry table).
     // Non-lights packs keep graphicsRootSig, so their PSOs are exactly as before.
     ComPtr<ID3D12RootSignature> graphicsRootSigLights;
 
@@ -221,10 +222,12 @@ struct WorldPass::Impl {
             ComPtr<ID3D12PipelineState> psoDrawOffline;
             ComPtr<ID3D12PipelineState> psoDrawOverlay;         // "blend": "overlay"
             ComPtr<ID3D12PipelineState> psoDrawOfflineOverlay;
+            ComPtr<ID3D12PipelineState> psoDrawLayerOverlay;    // the same into the path tracer's outline layer
             ComPtr<ID3D12PipelineState> psoDrawRt;               // world.lights: ray-query shadow path
             ComPtr<ID3D12PipelineState> psoDrawOfflineRt;
             ComPtr<ID3D12PipelineState> psoDrawRtOverlay;
             ComPtr<ID3D12PipelineState> psoDrawOfflineRtOverlay;
+            ComPtr<ID3D12PipelineState> psoDrawLayerRtOverlay;
         };
         std::vector<SurfacePso> surfaces;
     };
@@ -313,6 +316,7 @@ struct WorldPass::Impl {
     uint32_t groundSrv = DescriptorHeap::kInvalid;
     // DrawOffline's iteration camera (see WorldCbData::offlineViewProj)
     XMFLOAT4X4 offlineVp{};
+    XMFLOAT3 offlineCache{};          // offlineParams.yzw of this DrawOffline
     bool offlineVpSet = false;        // the depth map's SRV (t19 space0)
     Texture groundFallback;                                // 1x1 R32_FLOAT, bound without a map
     uint32_t groundFallbackSrv = DescriptorHeap::kInvalid;
@@ -461,8 +465,9 @@ bool WorldPass::Impl::Init(Dx12Context& ctx, const std::filesystem::path& dir, u
         CD3DX12_DESCRIPTOR_RANGE pointShadowRange;
         pointShadowRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 18, 0); // t18 space0 PointShadowMap
 
-        // world.lights ray-query path: the TLAS, its geometry table, the bindless heap segments (the world registers
-        // of rt_common.hlsli RT_COMMON_ALT_SPACES: t20 / t21 space0, t0 space7 / space8).
+        // The bindless heap segments (t0 space7 / space8): every world draw reads the spot gobos through them.
+        // world.lights ray-query path: also the TLAS and its geometry table (the world registers of rt_common.hlsli
+        // RT_COMMON_ALT_SPACES: t20 / t21 space0).
         CD3DX12_DESCRIPTOR_RANGE texAll, bufAll;
         texAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 7, 0);
         bufAll.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 8, 0);
@@ -484,25 +489,23 @@ bool WorldPass::Impl::Init(Dx12Context& ctx, const std::filesystem::path& dir, u
             p[12].InitAsDescriptorTable(1, &pointShadowRange, D3D12_SHADER_VISIBILITY_PIXEL); // t18 space0
             p[13].InitAsConstants(1, 5, 0, D3D12_SHADER_VISIBILITY_PIXEL); // b5 world light flags
             p[14].InitAsDescriptorTable(1, &groundRange);     // t19 space0 GroundMap
+            p[15].InitAsDescriptorTable(1, &texAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space7 (gobos, RT alpha test)
+            p[16].InitAsDescriptorTable(1, &bufAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space8
             if (lights) {
-                p[15].InitAsShaderResourceView(20, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t20 space0 TLAS
-                p[16].InitAsShaderResourceView(21, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t21 space0 RtGeometry[]
-                p[17].InitAsDescriptorTable(1, &texAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space7
-                p[18].InitAsDescriptorTable(1, &bufAll, D3D12_SHADER_VISIBILITY_PIXEL);   // t0 space8
+                p[17].InitAsShaderResourceView(20, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t20 space0 TLAS
+                p[18].InitAsShaderResourceView(21, 0, D3D12_SHADER_VISIBILITY_PIXEL);   // t21 space0 RtGeometry[]
             }
 
             CD3DX12_STATIC_SAMPLER_DESC rsSamplers[5];
             for (int i = 0; i < 4; ++i) rsSamplers[i] = samplers[i];
-            if (lights) {
-                // rt_common.hlsli's gRtWrap (bindless texture sampling in the shadow ray's alpha test).
-                rsSamplers[4].Init(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                   D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0, 16,
-                                   D3D12_COMPARISON_FUNC_NEVER, D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK, 0.0f,
-                                   D3D12_FLOAT32_MAX, D3D12_SHADER_VISIBILITY_PIXEL);
-            }
+            // The bindless textures' sampler: the spot gobos, and rt_common.hlsli's gRtWrap (the shadow ray's alpha test).
+            rsSamplers[4].Init(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                               D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0, 16,
+                               D3D12_COMPARISON_FUNC_NEVER, D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK, 0.0f,
+                               D3D12_FLOAT32_MAX, D3D12_SHADER_VISIBILITY_PIXEL);
 
             CD3DX12_ROOT_SIGNATURE_DESC rs;
-            rs.Init(lights ? 19 : 15, p, lights ? 5 : 4, rsSamplers, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+            rs.Init(lights ? 19 : 17, p, 5, rsSamplers, D3D12_ROOT_SIGNATURE_FLAG_NONE);
             ComPtr<ID3DBlob> blob, err;
             if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err))) {
                 LOG_ERROR("WorldPass: failed to serialize the graphics root signature: %s",
@@ -1189,6 +1192,7 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
                 CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&sPipe.psoDraw)), "WorldPass: sPipe.psoDraw");
                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDrawDesc = pso;
                 D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDrawOverlayDesc{};
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC psoLayerOverlayDesc{};
                 bool haveOverlayDesc = false;
 
                 if (overlay) {
@@ -1215,6 +1219,15 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
                             "WorldPass: sPipe.psoDrawOverlay");
                     psoDrawOverlayDesc = pso;
                     haveOverlayDesc = true;
+                    // The path tracer draws the surfaces into the outline layer (cleared to 0), which is composited by
+                    // its alpha (pt_edge.hlsl): the coverage accumulates there, and the velocity is written because the
+                    // composite takes the layer's velocity where it covers most of the pixel.
+                    pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+                    pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                    pso.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                    CheckHr(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&sPipe.psoDrawLayerOverlay)),
+                            "WorldPass: sPipe.psoDrawLayerOverlay");
+                    psoLayerOverlayDesc = pso;
                     pso.RasterizerState.SlopeScaledDepthBias = 0.0f;
                     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
                     pso.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
@@ -1236,8 +1249,9 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
                     pso.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
                     pso.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
                     pso.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
-                    pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ZERO;
-                    pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+                    // the target is always the outline layer: its alpha is the coverage the composite uses
+                    pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+                    pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
                     pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
                     pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
                     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -1260,8 +1274,10 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
                     };
                     makeRt(psoDrawDesc, sPipe.psoDrawRt, "WorldPass: sPipe.psoDrawRt");
                     makeRt(psoOfflineDesc, sPipe.psoDrawOfflineRt, "WorldPass: sPipe.psoDrawOfflineRt");
-                    if (haveOverlayDesc)
+                    if (haveOverlayDesc) {
                         makeRt(psoDrawOverlayDesc, sPipe.psoDrawRtOverlay, "WorldPass: sPipe.psoDrawRtOverlay");
+                        makeRt(psoLayerOverlayDesc, sPipe.psoDrawLayerRtOverlay, "WorldPass: sPipe.psoDrawLayerRtOverlay");
+                    }
                     if (haveOfflineOverlayDesc)
                         makeRt(psoOfflineOverlayDesc, sPipe.psoDrawOfflineRtOverlay,
                                "WorldPass: sPipe.psoDrawOfflineRtOverlay");
@@ -1282,7 +1298,7 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
         }
         for (const auto& sp : pipes.surfaces) {
             ok = ok && sp.psoDrawRt && sp.psoDrawOfflineRt;
-            if (sp.psoDrawOverlay) ok = ok && sp.psoDrawRtOverlay;
+            if (sp.psoDrawOverlay) ok = ok && sp.psoDrawRtOverlay && sp.psoDrawLayerRtOverlay;
             if (sp.psoDrawOfflineOverlay) ok = ok && sp.psoDrawOfflineRtOverlay;
         }
         pipes.rtReady = ok;
@@ -1297,6 +1313,7 @@ WorldPass::Impl::PackPipelines* WorldPass::Impl::GetOrCompilePipelines(Dx12Conte
                 sp.psoDrawOfflineRt.Reset();
                 sp.psoDrawRtOverlay.Reset();
                 sp.psoDrawOfflineRtOverlay.Reset();
+                sp.psoDrawLayerRtOverlay.Reset();
             }
         }
     }
@@ -1860,7 +1877,7 @@ void WorldPass::Impl::DrawInstance(PassContext& pc, const WorldInstance& inst, c
         cb.particleParams = XMFLOAT4(interpA, frameDelta, stepDt, wrapSize > 0.0f ? 0.5f * wrapSize : 0.0f);
         if (offline && offlineVpSet) {
             cb.offlineViewProj = offlineVp;
-            cb.offlineParams = XMFLOAT4(1.0f, 0.0f, 0.0f, 0.0f);
+            cb.offlineParams = XMFLOAT4(1.0f, offlineCache.x, offlineCache.y, offlineCache.z);
         }
 
         const LightParams& lp = pc.view.light;
@@ -1901,29 +1918,33 @@ void WorldPass::Impl::DrawInstance(PassContext& pc, const WorldInstance& inst, c
     cmd->SetGraphicsRoot32BitConstant(13, lightFlags, 0);
     // The ground map (t19 space0): the depth map, or the 1x1 fallback when there is none.
     cmd->SetGraphicsRootDescriptorTable(14, GroundTable(ctx));
+    // The bindless heap: the spot gobos' table and textures.
+    const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
+    cmd->SetGraphicsRootDescriptorTable(15, heapBase);
+    cmd->SetGraphicsRootDescriptorTable(16, heapBase);
     if (useRt) {
-        // The ray-query bindings of graphicsRootSigLights (rt_common.hlsli): TLAS, geometry table, bindless heap.
-        cmd->SetGraphicsRootShaderResourceView(15, pc.rt->Tlas());
-        cmd->SetGraphicsRootShaderResourceView(16, pc.rt->Geometries());
-        const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
-        cmd->SetGraphicsRootDescriptorTable(17, heapBase);
-        cmd->SetGraphicsRootDescriptorTable(18, heapBase);
+        // The ray-query bindings of graphicsRootSigLights (rt_common.hlsli): TLAS, geometry table.
+        cmd->SetGraphicsRootShaderResourceView(17, pc.rt->Tlas());
+        cmd->SetGraphicsRootShaderResourceView(18, pc.rt->Geometries());
     }
 
     // 1. Draw Surfaces (opaque, depth write)
+    const bool ptLayer = !offline && pc.path == RenderPath::PathTraced;   // the target is the outline layer
     for (size_t si = 0; si < pack.world->surfaces.size(); ++si) {
         const auto& s = pack.world->surfaces[si];
         auto& sPipe = pipes.surfaces[si];
         const bool overlay = s.blend == PackWorldSurface::Blend::Overlay;
         ID3D12PipelineState* pso = nullptr;
         if (overlay)
-            pso = offline ? sPipe.psoDrawOfflineOverlay.Get() : sPipe.psoDrawOverlay.Get();
+            pso = offline ? sPipe.psoDrawOfflineOverlay.Get()
+                          : ptLayer ? sPipe.psoDrawLayerOverlay.Get() : sPipe.psoDrawOverlay.Get();
         else
             pso = offline ? sPipe.psoDrawOffline.Get() : sPipe.psoDraw.Get();
         if (useRt) {
             ID3D12PipelineState* rtPso = nullptr;
             if (overlay)
-                rtPso = offline ? sPipe.psoDrawOfflineRtOverlay.Get() : sPipe.psoDrawRtOverlay.Get();
+                rtPso = offline ? sPipe.psoDrawOfflineRtOverlay.Get()
+                                : ptLayer ? sPipe.psoDrawLayerRtOverlay.Get() : sPipe.psoDrawRtOverlay.Get();
             else
                 rtPso = offline ? sPipe.psoDrawOfflineRt.Get() : sPipe.psoDrawRt.Get();
             if (rtPso) pso = rtPso;
@@ -2125,12 +2146,12 @@ void WorldPass::Impl::DrawParticlesPost(PassContext& pc) {
         cmd->SetGraphicsRootDescriptorTable(12, pointShadowTable);
         cmd->SetGraphicsRoot32BitConstant(13, lightFlags, 0);
         cmd->SetGraphicsRootDescriptorTable(14, GroundTable(ctx));
+        const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
+        cmd->SetGraphicsRootDescriptorTable(15, heapBase);
+        cmd->SetGraphicsRootDescriptorTable(16, heapBase);
         if (useRt) {
-            cmd->SetGraphicsRootShaderResourceView(15, pc.rt->Tlas());
-            cmd->SetGraphicsRootShaderResourceView(16, pc.rt->Geometries());
-            const D3D12_GPU_DESCRIPTOR_HANDLE heapBase = ctx.SrvHeap().Gpu(0);
-            cmd->SetGraphicsRootDescriptorTable(17, heapBase);
-            cmd->SetGraphicsRootDescriptorTable(18, heapBase);
+            cmd->SetGraphicsRootShaderResourceView(17, pc.rt->Tlas());
+            cmd->SetGraphicsRootShaderResourceView(18, pc.rt->Geometries());
         }
 
         for (size_t pi = 0; pi < pack->world->particles.size(); ++pi) {
@@ -2309,10 +2330,20 @@ void WorldPass::Execute(PassContext& pc) {
 void WorldPass::DrawParticlesPost(PassContext& pc) { impl_->DrawParticlesPost(pc); }
 
 void WorldPass::DrawOffline(PassContext& pc, const Texture& edgeColorMsaa, const Texture& edgeDepthMsaa,
-                            const DirectX::XMFLOAT4X4* iterationViewProj) {
+                            const DirectX::XMFLOAT4X4* iterationViewProj, const OfflineCache& cache) {
     if (pc.view.worlds.empty()) return;
     impl_->offlineVpSet = iterationViewProj != nullptr;
     if (iterationViewProj) impl_->offlineVp = *iterationViewProj;
+    impl_->offlineCache = XMFLOAT3(0.0f, 0.0f, 0.0f);
+    if (cache.irradiance && cache.geometry) {
+        // read through the bindless table (world.hlsl OverlayTracedAmbient): 1 + the index in the shared heap
+        const D3D12_GPU_DESCRIPTOR_HANDLE table = pc.transient.SrvTable(pc.ctx, {cache.irradiance, cache.geometry});
+        const UINT inc = pc.ctx.Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (table.ptr) {
+            const float first = (float)((table.ptr - pc.ctx.SrvHeap().Gpu(0).ptr) / inc);
+            impl_->offlineCache = XMFLOAT3(first + 1.0f, first + 2.0f, cache.stride);
+        }
+    }
     ID3D12GraphicsCommandList* cmd = pc.cmd;
     Dx12Context& ctx = pc.ctx;
 

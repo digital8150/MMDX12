@@ -102,7 +102,8 @@ The MMDX effect ecosystem. Index: [CLAUDE.md](../../CLAUDE.md).
   after the composite into `lit` (`WorldParticlesPass`, soft depth fade; never in SSR / SSAO), PT / offline GI through the
   outline layer. Characters interact through a collider track (feet / toes / wrists, plus head / upper body / shoulders /
   lower body for packs that require `world.body`, 30 Hz, no physics; play mode builds
-  it once per scene: `WORLD colliders ready` log line). Play mode: `AppSettings::worldStack` (`--world id|none`, the 화면 효과
+  it once per scene and again 0.5 s after a character size change: `WORLD colliders ready` log line; built for the user's worlds and for a stage's bundled world
+  packs, `StageHasWorldPacks`; an offline render waits for it). Play mode: `AppSettings::worldStack` (`--world id|none`, the 화면 효과
   panel's 월드 이펙트 section, manager "월드에 추가"); studio: outliner 월드 entities with placement + keyable params
   (`RowKind::WorldParam`, saved in .mmdxproj). Surfaces also get the scene's spots / points + their soft / hard shadow
   maps (shared `shaders/shadow_common.hlsli`). Capabilities in `"requires"` (apiVersion stays 6): `world.camera`
@@ -112,7 +113,10 @@ The MMDX effect ecosystem. Index: [CLAUDE.md](../../CLAUDE.md).
   2048^2 depth map of stage + prop models, back faces culled, read conservatively 3x3 by `PackGround[Height]`;
   `"extent": "camera"` surfaces = 3 nested LOD grids around the camera, `"ground": true` = height above the ground,
   clipped where there is none), `world.overlay` (premultiplied over the lit scene, negative slope bias, normal / velocity
-  untouched; keep it ~2 cm above the ground), `world.body` (body colliders: head r 0.9, upper body 2 / upper body r 1.2,
+  untouched; keep it ~2 cm above the ground; PT / offline GI draw it into the outline layer, which is composited by its
+  alpha, so those PSOs accumulate coverage and the PT one writes velocity: `psoDrawLayerOverlay`; in
+  offline GI its ambient is `world.hlsl` `OverlayTracedAmbient`: `icFinal` + sky SH x 32 rays, since the cache leaves
+  first-hit sky and emitters out; `WorldPass::OfflineCache` passes the SRVs through `offlineParams.yzw`), `world.body` (body colliders: head r 0.9, upper body 2 / upper body r 1.2,
   left / right shoulder / arm r 0.7, lower body r 1.3, flag `kColliderBody = 8`; packs without it see only the old
   feet / hands colliders in the old order), `inputs.audio` (the `pack_inputs.hlsli` audio helpers incl.
   `PackAudioBeatCount`, from the scene constants; screen packs get the same through the pass constants gP1 / gP2;
