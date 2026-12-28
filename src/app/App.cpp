@@ -2656,9 +2656,7 @@ void App::UpdateScene(float frame) {
     if (resetPhysics) physicsDt = 0.0f;
     scene_->physicsFrame = frame;
     // The saved per-character display scale (never in the benchmarks: they measure a fixed scene).
-    const float characterScale = benchMode || scene_->characterId.empty()
-                                     ? 1.0f
-                                     : settings_.CharacterScale(scene_->characterId);
+    const float characterScale = PlayCharacterScale(scene_->characterId);
     // Pose the center character and the extras in parallel: only the CPU posing runs off the main thread, the GPU
     // uploads below stay sequential. The center runs on this thread, each extra on the Windows thread pool.
     std::vector<std::future<void>> pendingPoses;
@@ -2667,9 +2665,7 @@ void App::UpdateScene(float frame) {
             if (!extra.instance || !extra.gpu) continue;
             ModelInstance* inst = extra.instance.get();
             const BoundMotion* motion = extra.motion.get();
-            const float scale = screen_ == Screen::BenchRun || extra.characterId.empty()
-                                    ? 1.0f
-                                    : settings_.CharacterScale(extra.characterId);
+            const float scale = PlayCharacterScale(extra.characterId);
             pendingPoses.push_back(std::async(std::launch::async, [=]() {
                 if (motion) motion->Evaluate(frame, *inst);
                 else inst->ResetPose();
@@ -2835,6 +2831,11 @@ void App::AppendMmeEffectObjects(FrameView& view, const std::vector<SceneRuntime
     }
 }
 
+float App::PlayCharacterScale(const std::string& characterId) const {
+    if (characterId.empty() || screen_ == Screen::BenchRun || screen_ == Screen::BenchRender) return 1.0f;
+    return settings_.CharacterScale(characterId);
+}
+
 // World entities (docs/effect_ecosystem.md §2 item 7): the cast's collider sources for the play-mode track.
 std::vector<CharacterSource> App::PlayColliderCast() const {
     std::vector<CharacterSource> cast;
@@ -2845,6 +2846,7 @@ std::vector<CharacterSource> App::PlayColliderCast() const {
         src.motion = scene_->motion;
         src.fps = scene_->motionFps > 0.0f ? scene_->motionFps : kMmdFps;
         src.id = scene_->characterId;
+        src.scale = PlayCharacterScale(src.id);
         cast.push_back(std::move(src));
     }
     for (size_t i = 0; i < scene_->extras.size(); ++i) {
@@ -2855,12 +2857,14 @@ std::vector<CharacterSource> App::PlayColliderCast() const {
         src.motion = p.motion;
         src.fps = scene_->motionFps > 0.0f ? scene_->motionFps : kMmdFps;
         src.id = p.characterId;
+        src.scale = PlayCharacterScale(src.id);
         cast.push_back(std::move(src));
     }
     return cast;
 }
 
-// Starts a play-mode collider build (whole song, 30 Hz) when the world stack is not empty and none is running.
+// Starts a play-mode collider build (whole song, 30 Hz) when the world stack is not empty and none is running, and
+// again after a character's display size changed (play mode edits nothing else the track depends on).
 void App::PumpColliderTrack() {
     if (studio_) return;   // the studio's track is rebuilt by StudioPollJob path (StudioColliderCast)
     if (!scene_) return;
@@ -2881,9 +2885,20 @@ void App::PumpColliderTrack() {
         scene_->colliders.reset();
         return;
     }
-    if (scene_->colliderFuture.valid() || scene_->colliders) return;   // one build per scene (play mode never edits motions)
-    const double end = scene_->motionFps > 0.0f ? (double)scene_->endFrame / scene_->motionFps : 0.0;
+    if (scene_->colliderFuture.valid()) return;
     const std::vector<CharacterSource> cast = PlayColliderCast();
+    std::vector<float> scales;
+    for (const CharacterSource& c : cast) scales.push_back(c.scale);
+    if (scales != scene_->colliderWantScales) {
+        scene_->colliderWantScales = scales;
+        scene_->colliderScaleAt = timeSeconds_;
+    }
+    if (scene_->colliders) {
+        if (scales == scene_->colliderScales) return;
+        if (!wait && timeSeconds_ - scene_->colliderScaleAt < 0.5) return;   // the size slider is still moving
+    }
+    scene_->colliderScales = std::move(scales);
+    const double end = scene_->motionFps > 0.0f ? (double)scene_->endFrame / scene_->motionFps : 0.0;
     scene_->colliderFuture = std::async(std::launch::async, [cast, end] {
         return BuildColliderTrack(cast, 0.0, end, 30.0f);
     });

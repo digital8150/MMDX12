@@ -450,7 +450,9 @@ private:
         // the worker's result arrives.
         std::shared_ptr<const WorldColliderTrack> colliders;
         std::future<std::shared_ptr<const WorldColliderTrack>> colliderFuture;
-        uint64_t colliderVersion = 0;
+        // The display scales the last started build used, and the ones the current frame wants (since `colliderScaleAt`).
+        std::vector<float> colliderScales, colliderWantScales;
+        double colliderScaleAt = 0.0;
     };
 
     // --- lifecycle (App.cpp)
@@ -1280,6 +1282,7 @@ private:
     // Studio project effect stack: evaluated entries for the frame (empty outside the studio).
     std::vector<EffectStackEntry> StudioEvaluatedEffects(float frame) const;
     // World entities: the cast's collider sources and the background track build (play + studio).
+    float PlayCharacterScale(const std::string& characterId) const;   // the saved display scale; 1 in the benchmarks
     std::vector<CharacterSource> PlayColliderCast() const;
     std::vector<CharacterSource> StudioColliderCast() const;
     void PumpColliderTrack();

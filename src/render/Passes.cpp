@@ -1127,7 +1127,7 @@ void ScenePass::DrawPtEdges(PassContext& pc) {
             }
             ID3D12PipelineState* curPso = nullptr;
             for (const GpuModel::Material& m : model->Materials()) {
-                if (!m.drawEdge || m.indexCount == 0) continue;
+                if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
                 ID3D12PipelineState* want = m.packOff ? defaultEdge : packEdge;
                 if (want != curPso) {
                     cmd->SetPipelineState(want);
@@ -2002,7 +2002,7 @@ bool ScenePass::DrawMmeEdges(PassContext& pc, GpuModel& model) {
         const std::filesystem::path& file = model.MmeEffectOf(mi);
         if (file.empty()) continue;
         const GpuModel::Material& m = model.Materials()[mi];
-        if (!m.drawEdge || m.indexCount == 0) continue;
+        if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
         MmeEffectInstance* inst = pc.mme->Instance(file, true);
         if (!inst || !inst->Ready() || inst->Failed()) continue;
         const MmeEffectDesc& fx = inst->Desc();
@@ -2670,7 +2670,7 @@ void ScenePass::Execute(PassContext& pc) {
                 ID3D12PipelineState* defaultEdge = psoEdge_.Get();
                 ID3D12PipelineState* packEdge = (pack && pack->edge) ? pack->edge.Get() : defaultEdge;
                 for (const GpuModel::Material& m : model->Materials()) {
-                    if (!m.drawEdge || m.indexCount == 0) continue;
+                    if (!m.drawEdge || m.stageNoDepth || m.indexCount == 0) continue;   // an outline hides what is behind it
                     ID3D12PipelineState* want = m.packOff ? defaultEdge : packEdge;
                     if (want != curEdgePso) {
                         cmd->SetPipelineState(want);

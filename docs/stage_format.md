@@ -160,7 +160,7 @@ one rule per material family). Every override is optional:
 | `mirror` | bool | planar mirror surface (S10, see below) |
 | `screen` | string | a screen id from `screens`: this material is that screen's surface |
 | `castShadow`, `receiveShadow` | bool | shadow participation |
-| `depthWrite` | bool | `false`: the surface no longer hides what is drawn after it (characters, world pack surfaces). For a glass shell around the scene, seen from outside; those are then drawn over the glass, without its tint. Reflections, shadows and refraction keep the material. Default `true` |
+| `depthWrite` | bool | `false`: the surface no longer hides what is drawn after it (characters, world pack surfaces). For a glass shell around the scene, seen from outside; those are then drawn over the glass, without its tint. Reflections, shadows and refraction keep the material. It gets no outline, and a surface shader pack does not shade it (the standard shading does). Default `true` |
 
 A rule that matches no material of the parts (after they load) is a `stage_check` error: the override would do nothing.
 
@@ -417,7 +417,7 @@ last picture; the first picture is always drawn.
 | in the main camera's view | every frame, or `fps` times per second of the song |
 | outside the view, in RT / PT, or in raster while the stage has a mirror or a flat transmissive material | the same: a reflection or traced light can show it |
 | outside the view, otherwise, while screens light the scene (the default) | at most 10 times per second: its light and its reflection on glossy surfaces follow the picture at that rate |
-| outside the view, otherwise, with screen lights off | not at all |
+| outside the view, otherwise, with screen lights off | at most 10 times per second while another feed's screen is in view (that feed can show it), else not at all |
 
 While playback is paused, and on a cut or seek, a feed that is not skipped by the last row is drawn at once. Two screens
 on the same camera are one feed: the faster one sets the rate. **Offline renders ignore all of this**: every frame of a

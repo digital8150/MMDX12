@@ -563,7 +563,7 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
                         curPso = want;
                     }
                 } else {
-                    if (!mat.drawEdge || mat.indexCount == 0) continue;
+                    if (!mat.drawEdge || mat.stageNoDepth || mat.indexCount == 0) continue;
                     ID3D12PipelineState* want = mat.packOff ? edgePso.Get() : edge;
                     if (want != curPso) {
                         cmd->SetPipelineState(want);

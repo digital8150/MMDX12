@@ -495,7 +495,7 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
     // camera at the same size are one feed: it renders once and the others copy its texture (a stage's two jumbotrons
     // on one camera cost one scene render), so the budget counts distinct cameras.
     // A live feed is skipped while it is not due: its own "fps" on the song clock, a low rate while only its light
-    // reaches the picture, nothing at all while nobody can see it. A skipped feed keeps its last picture.
+    // or another feed's picture shows it, nothing at all while nobody can see it. A skipped feed keeps its last picture.
     {
         struct FeedGroup { std::vector<size_t> screens; };
         std::vector<FeedGroup> groups;
@@ -529,16 +529,20 @@ void StageScreens::Render(Dx12Context& ctx, ID3D12GraphicsCommandList* cmd, cons
                                            [&](uint32_t mat) { return m->MaterialInView(mat, viewer.viewProj); });
                 return false;   // its part is not drawn
             };
+            // A feed in view can show another feed's screen: the ones outside the view keep refreshing at the low rate.
+            bool feedShown = false;
+            for (const FeedGroup& g : groups)
+                feedShown = feedShown || std::any_of(g.screens.begin(), g.screens.end(), inView);
             const auto due = [&](size_t i) {
                 const Impl::Slot& s = impl.slots[i];
                 if (view.videoExact || !s.feedDrawn) return true;
                 float fps = view.screens[i].fps;   // 0 = every frame
                 if (!inView(i)) {
-                    if (!viewer.offscreenLit) return false;
+                    if (!viewer.offscreenLit && !feedShown) return false;
                     fps = fps > 0.0f ? std::min(fps, kLightOnlyFeedFps) : kLightOnlyFeedFps;
                 }
                 // paused: every frame, so an edit shows at once
-                if (fps <= 0.0f || view.cameraCut || view.sceneElapsed <= 0.0f) return true;
+                if (fps <= 0.0f || view.cameraCut || !view.timelinePlaying || view.sceneElapsed <= 0.0f) return true;
                 return std::floor((double)view.sceneTime * fps) != std::floor(s.feedTime * fps);
             };
             const size_t start = impl.feedCursor % groups.size();

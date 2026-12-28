@@ -92,7 +92,7 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   frame.
 - Live feed refresh (`StageScreens::FeedViewer`, filled in `Renderer::UpdateStageScreens`): a feed is due by its `fps`
   on `sceneTime`; out of view (`GpuModel::MaterialInView`) it drops to `kLightOnlyFeedFps` while the screen lights read
-  its texture, or stops. `FrameView::videoExact` draws the feeds every frame (still at most `kMaxFeedsPerFrame`): a held
+  its texture or another feed's screen is in view (that feed's camera may show it; not tested exactly), or stops. `FrameView::videoExact` draws the feeds every frame (still at most `kMaxFeedsPerFrame`): a held
   picture would depend on the frames before it and break stills and team segments.
 - Feed shadows: feeds run before the passes, so the frame's first feed draws `ShadowPass` itself (`feedShadows_`; the
   frame's own run is skipped). Reading the maps of the frame before was wrong on the first frame of a still or segment.
