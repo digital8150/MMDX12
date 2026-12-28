@@ -6,6 +6,7 @@
 #   FSR  (FidelityFX SDK 2.3.0 prebuilt samples, release zip)  -> external/ffx/bin/amd_fidelityfx_{loader,upscaler}_dx12.dll
 # Usage: powershell -ExecutionPolicy Bypass -File tools\fetch_sdks.ps1   (then rebuild)
 $ErrorActionPreference = 'Stop'
+$RetryBaseSeconds = 5   # waits 5, 10, 20, 40 s
 $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $ext = Join-Path $root 'external'
@@ -15,8 +16,27 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Get-File($url, $dest) {
     if (Test-Path $dest) { Write-Host "have $dest"; return }
-    Write-Host "download $url"
-    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+    # A CDN 5xx or a dropped connection is usually over in seconds, so try again before failing the build. The body goes
+    # to a .part file first: the Test-Path above must never take a half-written download for the real one.
+    $part = "$dest.part"
+    $tries = 5
+    for ($i = 1; ; $i++) {
+        Write-Host "download $url"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing -TimeoutSec 600
+            break
+        } catch {
+            Remove-Item -Force $part -ErrorAction SilentlyContinue
+            $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            # 4xx means a wrong URL or no access; only 408 (timeout) and 429 (rate limit) pass by themselves
+            $final = $code -ge 400 -and $code -lt 500 -and $code -ne 408 -and $code -ne 429
+            if ($final -or $i -ge $tries) { throw }
+            $wait = $RetryBaseSeconds * [Math]::Pow(2, $i - 1)
+            Write-Host "  failed ($($_.Exception.Message)); try $($i + 1) of $tries in $wait s"
+            Start-Sleep -Seconds $wait
+        }
+    }
+    Move-Item -Force $part $dest
 }
 
 function Expand-Entries($zipPath, $entries, $destDir) {

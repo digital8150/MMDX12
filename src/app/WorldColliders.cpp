@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <initializer_list>
+#include <type_traits>
 
 namespace mmdx {
 
@@ -36,11 +38,6 @@ uint64_t HashCombine(uint64_t h, uint64_t v) {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
     return h;
 }
-
-uint64_t HashString(uint64_t h, const std::string& s) {
-    for (unsigned char c : s) h = HashCombine(h, c);
-    return h;
-}
 } // namespace
 
 std::shared_ptr<const WorldColliderTrack> BuildColliderTrack(const std::vector<CharacterSource>& cast, double start,
@@ -68,10 +65,6 @@ std::shared_ptr<const WorldColliderTrack> BuildColliderTrack(const std::vector<C
     uint32_t total = 0;
     for (const CharacterSource& src : cast) {
         if (!src.pmx) continue;
-        version = HashString(version, src.id.empty() ? src.pmx->sourcePath.string() : src.id);
-        version = HashCombine(version, src.motionVersion);
-        version = HashCombine(version, (uint64_t)std::llround((double)src.scale * 10000.0));
-
         CharacterColliders cc;
         cc.source = src;
         const auto add = [&](const char* name, float radius, uint32_t flags) {
@@ -190,6 +183,17 @@ std::shared_ptr<const WorldColliderTrack> BuildColliderTrack(const std::vector<C
             c.vel.z = (b.pos.z - a.pos.z) / denom;
         }
     }
+
+    // The version is a hash of the samples: whatever moved the colliders (placement, size, motion, cast) makes the
+    // worlds re-simulate, and a rebuild with the same result does not.
+    static_assert(sizeof(WorldCollider) == 32 && std::is_trivially_copyable_v<WorldCollider>);
+    version = HashCombine(version, total);
+    for (const WorldCollider& c : track->samples) {
+        uint64_t words[4];
+        std::memcpy(words, &c, sizeof(words));
+        for (uint64_t w : words) version = HashCombine(version, w);
+    }
+    track->version = version;
     return track;
 }
 

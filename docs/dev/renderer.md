@@ -25,6 +25,10 @@ Passes, GpuModel, ray tracing, resolution, device loss, offline GI renderer. Ind
     needs a generation (e.g. `SetObjectShadowMap(tex, gen)`), not a pointer compare.
   - Device loss: `Dx12Context::DeviceLost()` (Present / ResizeBuffers / GetDeviceRemovedReason); DRED is on, the first
     detection logs the reason + breadcrumbs + page-fault allocation names; the app shows a message box and quits.
+  - Never leave a `RayQuery` loop early (`return` / `break` inside `while (q.Proceed())`): on AMD (Radeon iGPU, driver
+    32.0.21045) `return 0` in `TraceShadowRayTinted` removed the device (0x887A0006, page fault at an unowned address) on
+    the first RT frames of every stage; NVIDIA ran it. The result of a shader change there needs a run on AMD
+    (`MMDX12_ADAPTER=AMD`): the same test moved to just behind the loop hung as well.
   - `GpuModel` handles GPU skinning. `RtScene` (RayTracing.h) skins every model into world-space `RtVertex` buffers with a compute shader and builds BLAS (characters every frame, stages once) + TLAS; shaders read geometry bindlessly (`rt_common.hlsli`, `RtGeometry` table, unbounded tables over the whole SRV heap, root signature 1.0 so descriptors stay volatile).
   - Render resolution (`targets.width/height`) vs output resolution (`outWidth/outHeight`): the upscaler (DLSS/FSR/XeSS behind `IUpscaler`) runs after TAA/composite; bloom, post, backdrop and present work at output size. Jitter uses the FSR convention (`jitterPx`), motion vectors are uv(cur) − uv(prev) so SDK MV scale is −renderSize.
 - `OfflineRenderer` (render/OfflineRenderer.h) is independent of `RenderSettings`: `Renderer::BeginOffline` builds the TLAS,

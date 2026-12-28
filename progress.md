@@ -2699,3 +2699,23 @@ word to deploy. Workers: opencode deepseek 4.1 1017 #low; Claude designed, revie
   -> `SetLibraryCachesWritable(false)` in the child (caches rebuilt by a rescan).
 - Not done: live multi-PC run through the server, coordinator dialog capture, UI scale 1.5 capture, exact world particle
   match, physics track size, App.cpp `luts/` -> ContentDir, PR.
+
+## 2026-12-28 - Stage "Snow Globe", engine additions for it, AMD RT fix
+- Stage repo: `snow_globe` 1.0.0 (a village in a snow globe on a table; variants eve / blizzard / midnight / morning; seven
+  packs) is in the gallery, minimum app 3.6.0. Engine side (PR #57, by the session that owns that branch): image sky map as a
+  stage param, `depthWrite` material rule, collider / contact fixes, camera feed fixes; nightly 3.6.0-nightly.37.
+- 1.0.1 (committed in the stage repo, NOT published): 52-60 -> about 40 ms raster, 86 -> 68 ms RT at 1600x900 on the RTX 3060
+  Laptop with the same look. What cost the time was found by switching things off one by one in a live window: geometry
+  (1.0 M triangles) next to nothing, the lights half the frame. A spot's haze is drawn per pixel (`ExecuteBeams`), four
+  spots 8 ms; a point's haze goes into the froxel grid for free, so one haze-only point replaced them. Soft spot shadows
+  about 1-2 ms each. `emitLight` screens cost nothing measurable.
+- Idea, not done: the scene shaders walk a fragment's light list up to three times (diffuse, GGX, clear coat); without the
+  GGX walk the stage was 10 ms cheaper. One loop for all three would help every stage with many lights.
+- AMD: RT removed the device on every stage (0x887A0006, also in older versions). Cause: `return` inside the `RayQuery` loop of
+  `TraceShadowRayTinted` (docs/dev/renderer.md). Fixed; practice_room, glass_garden, snow_globe and arena_live run on the
+  Radeon iGPU with RTGI, NVIDIA pictures unchanged (glass_garden raster / RT / PT).
+- Builds: `fetch_sdks.ps1` retries after server errors, the ccache download in ci.yml does not yet (nightly run 52227193622 died of one 503).
+- Studio: footprints stayed behind when a character was moved or turned (`WorldColliderTrack::version` missed the placement;
+  now a hash of the samples). Reproduced and fixed by the engine session, checked again on Snow Globe in the studio.
+- NOT verified: AMD cards other than the RDNA 2 iGPU of the Ryzen 7 6800H (RX 7000 / 9000 compile differently); PT on it
+  was only run in practice_room; footprints after an undo or a move during playback, and in play mode after this change.
