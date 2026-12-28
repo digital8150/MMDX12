@@ -599,7 +599,6 @@ std::vector<CharacterSource> App::StudioColliderCast() const {
             src.motion = m->bound;
         }
         src.motionVersion = m->motionVersion;
-        src.id = std::to_string(m->uid) + "|" + m->name;
         const float scale = (m->libraryId.empty() ? 1.0f : settings_.CharacterScale(m->libraryId)) *
                             std::max(0.01f, m->place.scale);
         src.scale = scale;

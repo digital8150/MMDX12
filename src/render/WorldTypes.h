@@ -37,7 +37,7 @@ struct WorldColliderTrack {
     uint32_t perSample = 0;                // colliders per sample (<= kWorldMaxColliders)
     uint32_t sampleCount = 0;
     std::vector<WorldCollider> samples;    // sampleCount * perSample, sample-major
-    uint64_t version = 0;                  // changes whenever the cast / motions change (worlds rebuild their state)
+    uint64_t version = 0;                  // hash of the samples: a moved, resized or re-animated cast changes it (worlds rebuild their state)
 
     // Colliders at `t` (seconds): positions interpolated linearly between samples, velocities from the samples;
     // clamped at both ends. `out` is resized to perSample.

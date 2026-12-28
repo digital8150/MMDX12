@@ -2845,8 +2845,7 @@ std::vector<CharacterSource> App::PlayColliderCast() const {
         src.pmx = scene_->character->ModelPtr();
         src.motion = scene_->motion;
         src.fps = scene_->motionFps > 0.0f ? scene_->motionFps : kMmdFps;
-        src.id = scene_->characterId;
-        src.scale = PlayCharacterScale(src.id);
+        src.scale = PlayCharacterScale(scene_->characterId);
         cast.push_back(std::move(src));
     }
     for (size_t i = 0; i < scene_->extras.size(); ++i) {
@@ -2856,8 +2855,7 @@ std::vector<CharacterSource> App::PlayColliderCast() const {
         src.pmx = p.instance->ModelPtr();
         src.motion = p.motion;
         src.fps = scene_->motionFps > 0.0f ? scene_->motionFps : kMmdFps;
-        src.id = p.characterId;
-        src.scale = PlayCharacterScale(src.id);
+        src.scale = PlayCharacterScale(p.characterId);
         cast.push_back(std::move(src));
     }
     return cast;
