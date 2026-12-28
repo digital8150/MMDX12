@@ -2714,7 +2714,7 @@ word to deploy. Workers: opencode deepseek 4.1 1017 #low; Claude designed, revie
 - AMD: RT removed the device on every stage (0x887A0006, also in older versions). Cause: `return` inside the `RayQuery` loop of
   `TraceShadowRayTinted` (docs/dev/renderer.md). Fixed; practice_room, glass_garden, snow_globe and arena_live run on the
   Radeon iGPU with RTGI, NVIDIA pictures unchanged (glass_garden raster / RT / PT).
-- Builds: `fetch_sdks.ps1` and the ccache download retry after server errors (nightly run 52227193622 died of one 503).
+- Builds: `fetch_sdks.ps1` retries after server errors, the ccache download in ci.yml does not yet (nightly run 52227193622 died of one 503).
 - Studio: footprints stayed behind when a character was moved or turned (`WorldColliderTrack::version` missed the placement;
   now a hash of the samples). Reproduced and fixed by the engine session, checked again on Snow Globe in the studio.
 - NOT verified: AMD cards other than the RDNA 2 iGPU of the Ryzen 7 6800H (RX 7000 / 9000 compile differently); PT on it
