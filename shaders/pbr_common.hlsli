@@ -526,8 +526,10 @@ float3 TraceShadowRayTinted(float3 origin, float3 dir, float tMax, uint mask, fl
             // a dielectric crossing: tint the light instead of stopping it, and keep looking for a blocker behind it
             vis *= TransmissiveShadowTint(g, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir,
                                           q.CandidateTriangleFrontFace(), cone * q.CandidateTriangleRayT());
-            if (dot(vis, float3(1, 1, 1)) <= 1e-4) return 0.0;   // fully absorbed: nothing to find behind it
-            continue;   // do not commit: the traversal continues, a nearer opaque hit still ends the ray
+            // Do not commit: the traversal continues, a nearer opaque hit still ends the ray. No early way out once `vis` is
+            // absorbed: `return 0` here hung the GPU on AMD (device removed 0x887A0006 on every RT frame, driver
+            // 32.0.21045), and so did the same test on `vis` right after the loop.
+            continue;
         }
         q.CommitNonOpaqueTriangleHit();
     }
