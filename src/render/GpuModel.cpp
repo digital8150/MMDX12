@@ -1270,7 +1270,7 @@ uint32_t GpuModel::DrawMaterial(ID3D12GraphicsCommandList* cmd, const Material& 
 }
 
 bool GpuModel::DepthPrepassMaterial(const Material& m) const {
-    if (!m.opaqueAtLoad || !m.visible || m.indexCount == 0 || m.additive || m.noDepthWrite || m.textureBound ||
+    if (!m.opaqueAtLoad || !m.visible || m.indexCount == 0 || m.additive || m.noDepthWrite || m.stageNoDepth || m.textureBound ||
         opacity_ != 1.0f)
         return false;
     return PbrTransmission((size_t)(&m - materials_.data())) <= 0.0f;   // a stage rule may turn a material into glass
@@ -1403,8 +1403,10 @@ void GpuModel::SetPbrOverrides(uint64_t frame, const std::vector<PbrOverride>& l
     if (stageReceive_.size() < materials_.size()) stageReceive_.resize(materials_.size(), -1);
     if (stageMirror_.size() < materials_.size()) stageMirror_.resize(materials_.size(), -1);
     bool flagsChanged = false;
+    for (Material& m : materials_) m.stageNoDepth = false;
     for (const PbrOverride& o : list) {
         if (o.material >= materials_.size()) continue;
+        if (o.depthWrite) materials_[o.material].stageNoDepth = !*o.depthWrite;   // picks the PSO: no constants change
         if (o.castShadow && materialBase_[o.material].castFlag != *o.castShadow) {
             materialBase_[o.material].castFlag = *o.castShadow;   // UpdateMaterials re-derives Material::castShadow
             flagsChanged = true;

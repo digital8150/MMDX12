@@ -33,7 +33,8 @@ enum class ModelRole : uint8_t { Character = 0, Stage = 1 };
 // roughness goes to the record's smoothness slot as linear roughness (TYPE 2, like imported glTF), metallic to metalness,
 // emissive is linear and already multiplied by its strength, alpha is the record's diffuseAlpha (coverage).
 // S2a: transmission / ior write the record's glTF extension block (raster / RT blend the surface see-through until S2b
-// refracts it). castShadow / receiveShadow are the material's shadow flags, not record fields.
+// refracts it). castShadow / receiveShadow are the material's shadow flags, not record fields; depthWrite is
+// Material::stageNoDepth.
 struct PbrOverride {
     size_t material = 0;
     std::optional<DirectX::XMFLOAT3> baseColor;
@@ -48,6 +49,7 @@ struct PbrOverride {
     std::optional<float> ior;
     std::optional<bool> castShadow;
     std::optional<bool> receiveShadow;
+    std::optional<bool> depthWrite;
     std::optional<bool> mirror;   // S10: MatFlag_Mirror (a planar mirror; see GpuModel::MirrorPlanes)
 };
 
@@ -100,6 +102,9 @@ public:
         bool morphable = false;      // a material morph targets it (constants change at run time)
         bool packOff = false;        // shader pack switched off for this material (ShaderChoice::materials): default shading
         bool additive = false;       // the model's own .emd effect is additive: ScenePass uses the additive PSO
+        // A stage rule's "depthWrite": false (SetPbrOverrides): drawn without depth write, so a character behind a glass
+        // shell is not hidden. Unlike noDepthWrite it stays in the BLAS and keeps its shadow.
+        bool stageNoDepth = false;
         bool noDepthWrite = false;   // the model's own .emd effect draws with ZWriteEnable = false (no depth write)
         uint8_t sphereMode = 0;      // PMX sphere mode (0 none, 1 multiply, 2 add, 3 subtexture): MME UseSphereMap
         bool textureBound = false;   // a screen's or a background video's texture replaced its own: the alpha is unknown

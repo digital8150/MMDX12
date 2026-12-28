@@ -416,6 +416,7 @@ StageTargetSpec::ValueType MaterialFieldType(const std::string& field) {
         {"ior", StageTargetSpec::ValueType::Float},          {"alpha", StageTargetSpec::ValueType::Float},
         {"mirror", StageTargetSpec::ValueType::Bool},        {"screen", StageTargetSpec::ValueType::String},
         {"castShadow", StageTargetSpec::ValueType::Bool},    {"receiveShadow", StageTargetSpec::ValueType::Bool},
+        {"depthWrite", StageTargetSpec::ValueType::Bool},
     };
     for (const auto& f : kFields)
         if (field == f.name) return f.type;
@@ -818,6 +819,7 @@ void ParseMaterials(const nlohmann::json& j, StageManifest& out, ParseCtx& ctx) 
         readB("mirror", rule.mirror);
         readB("castShadow", rule.castShadow);
         readB("receiveShadow", rule.receiveShadow);
+        readB("depthWrite", rule.depthWrite);
         if (const auto it = m.find("screen"); it != m.end()) {
             if (it->is_string()) rule.screen = it->get<std::string>();
             else ctx.Add("materials: " + rule.match + ": \"screen\" is not a string");
@@ -1517,7 +1519,8 @@ std::vector<std::string> ValidateStageManifest(const StageManifest& manifest) {
         if (const auto& screen = r.screen; screen && !manifest.FindScreen(*screen))
             err("materials: " + r.match + ": unknown screen \"" + *screen + "\"");
         if (!r.baseColor && !r.roughness && !r.metallic && !r.emissive && !r.emissiveStrength && !r.transmission &&
-            !r.ior && !r.alpha && !r.mirror && !r.screen && !r.castShadow && !r.receiveShadow)
+            !r.ior && !r.alpha && !r.mirror && !r.screen && !r.castShadow && !r.receiveShadow &&
+            !r.depthWrite)
             err("materials: " + r.match + ": no override values");
     }
 

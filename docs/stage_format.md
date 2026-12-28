@@ -160,6 +160,7 @@ one rule per material family). Every override is optional:
 | `mirror` | bool | planar mirror surface (S10, see below) |
 | `screen` | string | a screen id from `screens`: this material is that screen's surface |
 | `castShadow`, `receiveShadow` | bool | shadow participation |
+| `depthWrite` | bool | `false`: the surface no longer hides what is drawn after it (characters, world pack surfaces). For a glass shell around the scene, seen from outside; those are then drawn over the glass, without its tint. Reflections, shadows and refraction keep the material. Default `true` |
 
 A rule that matches no material of the parts (after they load) is a `stage_check` error: the override would do nothing.
 
@@ -604,7 +605,7 @@ order and applied in that order. Target paths:
 | path | value type |
 |---|---|
 | `lights.<name>.<field>` | see the light fields: `enabled` (bool), `intensity` / `range` / `coneOuter` / `coneInner` / `shadowSoftness` / `shadowDensity` / `rimStrength` / `swayPhase` / `gobo.rotation` / `gobo.scale` / `gobo.spin` / `gobo.focus` / `sky.timeOfDay` / `sky.northDeg` / `sky.turbidity` / `sky.haze` / `sky.intensity` / `sky.sunIntensity` / `sky.mapRotation` / `sky.mapIntensity` / `sky.cloudCoverage` / `sky.cloudOpacity` / `sky.cloudSoftness` / `sky.cloudHeight` / `sky.cloudScale` / `sky.cloudWindDeg` / `sky.cloudWindSpeed` (float), `color` / `rimColor` / `shadowColor` / `sky.ground` (colour; an `ambient` light also `sky.zenith` / `sky.horizon`), `position` / `aim` / `direction` / `size` (vec3), `vmdLink` (bool), `sky.map` (string: an image in the stage folder, `sky` lights only, 3.6.0) |
-| `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` (bool), `screen` (string) |
+| `materials.<rule match>.<field>` | `baseColor` (colour), `roughness` / `metallic` / `emissiveStrength` / `transmission` / `ior` / `alpha` (float), `emissive` (vec3), `mirror` / `castShadow` / `receiveShadow` / `depthWrite` (bool), `screen` (string) |
 | `screens.<id>.<field>` | `brightness` (float), `width` / `height` (int), `emitLight` / `enabled` (bool), `source` / `file` / `camera` (string) |
 | `packs.<index>.params.<key>` | float |
 | `environment.<field>` | `fog.density` / `fog.anisotropy` / `fog.heightFalloff` / `ambient.intensity` (float), `fog.color` / `ambient.skyZenith` / `ambient.skyHorizon` / `ambient.ground` (colour) |

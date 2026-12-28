@@ -18,6 +18,9 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   `shaders/reflect_hit.hlsli` shared with rtreflect.hlsl, `SceneConstants::autoLumParams.y`); raster glass shows the S10
   planar reflection when it is flat (`MirrorPlane::glass`, Fresnel-weighted, ranks at 1/4 of a mirror; curved glass:
   sky only).
+  A rule's `"depthWrite": false` (`GpuModel::Material::stageNoDepth`, set by `SetPbrOverrides`) takes a glass shell out
+  of every depth (scene PSOs `psoNd*`, feeds, RR guides, the outline layers of PT and offline GI), so characters, world
+  overlays, fog and DoF see the scene inside it. Not the .emd `noDepthWrite`: that one also leaves the BLAS.
   Coloured glass: the tint is per channel everywhere a sun ray is traced (`ShadowTransmissionRgb` in common.hlsli:
   mmd.hlsl `ShadowVis` is float3 under RT_SHADOWS, PT, GI, the froxel / offline haze, world packs' `PackSunLight`); a
   surface pack still gets one number (`shadow` / `sunVis`). A fully clear or fully blocked ray gives the old result, so

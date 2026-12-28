@@ -45,6 +45,7 @@ uint64_t HashMaterialRules(const std::vector<StageMaterialRule>& rules) {
         if (r.mirror) h = HashMix(h, *r.mirror ? 13u : 17u);
         if (r.castShadow) h = HashMix(h, *r.castShadow ? 3u : 5u);
         if (r.receiveShadow) h = HashMix(h, *r.receiveShadow ? 7u : 11u);
+        if (r.depthWrite) h = HashMix(h, *r.depthWrite ? 19u : 23u);
     }
     return h ? h : 1u;
 }
@@ -118,7 +119,7 @@ void ApplyStageMaterialList(GpuModel& gpu, int part, const StageMaterialBinding&
     for (size_t m = 0; m < materialCount; ++m) {
         const StageMaterialRule v = StageEffectiveMaterialValues(rules, binding, m);
         if (!(v.baseColor || v.roughness || v.metallic || v.emissive || v.emissiveStrength || v.transmission || v.ior ||
-              v.alpha || v.mirror || v.castShadow || v.receiveShadow))
+              v.alpha || v.mirror || v.castShadow || v.receiveShadow || v.depthWrite))
             continue;
         PbrOverride o;
         o.material = m;
@@ -139,6 +140,7 @@ void ApplyStageMaterialList(GpuModel& gpu, int part, const StageMaterialBinding&
         if (v.mirror) o.mirror = *v.mirror;
         if (v.castShadow) o.castShadow = *v.castShadow;
         if (v.receiveShadow) o.receiveShadow = *v.receiveShadow;
+        if (v.depthWrite) o.depthWrite = *v.depthWrite;
         list.push_back(std::move(o));
     }
     // one version per part (the values differ per material): the rule hash mixed with the part index

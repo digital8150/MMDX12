@@ -553,6 +553,7 @@ void OfflineRenderer::Impl::DrawEdges(ID3D12GraphicsCommandList* cmd, TransientD
             for (const GpuModel::Material& mat : model->Materials()) {
                 if (p == 0) {
                     if (mat.indexCount == 0 || !mat.visible) continue;
+                    if (mat.stageNoDepth) continue;   // a stage's glass shell hides no outline or world overlay
                     // M5b fix 1: the MME layer draws its own materials through a different vertex path; skipping
                     // them here stops the depth pre-pass z-fighting the MME draw's surfaces.
                     if (MmeMaterialOwned(mme, *model, (size_t)(&mat - model->Materials().data()))) continue;

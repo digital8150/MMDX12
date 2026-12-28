@@ -70,6 +70,7 @@ struct StageMaterialRule {
     std::optional<std::string> screen;    // a screen id from "screens"
     std::optional<bool> castShadow;
     std::optional<bool> receiveShadow;
+    std::optional<bool> depthWrite;       // false = what lies behind this (see-through) surface can still be drawn
 };
 
 enum class StageScreenSource : uint8_t { None = 0, Image, Video, Camera, Program };
