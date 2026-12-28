@@ -12,7 +12,8 @@ PBR material data, MMDX stages, gallery, screens, mirrors, draw cost, gobos. Ind
   (`asset/StageLights`, a stage's `"gltfLights": true`). S2b (`shaders/dielectric.hlsli`, `RtGeom_Transmissive`):
   transmission > 0 is a mesh dielectric — raster / RT blend with `alpha = 1 - transmission * (1 - Fresnel)` and report
   the Fresnel as reflectivity, RT / PT / GI refract (thin straight through, a volume with Snell + Beer-Lambert, rough
-  interfaces GGX-perturbed), and shadow rays through it return a tint (`TraceShadowRayTinted`) instead of stopping.
+  interfaces GGX-perturbed; `PtPbrTransmit` takes the shading normal for smooth thin glass and the face normal for a
+  volume), and shadow rays through it return a tint (`TraceShadowRayTinted`) instead of stopping.
   On the RayTraced path the scene PS traces the glass's reflection itself (`GlassReflection` in mmd.hlsl,
   `shaders/reflect_hit.hlsli` shared with rtreflect.hlsl, `SceneConstants::autoLumParams.y`); raster glass shows the S10
   planar reflection when it is flat (`MirrorPlane::glass`, Fresnel-weighted, ranks at 1/4 of a mirror; curved glass:
